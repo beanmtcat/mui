@@ -95,6 +95,7 @@ export default function ServerDialog({ initial }: { initial: ServerForm }) {
     return { node, host, reason };
   });
   const serverFormCoreMissing = !!serverForm.id && !!serverForm.agentVersion && canHostNodes(serverForm) && !selectedFormServer?.coreBuild;
+  const serverFormCoreRequired = serverFormCoreMissing && !!serverForm.roles?.includes("exit");
   const serverFormCoreInstalling = operations.some((o) => o.serverId === serverForm.id &&
     ["agent.upgrade", "core.upgrade"].includes(o.kind) && ["queued", "running", "activating"].includes(o.status));
   const submitServer = (e: React.FormEvent) => {
@@ -281,8 +282,10 @@ export default function ServerDialog({ initial }: { initial: ServerForm }) {
   return <Dialog title={serverForm.id ? "编辑服务器" : "新建服务器"} value={{ serverForm, drafts }} initial={{ serverForm: initial, drafts: initialDrafts }} busy={busy}>
               <form className="serverForm" onSubmit={submitServer}>
                 <section className="serverFormSection" aria-labelledby="server-basic-title">
-                  <h3 id="server-basic-title">基本信息</h3>
-                  {serverForm.id && <button className="ghost" type="button" onClick={() => setRelayOpen(true)}>作为中转</button>}
+                  <div className="serverFormSectionHead">
+                    <h3 id="server-basic-title">基本信息</h3>
+                    {serverForm.id && <button className="ghost serverSectionAction" type="button" onClick={() => setRelayOpen(true)}>作为中转</button>}
+                  </div>
                   <div className="formGrid">
                     <Field label="服务器名 *">
                       <input
@@ -350,15 +353,17 @@ export default function ServerDialog({ initial }: { initial: ServerForm }) {
                           ))}
                         </div>
                       </fieldset>
-                      {serverFormCoreMissing && <div className="banner warning serverCoreHint" role="status">
-                        <div>
-                          <p>可以保存服务器类型。该服务器尚未安装 sing-box，建节点前需先安装。</p>
+                      {serverFormCoreMissing && <div className={serverFormCoreRequired ? "banner warning serverCoreHint" : "serverCoreHint serverCoreHintMuted"} role="status">
+                        <div className="serverCoreHintText">
+                          <p>{serverFormCoreRequired ? "尚未安装 sing-box，建落地节点前需先安装（可先保存服务器类型）。" : "未安装 sing-box：仅作链路中转转发无需安装，如需在此机建节点可按需安装。"}</p>
+                          {!selectedFormServer?.coreSelfUpdate && <small>请先接入支持核心安装的 Agent。</small>}
+                          {!!agentReleases.releaseVersion && !!selectedFormServer?.coreSelfUpdate && !supportsGitHubUpgrade(selectedFormServer.agentVersion || "") && <small>先用新版接入命令重装 Agent，才能从 GitHub 安装 sing-box。</small>}
+                          {!!selectedFormServer?.coreSelfUpdate && !coreReleases[selectedFormServer?.arch || ""] && <small>该架构的 sing-box 发布文件不可用。</small>}
+                        </div>
+                        <div className="serverCoreHintActions">
                           <button type="button" className="ghost" disabled={!selectedFormServer?.coreSelfUpdate || !!agentReleases.releaseVersion && !supportsGitHubUpgrade(selectedFormServer?.agentVersion || "") || !coreReleases[selectedFormServer?.arch || ""] || serverFormCoreInstalling}
-                            onClick={() => act(() => mutation("/api/servers/" + serverForm.id + "/core/upgrade", "POST"), "sing-box 安装已排队，完成后点击刷新安装状态")}>{serverFormCoreInstalling ? "核心安装或升级进行中" : "安装 sing-box"}</button>
-                          <button type="button" className="ghost" disabled={refreshing} onClick={() => void refresh(true)}>{refreshing ? "刷新中…" : "刷新安装状态"}</button>
-                          {!selectedFormServer?.coreSelfUpdate && <p>请先接入支持核心安装的 Agent。</p>}
-                          {!!agentReleases.releaseVersion && !!selectedFormServer?.coreSelfUpdate && !supportsGitHubUpgrade(selectedFormServer.agentVersion || "") && <p>先用新版接入命令重装 Agent，才能从 GitHub 安装 sing-box。</p>}
-                          {!!selectedFormServer?.coreSelfUpdate && !coreReleases[selectedFormServer?.arch || ""] && <p>该架构的 sing-box 发布文件不可用。</p>}
+                            onClick={() => act(() => mutation("/api/servers/" + serverForm.id + "/core/upgrade", "POST"), "sing-box 安装已排队，完成后点击刷新安装状态")}>{serverFormCoreInstalling ? "安装中…" : "安装 sing-box"}</button>
+                          <button type="button" className="ghost" disabled={refreshing} onClick={() => void refresh(true)}>{refreshing ? "刷新中…" : "刷新状态"}</button>
                         </div>
                       </div>}
 

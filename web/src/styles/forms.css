@@ -333,11 +333,69 @@ input[type="checkbox"] {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-.serverCoreHint p {
-  margin: 0 0 8px;
+.serverCoreHint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 10px 0 0;
+  padding: 9px 12px;
+  font-size: 12.5px;
 }
-.serverCoreHint button + button {
-  margin-left: 8px;
+.serverCoreHintMuted {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-subtle, var(--bg));
+  color: var(--muted);
+}
+.serverCoreHintText {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.serverCoreHintText p {
+  margin: 0;
+  line-height: 1.45;
+}
+.serverCoreHintText small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+}
+.serverCoreHintActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.serverCoreHintActions button {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+}
+.serverCoreHintActions button:hover:not(:disabled) {
+  border-color: var(--muted);
+  background: var(--surface-hover);
+}
+.serverFormSectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.serverFormSectionHead h3 {
+  margin: 0;
+}
+.serverSectionAction {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
 }
 .serverFormSection + .serverFormSection {
   margin-top: 20px;
