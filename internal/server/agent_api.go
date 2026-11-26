@@ -637,6 +637,10 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.CoreBuild != "" {
 		server.CoreBuild = in.CoreBuild
+	} else if in.HostReported && in.AgentVersion != "" && in.CoreVersion == "unavailable" {
+		// Clear stale sing-box build info when a host no longer has sing-box installed.
+		server.CoreBuild = ""
+		server.CoreVersion = ""
 	}
 	if in.AgentVersion != "" {
 		server.CoreSelfUpdate = in.CoreSelfUpdate

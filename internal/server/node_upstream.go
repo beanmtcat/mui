@@ -67,9 +67,17 @@ func (a *App) upstreamUsers(ids ...string) ([]shared.Node, error) {
 	if err != nil {
 		return nil, err
 	}
+	servers, err := a.Store.Servers()
+	if err != nil {
+		return nil, err
+	}
+	serverExists := make(map[string]bool, len(servers))
+	for _, s := range servers {
+		serverExists[s.ID] = true
+	}
 	var users []shared.Node
 	for _, n := range nodes {
-		if !n.Deleting && n.OutboundMode == "socks5" && n.OutboundNodeID != "" {
+		if !n.Deleting && serverExists[n.ServerID] && n.OutboundMode == "socks5" && n.OutboundNodeID != "" {
 			for _, id := range ids {
 				if n.OutboundNodeID == id {
 					users = append(users, n)
@@ -91,9 +99,24 @@ func (a *App) protectUpstreamNode(old, n shared.Node, deleting bool) error {
 	if !deleting && n.Enabled && n.Protocol == "socks5" {
 		return nil
 	}
+	servers, _ := a.Store.Servers()
+	serverNames := make(map[string]string, len(servers))
+	for _, s := range servers {
+		serverNames[s.ID] = s.Name
+	}
 	names := make([]string, 0, len(users))
 	for _, u := range users {
-		names = append(names, u.Name)
+		label := u.Name
+		srvName := serverNames[u.ServerID]
+		switch {
+		case srvName != "" && !u.Enabled:
+			label = fmt.Sprintf("%s（%s，已停用）", u.Name, srvName)
+		case srvName != "":
+			label = fmt.Sprintf("%s（%s）", u.Name, srvName)
+		case !u.Enabled:
+			label = fmt.Sprintf("%s（已停用）", u.Name)
+		}
+		names = append(names, label)
 	}
 	return fmt.Errorf("该 SOCKS5 是节点 %s 的出口；请先修改这些节点的出口，再停用、删除或更换协议", strings.Join(names, "、"))
 }

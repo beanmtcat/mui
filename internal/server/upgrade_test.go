@@ -291,3 +291,26 @@ func TestUnsignedReleaseIsRefusedWhenAReleaseKeyIsConfigured(t *testing.T) {
 		t.Fatalf("install command without the release key: %d %v", code, out)
 	}
 }
+
+func TestAgentReportClearsRemovedSingBoxCoreBuild(t *testing.T) {
+	p := newTestMui(t)
+	id, agent := p.enroll("entry-no-core")
+	if code, _, _ := p.do("POST", "/agent/report", map[string]any{
+		"agentVersion": "0.6.33", "coreBuild": strings.Repeat("a", 64), "coreVersion": "sing-box version 1.14.4", "hostReported": true,
+	}, agent); code != 200 {
+		t.Fatalf("initial report: %d", code)
+	}
+	srv, err := p.store.Server(id)
+	if err != nil || srv.CoreBuild == "" {
+		t.Fatalf("expected coreBuild recorded, got %+v %v", srv, err)
+	}
+	if code, _, _ := p.do("POST", "/agent/report", map[string]any{
+		"agentVersion": "0.6.33", "coreBuild": "", "coreVersion": "unavailable", "hostReported": true,
+	}, agent); code != 200 {
+		t.Fatalf("removed core report: %d", code)
+	}
+	srv, err = p.store.Server(id)
+	if err != nil || srv.CoreBuild != "" || srv.CoreVersion != "" {
+		t.Fatalf("expected stale coreBuild/coreVersion cleared, got build=%q ver=%q err=%v", srv.CoreBuild, srv.CoreVersion, err)
+	}
+}

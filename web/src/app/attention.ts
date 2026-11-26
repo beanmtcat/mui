@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { Certificate, Node, Operation, Server, Subscription } from "../api";
-import { manualFirewall, type Tab } from "./helpers";
+import { canHostNodes, type Certificate, type Node, type Operation, type Server, type Subscription } from "../api";
+import { manualFirewall, supportsGitHubUpgrade, type Tab } from "./helpers";
 import { kindLabel } from "./ui";
 
 // `key` names the problem, not its wording: "expires in 12 days" must stay read
@@ -25,6 +25,7 @@ export function getServerWarnings(s: Server): string[] {
 
 export function useAttention({
   servers,
+  nodes,
   failedNodes,
   operations,
   certificates,
@@ -37,6 +38,7 @@ export function useAttention({
   refreshTick,
 }: {
   servers: Server[];
+  nodes: Node[];
   failedNodes: Node[];
   operations: Operation[];
   certificates: Certificate[];
@@ -94,16 +96,38 @@ export function useAttention({
       if (days < 7)
         list.push({ key: `sub-expiry:${sub.id}`, tone: "info", tab: "subscriptions", q: sub.name, text: `订阅 ${sub.name} 将在 ${days < 1 ? "今天" : days + " 天后"}到期` });
     }
-    const upgradable = servers.filter((sv) => sv.status === "online" && (
-      (sv.agentSelfUpdate && agentReleases[sv.arch] && sv.agentBuild !== agentReleases[sv.arch]) ||
-      (sv.coreSelfUpdate && !!sv.coreBuild && coreReleases[sv.arch] && sv.coreBuild !== coreReleases[sv.arch])));
-    if (upgradable.length)
-      list.push({ key: `upgrades:${upgradable.map((sv) => sv.id).join()}`, tone: "info", tab: "servers", text: `${upgradable.length} 台服务器有可用的 Agent 或 sing-box 升级：${upgradable.map((sv) => sv.name).join("、")}` });
+    const gitHubReady = (sv: Server) => !agentReleases.releaseVersion || supportsGitHubUpgrade(sv.agentVersion || "");
+    const agentUpgradable = servers.filter((sv) =>
+      sv.status === "online" && sv.agentSelfUpdate && gitHubReady(sv) &&
+      !!agentReleases[sv.arch] && sv.agentBuild !== agentReleases[sv.arch],
+    );
+    if (agentUpgradable.length)
+      list.push({
+        key: `agent-upgrades:${agentUpgradable.map((sv) => sv.id).join()}`,
+        tone: "info",
+        tab: "servers",
+        text: `${agentUpgradable.length} 台服务器有可用的 Agent 升级：${agentUpgradable.map((sv) => sv.name).join("、")}`,
+      });
+    // Only prompt sing-box upgrades on servers that actually use sing-box:
+    // exit servers or node-hosting transit servers with sing-box installed.
+    const nodeServerIDs = new Set(nodes.filter((n) => !n.deleting).map((n) => n.serverId));
+    const coreUpgradable = servers.filter((sv) =>
+      sv.status === "online" && sv.coreSelfUpdate && gitHubReady(sv) &&
+      !!sv.coreBuild && !!coreReleases[sv.arch] && sv.coreBuild !== coreReleases[sv.arch] &&
+      canHostNodes(sv) && (sv.roles.includes("exit") || nodeServerIDs.has(sv.id)),
+    );
+    if (coreUpgradable.length)
+      list.push({
+        key: `core-upgrades:${coreUpgradable.map((sv) => sv.id).join()}`,
+        tone: "info",
+        tab: "servers",
+        text: `${coreUpgradable.length} 台服务器有可用的 sing-box 升级：${coreUpgradable.map((sv) => sv.name).join("、")}`,
+      });
     const toneOrder = { bad: 0, warn: 1, info: 2 };
     list.sort((x, y) => toneOrder[x.tone] - toneOrder[y.tone]);
     for (const item of list) item.key = `${item.tone}:${item.key}`;
     return list;
-  }, [servers, failedNodes, operations, certificates, liveSubs, pendingNodes, pendingSummary, serverWarnings, serverName, agentReleases, coreReleases]);
+  }, [servers, nodes, failedNodes, operations, certificates, liveSubs, pendingNodes, pendingSummary, serverWarnings, serverName, agentReleases, coreReleases]);
 
   // Read marks live in this browser. Only problems still present keep theirs,
   // so one that clears up and later returns is announced again.

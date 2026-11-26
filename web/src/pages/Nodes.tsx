@@ -10,13 +10,26 @@ export default function Nodes() {
   const [q, setQ] = useUrlParam("q"), [protocol, setProtocol] = useUrlParam("protocol"), [status, setStatus] = useUrlParam("status"), [sortValue, setSort] = useUrlParam("sort");
   const sort = parseSort(sortValue, setSort);
   const filtered = !!(q || protocol || status || serverFilter);
-  const visibleNodes = useMemo(() => sortRows(nodes.filter((n) =>
-    (!serverFilter || n.serverId === serverFilter) && (!protocol || n.protocol === protocol) &&
-    (!status || (n.deleting ? "deleting" : n.status) === status) &&
-    matches(q, n.name, n.id, serverName(n.serverId), String(n.port), n.publishAddress, n.tlsName, n.shadowTlsHost),
-  ), sort, {
+  const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+  const egressUsersById = useMemo(() => {
+    const map = new Map<string, Node[]>();
+    for (const n of nodes) {
+      if (!n.deleting && n.outboundMode === "socks5" && n.outboundNodeId) {
+        const list = map.get(n.outboundNodeId) || [];
+        list.push(n);
+        map.set(n.outboundNodeId, list);
+      }
+    }
+    return map;
+  }, [nodes]);
+  const visibleNodes = useMemo(() => sortRows(nodes.filter((n) => {
+    const egress = n.outboundMode === "socks5" && n.outboundNodeId ? nodeById.get(n.outboundNodeId) : undefined;
+    return (!serverFilter || n.serverId === serverFilter) && (!protocol || n.protocol === protocol) &&
+      (!status || (n.deleting ? "deleting" : n.status) === status) &&
+      matches(q, n.name, n.id, serverName(n.serverId), String(n.port), n.publishAddress, n.tlsName, n.shadowTlsHost, n.outboundNodeId, egress?.name, egress ? serverName(egress.serverId) : "");
+  }), sort, {
     name: (n) => n.name, server: (n) => serverName(n.serverId), port: (n) => n.port, up: (n) => n.uplink, down: (n) => n.downlink, status: (n) => n.status,
-  }), [nodes, serverFilter, protocol, status, q, sort.key, sort.descending, matches, serverName]);
+  }), [nodes, nodeById, serverFilter, protocol, status, q, sort.key, sort.descending, matches, serverName]);
   const selection = useSelection(visibleNodes.filter((n) => !n.deleting).map((n) => n.id));
   const picked = nodes.filter((n) => selection.has(n.id));
   // Seller-run nodes have no local sing-box for a change to restart.
@@ -115,6 +128,18 @@ export default function Nodes() {
                         {n.protocol === "snell" && !n.shadowTlsHost && <small className="dangerText">旧节点未启用 ShadowTLS，请编辑节点升级</small>}
                         {n.singleUser && <small>单用户 · 共享节点凭据</small>}
                         <small>{n.direct ? "允许直连" : n.agentProxySources ? "链路 / Agent 访问" : "仅链路访问"}</small>
+                        {n.outboundMode === "socks5" && n.outboundNodeId && (() => {
+                          const up = nodeById.get(n.outboundNodeId);
+                          return <small>出口：SOCKS5 · {up ? `${up.name}（${serverName(up.serverId)}）` : n.outboundNodeId.slice(0, 8)}</small>;
+                        })()}
+                        {(egressUsersById.get(n.id)?.length || 0) > 0 && (() => {
+                          const users = egressUsersById.get(n.id)!;
+                          return <small>
+                            <button type="button" className="textButton rowLink" title="点击定位使用此 SOCKS5 作为出口的节点" onClick={() => { setServerFilter(""); setProtocol(""); setStatus(""); setQ(n.id.slice(0, 8)); }}>
+                              被 {users.length} 个节点用作出口：{users.map((u) => `${u.name}（${serverName(u.serverId)}${u.enabled ? "" : "，已停用"}）`).join("、")}
+                            </button>
+                          </small>;
+                        })()}
                       </td>
                       <td>{bytes(n.uplink)}</td>
                       <td>{bytes(n.downlink)}</td>

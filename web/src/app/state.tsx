@@ -624,7 +624,7 @@ export function useAppState() {
   const split = useCallback((v: { uplink: number; downlink: number }) => `↑ ${bytes(v.uplink)} · ↓ ${bytes(v.downlink)}`, []);
 
   const { serverWarnings, attention, unreadAttention, readItems, markRead, markUnread } = useAttention({
-    servers, failedNodes, operations, certificates, liveSubs,
+    servers, nodes, failedNodes, operations, certificates, liveSubs,
     pendingNodes, pendingSummary, serverName, agentReleases, coreReleases, refreshTick,
   });
 

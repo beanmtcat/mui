@@ -299,6 +299,11 @@ func Run(ctx context.Context) error {
 			if networkBatch > 500 {
 				networkBatch = 500
 			}
+			if digest, err := CoreBuildE(); err == nil {
+				coreBuild = digest
+			} else if errors.Is(err, os.ErrNotExist) {
+				coreBuild = ""
+			}
 			now := time.Now()
 			report := shared.AgentReport{OS: osRelease(), Arch: runtime.GOARCH, AgentVersion: Version, AgentBuild: build, BuildDigest: build,
 				ManualFirewallSupport: host.ManualFirewallSupport, AgentSelfUpdate: host.AgentSelfUpdate, NodeFirewallPolicies: host.NodeFirewallPolicies, NodeDomainBlock: host.NodeDomainBlock, NodeSOCKSOutbound: host.NodeSOCKSOutbound, MultiUserStats: host.MultiUserStats, ForwardSupport: host.ForwardSupport, ForwardTCPUDP: host.ForwardTCPUDP, ForwardTrafficLimitSupport: host.ForwardTrafficLimitSupport, ShadowTLSAuth: host.ShadowTLSAuth, SnellFixedPort: host.SnellFixedPort, SnellV6: host.SnellV6, HostMonitor: host.HostMonitor, AgentProxySupport: host.AgentProxySupport, OutboundBindingSupport: host.OutboundBindingSupport, ReleaseKeyPinned: host.ReleaseKeyPinned,
