@@ -1,98 +1,52 @@
-/* Compact cycle traffic quota bar for public status cards. */
+/* Single-row 3px continuous NOC traffic quota bar */
 
-
-
-
-
-
-
-
-
-
-.monScope .monQuotaTrack {
-  display: grid;
-  grid-template-columns: repeat(18, minmax(0, 1fr));
-  gap: 2px;
-  height: 6px;
-  min-width: 0;
-}
-
-.monScope .monQuotaSegment {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  transition: background-color 0.2s ease;
-}
-
-/* Traffic row laid out like the reference theme: label and track on the left,
-   uptime and usage on the right. */
 .monScope .monTraffic {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content;
-  grid-template-rows: auto auto;
+  display: flex;
   align-items: center;
-  column-gap: 9px;
-  row-gap: 3px;
+  gap: 9px;
+  height: 25px;
   min-width: 0;
   padding-top: 9px;
-  border-top: 1px solid var(--mon-hairline);
+  border-top: 1px solid var(--noc-divider);
 }
 
 .monScope .monTrafficLabel {
-  grid-column: 1;
-  grid-row: 1;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--mon-text-secondary);
+  flex: 0 0 auto;
   font-size: 11px;
-  font-weight: 660;
-  line-height: 1.15;
-}
-
-.monScope .monTrafficLabel svg {
-  color: var(--mon-progress-network);
-  flex-shrink: 0;
-}
-
-.monScope .monTraffic > .monQuotaTrack {
-  grid-column: 1;
-  grid-row: 2;
-  align-self: center;
-  height: 6px;
-}
-
-.monScope .monTrafficUptime {
-  grid-column: 2;
-  grid-row: 1;
-  justify-self: end;
-  color: var(--mon-ink-success);
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1.15;
+  font-weight: 500;
+  color: var(--noc-text-dim);
   white-space: nowrap;
 }
 
+.monScope .monQuotaTrack {
+  flex: 1 1 auto;
+  height: 3px;
+  min-width: 32px;
+  border-radius: 1.5px;
+  background: var(--noc-track);
+  overflow: hidden;
+}
+
+.monScope .monQuotaFill {
+  display: block;
+  height: 100%;
+  border-radius: 1.5px;
+  transition: width 240ms ease, background-color 180ms ease;
+}
+
 .monScope .monTrafficValue {
-  grid-column: 2;
-  grid-row: 2;
-  align-self: center;
-  justify-self: end;
-  color: var(--mon-text-secondary);
+  flex: 0 0 auto;
+  color: var(--noc-text-secondary);
   font-size: 11px;
-  font-weight: 640;
+  font-weight: 500;
   line-height: 1.2;
   white-space: nowrap;
 }
 
-.monScope .monTraffic:not(.has-uptime) > .monTrafficValue {
-  grid-row: 1 / 3;
-}
-
 .monScope .monTrafficValue.is-warning {
-  color: var(--mon-ink-warning);
+  color: var(--noc-warn);
 }
 
 .monScope .monTrafficValue.is-danger {
-  color: var(--mon-ink-error);
+  color: var(--noc-error);
 }

@@ -1,27 +1,48 @@
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import type { PublicStatusBackground } from "../monitor/publicCard";
 import type { StatusTheme } from "../theme";
+import { NocStatusBar } from "./NocStatusBar";
+import { NocTopBar } from "./NocTopBar";
 import { StatusBackgroundLayer } from "./StatusBackgroundLayer";
-import { MoonIcon, SunIcon } from "./ThemeIcons";
 
 export function StatusShell({
+  shellRef,
   title,
   description,
   theme,
-  viewMode = "cards",
+  viewMode,
+  isImmersive,
+  hasAlert,
+  nowMs,
+  isStale,
+  heartbeatFlash,
+  topologyEnabled,
+  continentSummary,
+  dataLatencySec,
+  lastUpdatedText,
+  onSwitchView,
   onToggleTheme,
-  headerActions,
   disconnected,
   hasData,
   background,
   children,
 }: {
+  shellRef: RefObject<HTMLDivElement | null>;
   title: string;
   description?: string;
   theme: StatusTheme;
-  viewMode?: "cards" | "topology";
+  viewMode: "cards" | "topology";
+  isImmersive: boolean;
+  hasAlert: boolean;
+  nowMs: number;
+  isStale: boolean;
+  heartbeatFlash: boolean;
+  topologyEnabled: boolean;
+  continentSummary: string;
+  dataLatencySec: number;
+  lastUpdatedText: string;
+  onSwitchView: (next: "cards" | "topology") => void;
   onToggleTheme: () => void;
-  headerActions?: ReactNode;
   disconnected: boolean;
   hasData: boolean;
   background?: PublicStatusBackground;
@@ -64,42 +85,42 @@ export function StatusShell({
       style={pageStyle}
     >
       {!isTopology && <StatusBackgroundLayer background={background} onActiveChange={setBgActive} />}
-      <div className="statusShell">
-        {!isTopology && (
-          <header className="statusBrandBar">
-            <div className="statusBrandTitleGroup">
-              <h1 className="statusBrandTitle">{title || "服务状态"}</h1>
-              {description && <p className="statusBrandDesc">{description}</p>}
+
+      <div ref={shellRef} className={`statusShell${isImmersive ? " is-immersive" : ""}`}>
+        <NocTopBar
+          title={title}
+          description={description}
+          hasAlert={hasAlert}
+          nowMs={nowMs}
+          isStale={isStale}
+          heartbeatFlash={heartbeatFlash}
+          topologyEnabled={topologyEnabled}
+          activeView={viewMode}
+          theme={theme}
+          onSwitchView={onSwitchView}
+          onToggleTheme={onToggleTheme}
+        />
+
+        <main className="nocMain">
+          {disconnected && !isTopology && (
+            <div className="statusBanner" role="alert">
+              <strong>连接中断</strong>
+              <span>
+                {hasData
+                  ? "暂时无法刷新最新状态，当前展示上一份数据。"
+                  : "暂时无法连接状态服务，正在自动重试…"}
+              </span>
             </div>
+          )}
+          {children}
+        </main>
 
-            <div className="statusHeaderActions">
-              {headerActions}
-              <button
-                type="button"
-                className="statusThemeToggle"
-                onClick={onToggleTheme}
-                aria-label={theme === "dark" ? "切换为浅色外观" : "切换为深色外观"}
-                title={theme === "dark" ? "浅色外观" : "深色外观"}
-              >
-                {theme === "dark" ? <SunIcon /> : <MoonIcon />}
-                <span>{theme === "dark" ? "浅色" : "深色"}</span>
-              </button>
-            </div>
-          </header>
-        )}
-
-        {disconnected && !isTopology && (
-          <div className="statusBanner" role="alert">
-            <strong>连接中断</strong>
-            <span>
-              {hasData
-                ? "暂时无法刷新最新状态，当前展示上一份数据。"
-                : "暂时无法连接状态服务，正在自动重试…"}
-            </span>
-          </div>
-        )}
-
-        {children}
+        <NocStatusBar
+          continentSummary={continentSummary}
+          dataLatencySec={dataLatencySec}
+          isStale={isStale}
+          lastUpdatedText={lastUpdatedText}
+        />
       </div>
     </div>
   );

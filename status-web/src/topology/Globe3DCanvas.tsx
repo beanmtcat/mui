@@ -7,7 +7,7 @@ import type { LocationCluster } from "./geo";
 import { LAND_H3_RESOLUTION, worldFeatures } from "./landDots";
 import {
   arcPhaseSeed,
-  cappedArcAltitude,
+  arcAltitudeFor,
   fiberSweepPeriodSec,
   getTopologyPalette,
   LANE_OFFSET_3D_WORLD,
@@ -212,14 +212,15 @@ function createTechOceanTexture(pal: TopologyPalette): THREE.CanvasTexture {
 
 function createNearFieldDiscMaterial(pal: TopologyPalette): THREE.ShaderMaterial {
   const [r, g, b] = pal.dotActiveGlowRgb;
+  // NormalBlending + cyan core + capped max opacity (<= 0.35) so nearby hubs never saturate to white
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    blending: pal.useAdditive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    blending: THREE.NormalBlending,
     uniforms: {
       uColor: { value: new THREE.Color(r / 255, g / 255, b / 255) },
-      uPeak: { value: pal.theme === "dark" ? 0.52 : 0.32 },
+      uPeak: { value: pal.theme === "dark" ? 0.24 : 0.18 },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -235,7 +236,7 @@ function createNearFieldDiscMaterial(pal: TopologyPalette): THREE.ShaderMaterial
       void main() {
         float d = length(vUv - vec2(0.5)) * 2.0;
         if (d > 1.0) discard;
-        float alpha = pow(1.0 - d, 2.2) * uPeak;
+        float alpha = pow(1.0 - d, 2.4) * min(uPeak, 0.35);
         gl_FragColor = vec4(uColor, alpha);
       }
     `,
@@ -247,10 +248,10 @@ function createPillarMaterial(pal: TopologyPalette, isSelected: boolean): THREE.
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    blending: pal.useAdditive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    blending: THREE.NormalBlending,
     uniforms: {
       uColor: { value: new THREE.Color(isSelected ? pal.pillarSelected : pal.pillarOnline) },
-      uOpacity: { value: isSelected ? 0.92 : 0.62 },
+      uOpacity: { value: isSelected ? 0.65 : 0.42 },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -490,7 +491,7 @@ function buildParticleSystem(
       { lat: arc.startLat, lng: arc.startLng },
       { lat: arc.endLat, lng: arc.endLng },
     );
-    const alt = cappedArcAltitude(mid.angleRad);
+    const alt = arcAltitudeFor(mid.angleRad, arc.archScale);
     const cpAlt = alt * 1.5;
     const interp = geoInterpolate([arc.startLng, arc.startLat], [arc.endLng, arc.endLat]);
     const [m1Lng, m1Lat] = interp(0.25);
@@ -543,7 +544,7 @@ function buildParticleSystem(
       sides[i * 3 + 2] = side.z;
     }
 
-    const maxReadable = Math.max(2, Math.floor(worldLen / 2.2));
+    const maxReadable = Math.max(2, Math.floor(worldLen / 3.0));
     const effUpCount = Math.min(upCount, maxReadable);
     const effDownCount = Math.min(downCount, maxReadable);
 
@@ -578,12 +579,12 @@ function buildParticleSystem(
     const arc = arcById.get(lane.arcId)!;
     const focused = !focusId || arc.from === focusId || arc.to === focusId;
     const isDegraded = arc.status === "degraded";
-    const alpha = focused ? 0.85 : 0.2;
+    const alpha = focused ? 0.6 : 0.16;
 
     if (lane.upCount > 0) {
       const [r, g, b] = isDegraded ? pal.particleDegradedRgb : pal.particleUpRgb;
-      // Total point quad size 4.6..5.6 CSS px -> solid inner core radius ~1.35..1.65 CSS px + ~0.8px soft edge
-      const sizeCss = 4.6 + arc.upIntensity * 1.0;
+      // Total point quad size 3.3..4.0 CSS px -> solid inner core radius ~1.0..1.2 CSS px
+      const sizeCss = 3.3 + arc.upIntensity * 0.7;
       for (let k = 0; k < lane.upCount; k++) {
         const idx = lane.startIndexUp + k;
         colors[idx * 3] = r / 255;
@@ -596,7 +597,7 @@ function buildParticleSystem(
 
     if (lane.downCount > 0) {
       const [r, g, b] = isDegraded ? pal.particleDegradedRgb : pal.particleDownRgb;
-      const sizeCss = 4.6 + arc.downIntensity * 1.0;
+      const sizeCss = 3.3 + arc.downIntensity * 0.7;
       for (let k = 0; k < lane.downCount; k++) {
         const idx = lane.startIndexDown + k;
         colors[idx * 3] = r / 255;
@@ -1088,8 +1089,11 @@ export const Globe3DCanvas = forwardRef<TopologyMapHandle, Globe3DCanvasProps>(f
       .arcStartLng((d) => (d as RenderArcItem).startLng)
       .arcEndLat((d) => (d as RenderArcItem).endLat)
       .arcEndLng((d) => (d as RenderArcItem).endLng)
-      // Low subsea-cable arch cap (min(0.12, angleRad * 0.08))
-      .arcAltitude((d) => cappedArcAltitude((d as RenderArcItem).angleRad))
+      // Low subsea-cable arch cap with parallel bundle spread multiplier
+      .arcAltitude((d) => {
+        const item = d as RenderArcItem;
+        return arcAltitudeFor(item.angleRad, item.archScale);
+      })
       .arcCurveResolution(56)
       .arcCircularResolution(8)
       .pointLat((d) => (d as LocationCluster).lat)
@@ -1126,37 +1130,35 @@ export const Globe3DCanvas = forwardRef<TopologyMapHandle, Globe3DCanvasProps>(f
 
         const disc = obj.getObjectByName("near-field-disc") as THREE.Mesh | undefined;
         if (disc) {
-          const discR = 7.6 + node.trafficNorm * 6.8 + (node.isSelected ? 3.2 : 0);
-          const basePeak = (pal.theme === "dark" ? 0.48 : 0.3) * (node.isSelected ? 1.25 : 0.92);
+          const discR = 5.4 + node.trafficNorm * 4.2 + (node.isSelected ? 1.8 : 0);
+          const basePeak = (pal.theme === "dark" ? 0.24 : 0.18) * (node.isSelected ? 1.28 : 1.0);
           disc.scale.set(discR, 1, discR);
           const mat = disc.material as THREE.ShaderMaterial;
           const [r, g, b] = pal.dotActiveGlowRgb;
           mat.uniforms.uColor.value.setRGB(r / 255, g / 255, b / 255);
-          mat.uniforms.uPeak.value = basePeak;
-          const wantBlend = pal.useAdditive ? THREE.AdditiveBlending : THREE.NormalBlending;
-          if (mat.blending !== wantBlend) {
-            mat.blending = wantBlend;
+          mat.uniforms.uPeak.value = Math.min(0.35, basePeak);
+          if (mat.blending !== THREE.NormalBlending) {
+            mat.blending = THREE.NormalBlending;
             mat.needsUpdate = true;
           }
           breathingDiscsRef.current.set(node.key, {
             mesh: disc,
             baseRadius: discR,
-            basePeak,
+            basePeak: Math.min(0.32, basePeak),
             seed: arcPhaseSeed(node.key),
           });
         }
 
         const pillar = obj.getObjectByName("node-pillar") as THREE.Mesh | undefined;
         if (pillar) {
-          const h = node.isSelected ? 7.2 : 4.0 + node.trafficNorm * 1.5;
-          const wScale = node.isSelected ? 1.25 : 1.0;
+          const h = node.isSelected ? 6.2 : 3.6 + node.trafficNorm * 1.2;
+          const wScale = node.isSelected ? 1.15 : 0.95;
           pillar.scale.set(wScale, h, wScale);
           const mat = pillar.material as THREE.ShaderMaterial;
           mat.uniforms.uColor.value.set(node.isSelected ? pal.pillarSelected : pal.pillarOnline);
-          mat.uniforms.uOpacity.value = node.isSelected ? 0.92 : 0.6;
-          const wantBlend = pal.useAdditive ? THREE.AdditiveBlending : THREE.NormalBlending;
-          if (mat.blending !== wantBlend) {
-            mat.blending = wantBlend;
+          mat.uniforms.uOpacity.value = node.isSelected ? 0.65 : 0.42;
+          if (mat.blending !== THREE.NormalBlending) {
+            mat.blending = THREE.NormalBlending;
             mat.needsUpdate = true;
           }
         }
@@ -1672,7 +1674,7 @@ export const Globe3DCanvas = forwardRef<TopologyMapHandle, Globe3DCanvasProps>(f
         { lat: arc.startLat, lng: arc.startLng },
         { lat: arc.endLat, lng: arc.endLng },
       );
-      const arcAlt = cappedArcAltitude(mid.angleRad);
+      const arcAlt = arcAltitudeFor(mid.angleRad, arc.archScale);
       const apexAlt = exactBezierMidpointAltitude(mid.angleRad, arcAlt);
       let marker = markerObjCacheRef.current.get(key);
       if (marker && marker.kind === "fault") {

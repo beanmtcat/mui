@@ -1,3 +1,5 @@
+/* Translucent NOC Detail Modal */
+
 .statusModalBackdrop {
   position: fixed;
   inset: 0;
@@ -6,7 +8,7 @@
   align-items: center;
   justify-content: center;
   padding: 20px 16px;
-  background: rgba(10, 14, 20, 0.56);
+  background: rgba(5, 11, 22, 0.58);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
 }
@@ -17,11 +19,16 @@
   width: min(1120px, 100%);
   max-height: min(88vh, 920px);
   overflow: hidden;
-  border-radius: 12px;
-  border: 1px solid var(--mon-border-strong);
-  background: var(--mon-surface);
-  color: var(--mon-text-primary);
-  box-shadow: 0 28px 64px -20px rgba(0, 0, 0, 0.52);
+  border-radius: 8px;
+  border: 1px solid var(--noc-border);
+  background: rgba(255, 255, 255, 0.88);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: var(--noc-text-primary);
+}
+
+:root[data-theme="dark"] .statusModalPanel {
+  background: rgba(10, 21, 38, 0.88);
 }
 
 .statusModalHead {
@@ -30,32 +37,39 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px 16px;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--mon-hairline);
-  background: var(--mon-surface-elev);
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--noc-divider);
+  background: transparent;
   min-width: 0;
 }
 
 .statusModalTitle {
   display: grid;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
   flex: 1 1 240px;
 }
 
+.statusModalNameRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .statusModalTitle h2 {
   margin: 0;
-  font-size: 16px;
-  font-weight: 740;
-  color: var(--mon-text-primary);
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--noc-text-primary);
   overflow-wrap: anywhere;
 }
 
 .statusModalMeta {
   margin: 0;
-  font-size: 12px;
+  font-size: 11.5px;
   line-height: 1.45;
-  color: var(--mon-text-tertiary);
+  color: var(--noc-text-dim);
   overflow-wrap: anywhere;
 }
 
@@ -72,23 +86,23 @@
   display: inline-flex;
   align-items: center;
   max-width: 100%;
-  padding: 2px 8px;
-  border-radius: 5px;
-  border: 1px solid var(--mon-border-subtle);
-  background: var(--mon-fill-tertiary);
-  color: var(--mon-text-secondary);
-  font-size: 11.5px;
-  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--noc-border);
+  background: transparent;
+  color: var(--noc-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
 
 .statusModalPill[data-tone="online"] {
-  color: var(--mon-ink-success);
+  color: var(--noc-ok);
 }
 
 .statusModalPill[data-tone="muted"] {
-  color: var(--mon-text-tertiary);
+  color: var(--noc-text-dim);
 }
 
 .statusModalControls {
@@ -102,28 +116,27 @@
 .statusModalClose {
   display: inline-grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 999px;
-  border: 1px solid var(--mon-border);
-  background: var(--mon-surface);
-  color: var(--mon-text-secondary);
-  font-size: 18px;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--noc-border);
+  background: transparent;
+  color: var(--noc-text-muted);
+  font-size: 17px;
   line-height: 1;
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+  transition: border-color 140ms ease, color 140ms ease;
 }
 
 .statusModalClose:hover {
-  border-color: var(--mon-border-strong);
-  background: var(--mon-hover-bg);
-  color: var(--mon-text-primary);
+  border-color: var(--noc-border-hover);
+  color: var(--noc-text-primary);
 }
 
 .statusModalBody {
   flex: 1 1 auto;
   overflow-y: auto;
-  padding: 18px 20px 24px;
+  padding: 16px 18px 20px;
   min-width: 0;
 }
 
@@ -134,14 +147,10 @@
 
   .statusModalPanel {
     max-height: 92vh;
-    border-radius: 10px;
   }
 
-  .statusModalHead {
-    padding: 14px;
-  }
-
+  .statusModalHead,
   .statusModalBody {
-    padding: 14px;
+    padding: 12px;
   }
 }

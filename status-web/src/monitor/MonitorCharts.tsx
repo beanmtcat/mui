@@ -396,11 +396,10 @@ export const MonitorMetricsCharts = memo(function MonitorMetricsCharts({
       <MonitorSeriesChart
         title="CPU 使用率"
         subtitle={range === "7d" ? "按小时均值" : "按分钟均值"}
-        accent="var(--mon-progress-cpu)"
         points={records}
         range={range}
         fixedCeiling={100}
-        series={[{ key: "cpu", label: "CPU", tone: "cpu", value: (p) => p.cpu }]}
+        series={[{ key: "cpu", label: "CPU", tone: "up", value: (p) => p.cpu }]}
         formatAxis={(v) => `${Math.round(v)}%`}
         formatValue={(v) => `${v.toFixed(1)}%`}
         extraReadout={(p) => `1 分钟负载：${p.load1.toFixed(2)}`}
@@ -408,13 +407,12 @@ export const MonitorMetricsCharts = memo(function MonitorMetricsCharts({
       <MonitorSeriesChart
         title="内存与交换分区"
         subtitle={lastRamTotal > 0 ? `物理内存总量 ${formatBytes(lastRamTotal)}` : undefined}
-        accent="var(--mon-progress-memory)"
         points={records}
         range={range}
         fixedCeiling={lastRamTotal > 0 ? lastRamTotal : undefined}
         series={[
-          { key: "ram", label: "内存已用", tone: "memory", value: (p) => p.ramUsed },
-          { key: "swap", label: "Swap 已用", tone: "swap", dashed: true, value: (p) => p.swapUsed },
+          { key: "ram", label: "内存已用", tone: "up", value: (p) => p.ramUsed },
+          { key: "swap", label: "Swap 已用", tone: "down", dashed: true, value: (p) => p.swapUsed },
         ]}
         formatAxis={(v) => formatBytes(v)}
         formatValue={(v) => formatBytes(v)}
@@ -426,13 +424,12 @@ export const MonitorMetricsCharts = memo(function MonitorMetricsCharts({
       />
       <MonitorSeriesChart
         title="网络速率"
-        subtitle="均值与峰值"
-        accent="var(--mon-progress-network)"
+        subtitle="去程 / 回程均值与峰值"
         points={records}
         range={range}
         series={[
-          { key: "up", label: "上行速率", tone: "up", value: (p) => p.netUp },
-          { key: "down", label: "下行速率", tone: "down", dashed: true, value: (p) => p.netDown },
+          { key: "up", label: "去程 ↑", tone: "up", value: (p) => p.netUp },
+          { key: "down", label: "回程 ↓", tone: "down", value: (p) => p.netDown },
         ]}
         formatAxis={(v) => `${formatBytes(v)}/s`}
         formatValue={(v) => `${formatBytes(v)}/s`}
@@ -445,13 +442,12 @@ export const MonitorMetricsCharts = memo(function MonitorMetricsCharts({
       />
       <MonitorSeriesChart
         title="连接数与进程数"
-        accent="var(--mon-progress-load)"
         points={records}
         range={range}
         series={[
-          { key: "tcp", label: "TCP", tone: "cpu", value: (p) => p.tcp },
-          { key: "udp", label: "UDP", tone: "network", dashed: true, value: (p) => p.udp },
-          { key: "proc", label: "进程", tone: "load", value: (p) => p.process },
+          { key: "tcp", label: "TCP", tone: "up", value: (p) => p.tcp },
+          { key: "udp", label: "UDP", tone: "down", dashed: true, value: (p) => p.udp },
+          { key: "proc", label: "进程", tone: "up", dashed: true, value: (p) => p.process },
         ]}
         formatAxis={(v) => `${Math.round(v)}`}
         formatValue={(v) => `${Math.round(v)}`}
@@ -460,8 +456,8 @@ export const MonitorMetricsCharts = memo(function MonitorMetricsCharts({
   );
 });
 
-// One chart for every probe task of a server: a line per task, aligned on time.
-const PING_SERIES_TONES: SeriesTone[] = ["cpu", "memory", "network", "load", "down", "swap"];
+// Unified two-tone NOC palette (cyan / green, solid / dashed)
+const PING_SERIES_TONES: SeriesTone[] = ["up", "down"];
 
 type CombinedPingPoint = {
   at: string;

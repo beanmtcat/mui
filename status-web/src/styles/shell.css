@@ -1,233 +1,416 @@
-.statusPage {
-  min-height: 100vh;
-  width: 100%;
-  overflow-x: hidden;
-  color: var(--mon-text-primary);
-  background:
-    radial-gradient(
-      1100px 560px at 50% -8%,
-      color-mix(in srgb, var(--mon-accent-500) 6%, transparent) 0%,
-      transparent 60%
-    ),
-    #f4f4f5;
-}
+/* Unified full-viewport NOC shell shared between Status Cards and Topology Big Screen */
 
-:root[data-theme="dark"] .statusPage {
-  background: #212830;
+.statusPage {
+  position: relative;
+  height: 100vh;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--noc-text-primary);
+  background: var(--noc-page-bg);
 }
 
 .statusShell {
-  max-width: 1760px;
-  margin: 0 auto;
-  padding: 14px clamp(12px, 2.2vw, 32px) 36px;
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-}
-
-/* Topology mode: edge-to-edge full-viewport cockpit, zero gray margin/card chrome */
-.statusPage[data-view="topology"] {
-  height: 100vh;
-  min-height: 100vh;
-  overflow: hidden;
-  background: #eef4fb;
-}
-
-:root[data-theme="dark"] .statusPage[data-view="topology"] {
-  background: #050b16;
-}
-
-.statusPage[data-view="topology"] .statusShell {
-  max-width: none;
-  margin: 0;
-  padding: 0;
-  gap: 0;
-  height: 100vh;
+  position: relative;
+  z-index: 1;
+  flex: 1 1 0%;
+  min-height: 0;
+  width: 100%;
   display: flex;
   flex-direction: column;
+  background: var(--noc-page-bg);
 }
 
-.statusCentered {
-  min-height: 100vh;
-  align-content: center;
-  justify-items: center;
+.statusShell:fullscreen,
+.statusShell.is-immersive {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  width: 100vw;
+  height: 100vh;
+}
+
+.statusPage[data-has-bg="true"] .statusShell {
+  background: transparent;
+}
+
+/* Shared 44px HUD Top Bar (never flickers or shifts across Cards <-> Topology switch) */
+.nocTopBar {
   position: relative;
-}
-
-.statusThemeFloat {
-  position: absolute;
-  top: 18px;
-  right: 18px;
-}
-
-.statusDisabledCard {
-  width: min(100%, 420px);
-  padding: 36px 24px;
-  border-radius: 12px;
-  border: 1px solid var(--mon-border-strong);
-  background: var(--mon-surface);
-  text-align: center;
-  box-shadow: 0 20px 42px -34px rgba(0, 0, 0, 0.35);
-}
-
-.statusDisabledCard h1 {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--mon-text-secondary);
-}
-
-.statusBrandBar {
+  z-index: 16;
+  flex: 0 0 auto;
+  height: 44px;
+  padding: 0 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 18px;
-  min-height: 38px;
-  min-width: 0;
+  gap: 12px;
+  border-bottom: 1px solid var(--noc-divider);
+  background: var(--noc-page-bg);
 }
 
-.statusBrandTitleGroup {
+.nocTopBarLeft {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 12px;
+  align-items: center;
+  gap: 9px;
   min-width: 0;
   flex: 1 1 auto;
 }
 
-.statusBrandTitle {
-  margin: 0;
-  font-size: clamp(19px, 1.8vw, 22px);
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  line-height: 1.15;
-  color: var(--mon-text-primary);
-  overflow-wrap: anywhere;
-}
-
-.statusBrandDesc {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.4;
-  color: var(--mon-text-tertiary);
-  overflow-wrap: anywhere;
-}
-
-.statusThemeToggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 12px;
-  flex: 0 0 auto;
+.nocStatusDot {
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--mon-border-strong) 56%, transparent);
-  background: var(--mon-surface);
-  color: var(--mon-text-secondary);
+  flex-shrink: 0;
+}
+
+.nocStatusDot.is-ok {
+  background: var(--noc-ok);
+}
+
+.nocStatusDot.is-warn {
+  background: var(--noc-warn);
+}
+
+.nocTopBarTitle {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  color: var(--noc-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nocTopBarDesc {
   font-size: 12px;
-  font-weight: 650;
-  cursor: pointer;
-  transition:
-    background 160ms ease,
-    border-color 160ms ease,
-    color 160ms ease,
-    transform 160ms ease;
+  color: var(--noc-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 260px;
 }
 
-.statusThemeToggle:hover {
-  border-color: var(--mon-border-strong);
-  background: var(--mon-hover-bg);
-  color: var(--mon-text-primary);
+.nocTopBarSub {
+  font-family: var(--noc-font-mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: #5f7d9e;
+  white-space: nowrap;
+  padding-left: 8px;
+  border-left: 1px solid var(--noc-divider);
+  flex-shrink: 0;
 }
 
-.statusThemeToggle:active {
-  transform: scale(0.96);
+.nocTopBarRight {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
 }
 
-.statusHeaderActions {
+.nocUtcClock {
+  font-family: var(--noc-font-mono);
+  font-size: 11.5px;
+  color: var(--noc-text-muted);
+  white-space: nowrap;
+}
+
+.nocHeartbeat {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  flex: 0 0 auto;
+  gap: 5px;
+  font-family: var(--noc-font-mono);
+  font-size: 11px;
+  color: var(--noc-text-muted);
+  white-space: nowrap;
 }
 
-.statusViewSwitch {
+.nocHeartbeatDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--noc-ok);
+  opacity: 0.65;
+  transition: opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+}
+
+.nocHeartbeat.is-flash .nocHeartbeatDot {
+  opacity: 1;
+  transform: scale(1.22);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--noc-ok) 75%, transparent);
+}
+
+.nocHeartbeat.is-stale {
+  color: var(--noc-warn);
+}
+
+.nocHeartbeat.is-stale .nocHeartbeatDot {
+  background: var(--noc-warn);
+  opacity: 1;
+  box-shadow: none;
+}
+
+.nocViewSwitch {
   display: inline-flex;
+  align-items: center;
   padding: 2px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--mon-border-strong) 56%, transparent);
-  background: var(--mon-surface);
+  border-radius: 6px;
+  border: 1px solid var(--noc-border);
+  background: var(--noc-surface-subtle);
 }
 
-.statusViewSwitch button {
-  height: 28px;
-  padding: 0 12px;
+.nocViewSwitch button {
+  height: 24px;
+  padding: 0 9px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 4px;
   background: transparent;
-  color: var(--mon-text-secondary);
-  font-size: 12px;
-  font-weight: 650;
+  color: var(--noc-text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
-  transition: background 150ms ease, color 150ms ease;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease;
 }
 
-.statusViewSwitch button:hover {
-  color: var(--mon-text-primary);
+.nocViewSwitch button:hover {
+  color: var(--noc-text-primary);
 }
 
-.statusViewSwitch button.is-active {
-  background: var(--mon-accent-500);
-  color: #ffffff;
+.nocViewSwitch button.is-active {
+  background: color-mix(in srgb, var(--noc-accent) 16%, transparent);
+  color: var(--noc-accent);
+  font-weight: 600;
 }
 
+.nocIconBtn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px solid var(--noc-border);
+  background: var(--noc-surface-subtle);
+  color: var(--noc-text-muted);
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.nocIconBtn:hover {
+  border-color: var(--noc-border-hover);
+  color: var(--noc-text-primary);
+}
+
+/* Middle view host */
+.nocMain {
+  position: relative;
+  flex: 1 1 0%;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow-x: hidden;
+  overflow-y: auto;
+  /* Reserve the scrollbar lane on both views so the shared KPI strip keeps identical widths. */
+  scrollbar-gutter: stable;
+}
+
+.statusPage[data-view="topology"] .nocMain {
+  overflow: hidden;
+}
+
+.nocCardsContainer {
+  max-width: 1760px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 0 16px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* Shared 28px Bottom Telemetry Status Bar */
+.nocStatusBar {
+  position: relative;
+  z-index: 16;
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--noc-divider);
+  background: var(--noc-page-bg);
+  font-family: var(--noc-font-mono);
+  font-size: 11px;
+  color: var(--noc-text-dim);
+}
+
+.nocStatusBarLeft {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.nocStatusItem {
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+}
+
+.nocStatusBarLeft .nocStatusItem + .nocStatusItem {
+  margin-left: 12px;
+  padding-left: 12px;
+  border-left: 1px solid var(--noc-divider);
+}
+
+.nocStatusItem.is-latency.is-stale {
+  color: var(--noc-warn);
+}
+
+/* Disconnected alert & empty / disabled states */
 .statusBanner {
+  max-width: 1760px;
+  width: calc(100% - 32px);
+  margin: 10px auto 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 10px;
-  padding: 10px 14px;
-  border-radius: 9px;
-  border: 1px solid color-mix(in srgb, var(--mon-status-warning) 42%, transparent);
-  background: var(--mon-tag-amber-bg);
-  color: var(--mon-tag-amber-fg);
-  font-size: 12.5px;
-  line-height: 1.45;
-  min-width: 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--noc-warn) 45%, transparent);
+  background: color-mix(in srgb, var(--noc-warn) 10%, transparent);
+  color: var(--noc-warn);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .statusEmpty {
-  padding: 40px 20px;
-  border-radius: 10px;
-  border: 1px solid var(--mon-border);
-  background: var(--mon-surface);
+  margin: 16px auto;
+  max-width: 1760px;
+  width: calc(100% - 32px);
+  padding: 36px 20px;
+  border-radius: 8px;
+  border: 1px solid var(--noc-border);
+  background: var(--noc-surface);
   text-align: center;
-  font-size: 13.5px;
-  color: var(--mon-text-tertiary);
+  font-size: 13px;
+  color: var(--noc-text-muted);
 }
 
-@media (max-width: 680px) {
-  .statusShell {
-    padding: 10px 10px 28px;
-    gap: 10px;
+.statusCentered {
+  height: 100vh;
+  display: grid;
+  place-items: center;
+  position: relative;
+  padding: 16px;
+}
+
+.statusThemeFloat {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+}
+
+.statusDisabledCard {
+  width: min(100%, 400px);
+  padding: 34px 24px;
+  border-radius: 8px;
+  border: 1px solid var(--noc-border);
+  background: var(--noc-surface);
+  text-align: center;
+}
+
+.statusDisabledCard h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--noc-text-secondary);
+}
+
+@media (max-width: 1080px) {
+  .nocTopBarSub,
+  .nocTopBarDesc {
+    display: none;
+  }
+}
+
+@media (max-width: 780px) {
+  .nocTopBar {
+    padding: 0 12px;
+    gap: 8px;
   }
 
-  .statusBrandBar {
-    min-height: 32px;
-    gap: 8px 12px;
+  .nocTopBarTitle {
+    font-size: 13.5px;
   }
 
-  .statusBrandTitle {
-    font-size: 17px;
+  .nocUtcClock {
+    display: none;
   }
 
-  .statusBrandDesc {
-    font-size: 12px;
+  .nocTopBarRight {
+    gap: 8px;
   }
 
-  .statusThemeToggle {
-    height: 30px;
+  .nocCardsContainer {
+    padding: 0 12px 20px;
+  }
+
+  .nocStatusBar {
+    padding: 0 12px;
+  }
+
+  .nocStatusItem.is-continents,
+  .nocStatusItem.is-sanitized {
+    display: none;
+  }
+
+  .nocStatusBarLeft .nocStatusItem.is-latency {
+    margin-left: 0;
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+
+@media (max-width: 440px) {
+  .nocTopBar {
     padding: 0 10px;
+    gap: 6px;
+  }
+
+  .nocTopBarTitle {
+    font-size: 13px;
+  }
+
+  .nocHeartbeat {
+    display: none;
+  }
+
+  .nocViewSwitch button {
+    padding: 0 7px;
+    font-size: 11px;
+  }
+
+  .nocTopBarRight {
+    gap: 6px;
+  }
+
+  .nocCardsContainer {
+    padding: 0 10px 18px;
+  }
+
+  .nocStatusBar {
+    padding: 0 10px;
+    font-size: 10.5px;
   }
 }

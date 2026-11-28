@@ -1,5 +1,4 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { countryFlag } from "../monitor/format";
 
 export type GroupFilterOption = {
   value: string;
@@ -19,7 +18,7 @@ function SearchIcon() {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="2.1"
+      strokeWidth="2"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -62,19 +61,14 @@ export const StatusFilters = memo(function StatusFilters({
   }, [searchOpen]);
 
   return (
-    <div
-      className="statusToolbarInner"
-      data-search-open={isSearchExpanded ? "true" : "false"}
-    >
-      <span className="statusToolbarSpacer" aria-hidden="true" />
-
-      <div className="statusToolbarCenter">
-        <div className="home-group-tabs" role="tablist" aria-label="服务器分组筛选">
+    <div className="nocFilterBar" data-search-open={isSearchExpanded ? "true" : "false"}>
+      <div className="nocFilterScroll">
+        <div className="nocGroupTabs" role="tablist" aria-label="服务器分组筛选">
           <button
             type="button"
             role="tab"
+            className={`nocGroupTab${groupFilter === "" ? " is-active" : ""}`}
             aria-selected={groupFilter === ""}
-            data-active={groupFilter === "" ? "true" : "false"}
             onClick={() => onGroupChange("")}
           >
             全部
@@ -86,8 +80,8 @@ export const StatusFilters = memo(function StatusFilters({
                 key={opt.value}
                 type="button"
                 role="tab"
+                className={`nocGroupTab${active ? " is-active" : ""}`}
                 aria-selected={active}
-                data-active={active ? "true" : "false"}
                 onClick={() => onGroupChange(active ? "" : opt.value)}
               >
                 {opt.label}
@@ -98,28 +92,21 @@ export const StatusFilters = memo(function StatusFilters({
 
         {regionOptions.length > 0 && (
           <>
-            <span className="statusToolbarDivider" aria-hidden="true" />
-            <div className="home-region-chips" role="tablist" aria-label="国家与地区筛选">
+            <span className="nocFilterSep" aria-hidden="true" />
+            <div className="nocCountryPills monTabular" role="tablist" aria-label="国家与地区筛选">
               {regionOptions.map((region) => {
                 const active = countryFilter === region.code;
-                const flag = countryFlag(region.code);
                 return (
                   <button
                     key={region.code}
                     type="button"
                     role="tab"
-                    className="home-region-chip"
+                    className={`nocCountryPill${active ? " is-active" : ""}`}
                     aria-selected={active}
-                    data-active={active ? "true" : "false"}
                     onClick={() => onCountryChange(active ? "" : region.code)}
                   >
-                    {flag && (
-                      <span className="home-region-chip-flag" aria-hidden="true">
-                        {flag}
-                      </span>
-                    )}
-                    <span className="home-region-chip-code">{region.code}</span>
-                    <span className="home-region-chip-count monTabular">{region.count}</span>
+                    <span>{region.code}</span>
+                    <span className="nocCountryCount">{region.count}</span>
                   </button>
                 );
               })}
@@ -128,10 +115,10 @@ export const StatusFilters = memo(function StatusFilters({
         )}
       </div>
 
-      <div className="statusToolbarRight">
+      <div className="nocFilterRight">
         <button
           type="button"
-          className="statusSearchTrigger"
+          className="nocSearchTrigger"
           aria-label="展开搜索"
           aria-expanded={isSearchExpanded}
           onClick={() => setSearchOpen(true)}
@@ -139,12 +126,12 @@ export const StatusFilters = memo(function StatusFilters({
           <SearchIcon />
         </button>
 
-        <label className="statusSearchBox" data-has-value={search ? "true" : "false"}>
+        <label className="nocSearchBox" data-has-value={search ? "true" : "false"}>
           <SearchIcon />
           <input
             ref={inputRef}
             type="search"
-            className="statusSearchInput"
+            className="nocSearchInput"
             placeholder="搜索节点…"
             aria-label="搜索节点"
             value={search}
@@ -164,7 +151,7 @@ export const StatusFilters = memo(function StatusFilters({
           />
           <button
             type="button"
-            className="statusSearchClear"
+            className="nocSearchClear"
             aria-label={search ? "清空搜索" : "收起搜索"}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {

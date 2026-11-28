@@ -1,3 +1,4 @@
+import { formatRegionCode } from "./format";
 import type {
   MonitorCardSample,
   MonitorCardViewModel,
@@ -88,7 +89,9 @@ export function toPublicCardViewModel(
     name: srv.name,
     group: srv.group?.trim() || undefined,
     country: srv.country,
+    regionCode: formatRegionCode(srv.country, srv.region, srv.city),
     locationText: loc,
+    city: srv.city?.trim() || undefined,
     online: srv.online,
     supported: srv.hostMonitor,
     unsupportedMessage: "暂未启用实时采集。",

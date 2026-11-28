@@ -32,6 +32,7 @@ export type ResolvedTopologyArc = PublicTopologyArc & {
   effectiveDownBps: number;
   upIntensity: number; // 0..1 logarithmic weight for outbound (from -> to) lane
   downIntensity: number; // 0..1 logarithmic weight for return (to -> from) lane
+  archScale: number; // parallel arch height multiplier for nearby endpoint bundles
 };
 
 export function formatSpeedParts(bps: number | undefined): { value: string; unit: string } {

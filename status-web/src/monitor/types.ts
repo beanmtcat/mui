@@ -51,7 +51,9 @@ export type MonitorCardViewModel = {
   name: string;
   group?: string;
   country: string;
+  regionCode: string;
   locationText: string;
+  city?: string;
   online: boolean;
   supported: boolean;
   unsupportedMessage?: string;

@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from "react";
-import { latencyHeatColor, lossHeatColor } from "../monitor/monitorTone";
+import { latencyHeatColor, lossHeatColor, pingTone } from "../monitor/monitorTone";
 import type { PublicPingBucket, PublicPingLine } from "../monitor/types";
 
 // The reference theme shows 18 bars; the API may send up to 30 minute buckets.
@@ -141,6 +141,7 @@ function MultiPingStrip({ lines }: { lines: PublicPingLine[] }) {
                         key={bucket.at}
                         className="monPingBar"
                         data-state={lost ? "failed" : "ok"}
+                        data-tone={pingTone(color)}
                         style={{ backgroundColor: color }}
                         title={bucketTitle(bucket)}
                       />
@@ -277,6 +278,7 @@ export const PingHealthStrip = memo(function PingHealthStrip({
                 data-state={failed ? "failed" : "ok"}
                 data-hovered={isHovered ? "true" : "false"}
                 data-dimmed={isDimmed ? "true" : "false"}
+                data-tone={pingTone(color)}
                 style={{ backgroundColor: color }}
                 onMouseEnter={() => setHover({ side: "latency", slotIndex: idx })}
               />
@@ -319,6 +321,7 @@ export const PingHealthStrip = memo(function PingHealthStrip({
                 data-state={failed ? "failed" : "ok"}
                 data-hovered={isHovered ? "true" : "false"}
                 data-dimmed={isDimmed ? "true" : "false"}
+                data-tone={pingTone(color)}
                 style={{ backgroundColor: color }}
                 onMouseEnter={() => setHover({ side: "loss", slotIndex: idx })}
               />

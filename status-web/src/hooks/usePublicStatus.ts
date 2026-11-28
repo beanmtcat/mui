@@ -7,6 +7,8 @@ export function usePublicStatus(onDisabled: () => void) {
   const [pageState, setPageState] = useState<PublicPageState>("loading");
   const [data, setData] = useState<PublicStatusResponse | null>(null);
   const [disconnected, setDisconnected] = useState(false);
+  const [lastFetchedAt, setLastFetchedAt] = useState<number | null>(null);
+  const [fetchSeq, setFetchSeq] = useState(0);
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -31,6 +33,8 @@ export function usePublicStatus(onDisabled: () => void) {
       const next = (await res.json()) as PublicStatusResponse;
       setData(next);
       setDisconnected(false);
+      setLastFetchedAt(Date.now());
+      setFetchSeq((n) => n + 1);
       setPageState("ready");
       document.title = next.title || "服务状态";
     } catch {
@@ -58,5 +62,5 @@ export function usePublicStatus(onDisabled: () => void) {
     };
   }, [fetchStatus]);
 
-  return { pageState, data, disconnected, fetchStatus };
+  return { pageState, data, disconnected, lastFetchedAt, fetchSeq, fetchStatus };
 }

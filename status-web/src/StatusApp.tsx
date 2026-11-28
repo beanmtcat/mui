@@ -6,15 +6,23 @@ import { StatusShell } from "./components/StatusShell";
 import { MoonIcon, SunIcon } from "./components/ThemeIcons";
 import { usePublicHistory } from "./hooks/usePublicHistory";
 import { usePublicStatus } from "./hooks/usePublicStatus";
+import { usePublicTopology } from "./hooks/usePublicTopology";
 import { UNGROUPED_FILTER, UNGROUPED_LABEL } from "./monitor/format";
 import { MonitorServerCard } from "./monitor/MonitorServerCard";
 import { toPublicCardViewModel } from "./monitor/publicCard";
 import type { MonitorRange } from "./monitor/types";
 import { applyStatusTheme, readInitialStatusTheme, type StatusTheme } from "./theme";
+import { summarizeOnlineContinents } from "./topology/geo";
 
 const TopologyBigScreen = lazy(() => import("./topology/TopologyBigScreen"));
 
 const zhCollator = new Intl.Collator("zh-Hans-CN", { numeric: true, sensitivity: "base" });
+const MAX_SPARKLINE_POINTS = 60;
+const STALE_THRESHOLD_SEC = 15;
+
+function formatLocalClock(date = new Date()): string {
+  return date.toTimeString().slice(0, 8);
+}
 
 export function StatusApp() {
   const [theme, setTheme] = useState<StatusTheme>(() => readInitialStatusTheme());
@@ -25,6 +33,14 @@ export function StatusApp() {
   const [selectedId, setSelectedId] = useState("");
   const [range, setRange] = useState<MonitorRange>("24h");
   const [activeView, setActiveView] = useState<"cards" | "topology">("cards");
+  const [immersive, setImmersive] = useState(false);
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [heartbeatFlash, setHeartbeatFlash] = useState(false);
+  const [upHistory, setUpHistory] = useState<number[]>([]);
+  const [downHistory, setDownHistory] = useState<number[]>([]);
+
+  const shellRef = useRef<HTMLDivElement | null>(null);
   const userPickedViewRef = useRef(false);
   const initializedDefaultViewRef = useRef(false);
 
@@ -34,7 +50,21 @@ export function StatusApp() {
     userPickedViewRef.current = false;
     initializedDefaultViewRef.current = false;
   }, []);
-  const { pageState, data, disconnected } = usePublicStatus(handleDisabled);
+
+  const {
+    pageState,
+    data,
+    disconnected,
+    lastFetchedAt: statusLastFetchedAt,
+    fetchSeq: statusFetchSeq,
+  } = usePublicStatus(handleDisabled);
+
+  const topologyEnabled = Boolean(data?.showTopology);
+  const {
+    topology,
+    lastFetchedAt: topoLastFetchedAt,
+    fetchSeq: topoFetchSeq,
+  } = usePublicTopology(topologyEnabled);
 
   useEffect(() => {
     if (!data) return;
@@ -50,10 +80,45 @@ export function StatusApp() {
     }
   }, [data, activeView]);
 
-  const handleSwitchView = useCallback((next: "cards" | "topology") => {
-    userPickedViewRef.current = true;
-    setActiveView(next);
+  const setFullscreenMode = useCallback((on: boolean) => {
+    setImmersive(on);
+    const el = shellRef.current;
+    if (on && el?.requestFullscreen) {
+      el.requestFullscreen().catch(() => {});
+    } else if (!on && document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
   }, []);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setImmersive(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape" && immersive) {
+        setFullscreenMode(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFsChange);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [immersive, setFullscreenMode]);
+
+  const handleSwitchView = useCallback(
+    (next: "cards" | "topology") => {
+      if (next === "cards" && immersive) {
+        setFullscreenMode(false);
+      }
+      userPickedViewRef.current = true;
+      setActiveView(next);
+    },
+    [immersive, setFullscreenMode],
+  );
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => {
@@ -64,6 +129,40 @@ export function StatusApp() {
   }, []);
 
   const servers = useMemo(() => data?.servers ?? [], [data]);
+
+  // Shared 60-point in-memory sparkline history (persists seamlessly across Cards <-> Topology switches)
+  useEffect(() => {
+    if (statusFetchSeq === 0 || !data) return;
+    let sumUp = 0;
+    let sumDown = 0;
+    for (const s of data.servers) {
+      if (!s.online || !s.sample) continue;
+      sumUp += Math.max(0, s.sample.netUp);
+      sumDown += Math.max(0, s.sample.netDown);
+    }
+    setUpHistory((prev) => [...prev.slice(-(MAX_SPARKLINE_POINTS - 1)), sumUp]);
+    setDownHistory((prev) => [...prev.slice(-(MAX_SPARKLINE_POINTS - 1)), sumDown]);
+  }, [statusFetchSeq, data]);
+
+  // Shared 300ms heartbeat flash whenever fresh status or topology data arrives
+  const combinedFetchSeq = statusFetchSeq + topoFetchSeq;
+  useEffect(() => {
+    if (combinedFetchSeq === 0) return;
+    setNowMs(Date.now());
+    setHeartbeatFlash(true);
+    const timer = window.setTimeout(() => setHeartbeatFlash(false), 300);
+    return () => window.clearTimeout(timer);
+  }, [combinedFetchSeq]);
+
+  // Shared 1s UTC clock & latency readout ticker
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        setNowMs(Date.now());
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const selectedServer = useMemo(
     () => (selectedId ? servers.find((s) => s.id === selectedId) : undefined),
@@ -147,10 +246,8 @@ export function StatusApp() {
     });
   }, [groupFilteredServers, countryFilter, search]);
 
-  const topologyEnabled = Boolean(data?.showTopology);
   const showingTopology = pageState !== "disabled" && topologyEnabled && activeView === "topology";
 
-  // Sync root data-view so html/body background matches full-viewport topology cockpit without gray seams
   useEffect(() => {
     const nextView = showingTopology ? "topology" : "cards";
     document.documentElement.dataset.view = nextView;
@@ -159,14 +256,59 @@ export function StatusApp() {
     };
   }, [showingTopology]);
 
+  // Shared top bar & bottom status bar telemetry
+  const hasAlert = useMemo(() => {
+    if (disconnected) return true;
+    if (servers.some((s) => !s.online)) return true;
+    if (topology?.arcs.some((a) => a.status === "down")) return true;
+    return false;
+  }, [disconnected, servers, topology]);
+
+  const continentSummary = useMemo(() => {
+    const list = summarizeOnlineContinents(servers);
+    if (list.length === 0) return "暂无在线节点";
+    return list.map((item) => `${item.name} ${item.count}`).join(" · ");
+  }, [servers]);
+
+  const generatedTimestampMs = useMemo(() => {
+    const raw = showingTopology
+      ? topology?.generatedAt || data?.generatedAt
+      : data?.generatedAt || topology?.generatedAt;
+    if (!raw) return null;
+    const parsed = Date.parse(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  }, [showingTopology, topology?.generatedAt, data?.generatedAt]);
+
+  const latestFetchMs = useMemo(() => {
+    const primary = showingTopology ? topoLastFetchedAt : statusLastFetchedAt;
+    return primary ?? statusLastFetchedAt ?? topoLastFetchedAt;
+  }, [showingTopology, topoLastFetchedAt, statusLastFetchedAt]);
+
+  const dataLatencySec = useMemo(() => {
+    if (generatedTimestampMs !== null) {
+      return Math.max(0, (nowMs - generatedTimestampMs) / 1000);
+    }
+    if (latestFetchMs !== null) {
+      return Math.max(0, (nowMs - latestFetchMs) / 1000);
+    }
+    return 0;
+  }, [generatedTimestampMs, latestFetchMs, nowMs]);
+
+  const isDataStale = disconnected || dataLatencySec > STALE_THRESHOLD_SEC;
+
+  const lastUpdatedText = useMemo(() => {
+    const ts = generatedTimestampMs ?? latestFetchMs ?? nowMs;
+    return formatLocalClock(new Date(ts));
+  }, [generatedTimestampMs, latestFetchMs, nowMs]);
+
   if (pageState === "disabled") {
     return (
       <div className="statusPage monScope" data-view="cards">
-        <div className="statusShell statusCentered">
+        <div className="statusCentered">
           <div className="statusThemeFloat">
             <button
               type="button"
-              className="statusThemeToggle"
+              className="nocIconBtn"
               onClick={toggleTheme}
               aria-label={theme === "dark" ? "切换为浅色外观" : "切换为深色外观"}
               title={theme === "dark" ? "浅色外观" : "深色外观"}
@@ -184,35 +326,22 @@ export function StatusApp() {
 
   return (
     <StatusShell
-      title={data?.title || "服务状态"}
+      shellRef={shellRef}
+      title={data?.title || "MUI 网络状态"}
       description={data?.description}
       theme={theme}
       viewMode={showingTopology ? "topology" : "cards"}
+      isImmersive={immersive}
+      hasAlert={hasAlert}
+      nowMs={nowMs}
+      isStale={isDataStale}
+      heartbeatFlash={heartbeatFlash}
+      topologyEnabled={topologyEnabled}
+      continentSummary={continentSummary}
+      dataLatencySec={dataLatencySec}
+      lastUpdatedText={lastUpdatedText}
+      onSwitchView={handleSwitchView}
       onToggleTheme={toggleTheme}
-      headerActions={
-        topologyEnabled ? (
-          <div className="statusViewSwitch" role="tablist" aria-label="公开状态页视图切换">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!showingTopology}
-              className={!showingTopology ? "is-active" : ""}
-              onClick={() => handleSwitchView("cards")}
-            >
-              状态卡片
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={showingTopology}
-              className={showingTopology ? "is-active" : ""}
-              onClick={() => handleSwitchView("topology")}
-            >
-              流光拓扑
-            </button>
-          </div>
-        ) : undefined
-      }
       disconnected={disconnected}
       hasData={Boolean(data)}
       background={data?.background}
@@ -224,15 +353,20 @@ export function StatusApp() {
           {showingTopology ? (
             <Suspense fallback={<section className="statusEmpty">正在加载流光拓扑大屏…</section>}>
               <TopologyBigScreen
-                title={data.title || "MUI 网络状态"}
                 servers={servers}
+                topology={topology}
                 showTraffic={data.showTraffic}
                 showLatencySetting={Boolean(data.topologyShowLatency)}
                 theme={theme}
-                disconnected={disconnected}
-                statusGeneratedAt={data.generatedAt}
-                onToggleTheme={toggleTheme}
-                onOpenServerHistory={setSelectedId}
+                nowMs={nowMs}
+                upHistory={upHistory}
+                downHistory={downHistory}
+                isFullscreen={immersive}
+                onToggleFullscreen={() => setFullscreenMode(!immersive)}
+                onOpenServerHistory={(id) => {
+                  if (immersive) setFullscreenMode(false);
+                  setSelectedId(id);
+                }}
                 onSwitchToCards={() => handleSwitchView("cards")}
               />
             </Suspense>
@@ -240,43 +374,44 @@ export function StatusApp() {
             <>
               <StatusCockpit
                 servers={servers}
-                generatedAt={data.generatedAt}
                 showTraffic={data.showTraffic}
-                disconnected={disconnected}
-                controls={
-                  servers.length > 0 ? (
-                    <StatusFilters
-                      groupOptions={groupOptions}
-                      groupFilter={groupFilter}
-                      onGroupChange={setGroupFilter}
-                      regionOptions={regionOptions}
-                      countryFilter={countryFilter}
-                      onCountryChange={setCountryFilter}
-                      search={search}
-                      onSearchChange={setSearch}
-                    />
-                  ) : undefined
-                }
+                upHistory={upHistory}
+                downHistory={downHistory}
               />
 
-              {servers.length === 0 ? (
-                <p className="statusEmpty">暂无公开展示的服务器。</p>
-              ) : filteredServers.length === 0 ? (
-                <p className="statusEmpty">没有符合筛选条件的服务器。</p>
-              ) : (
-                <div className="monitorGridFrame">
-                  <section className="monitorGrid" aria-label="服务器实时状态列表">
-                    {filteredServers.map((srv) => (
-                      <MonitorServerCard
-                        key={srv.id}
-                        card={toPublicCardViewModel(srv, data.showTraffic, data.showPing)}
-                        active={selectedServer?.id === srv.id}
-                        onSelect={setSelectedId}
-                      />
-                    ))}
-                  </section>
-                </div>
-              )}
+              <div className="nocCardsContainer">
+                {servers.length > 0 && (
+                  <StatusFilters
+                    groupOptions={groupOptions}
+                    groupFilter={groupFilter}
+                    onGroupChange={setGroupFilter}
+                    regionOptions={regionOptions}
+                    countryFilter={countryFilter}
+                    onCountryChange={setCountryFilter}
+                    search={search}
+                    onSearchChange={setSearch}
+                  />
+                )}
+
+                {servers.length === 0 ? (
+                  <p className="statusEmpty">暂无公开展示的服务器。</p>
+                ) : filteredServers.length === 0 ? (
+                  <p className="statusEmpty">没有符合筛选条件的服务器。</p>
+                ) : (
+                  <div className="monitorGridFrame">
+                    <section className="monitorGrid" aria-label="服务器实时状态列表">
+                      {filteredServers.map((srv) => (
+                        <MonitorServerCard
+                          key={srv.id}
+                          card={toPublicCardViewModel(srv, data.showTraffic, data.showPing)}
+                          active={selectedServer?.id === srv.id}
+                          onSelect={setSelectedId}
+                        />
+                      ))}
+                    </section>
+                  </div>
+                )}
+              </div>
             </>
           )}
 

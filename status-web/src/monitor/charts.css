@@ -1,44 +1,44 @@
-/* Counterpart in web/src/monitor/charts.css — keep time range & chart styles in sync across both apps. */
+/* NOC History Charts — unified cyan (outbound/primary) & emerald green (return/secondary) */
 
 .monScope .monitorRangeTabs {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--mon-border);
-  border-radius: 8px;
-  background: var(--mon-surface-sunken);
+  padding: 2px;
+  border: 1px solid var(--noc-border);
+  border-radius: 6px;
+  background: var(--noc-surface-subtle);
   max-width: 100%;
   overflow-x: auto;
 }
 
 .monScope .monitorRangeTabs button {
   border: 0;
-  border-radius: 5px;
+  border-radius: 4px;
   background: transparent;
-  padding: 5px 11px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--mon-text-secondary);
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--noc-text-muted);
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
 .monScope .monitorRangeTabs button:hover:not(.active) {
-  color: var(--mon-text-primary);
+  color: var(--noc-text-primary);
 }
 
 .monScope .monitorRangeTabs button.active {
-  background: var(--mon-surface-elev);
-  color: var(--mon-accent-strong);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
+  background: color-mix(in srgb, var(--noc-accent) 16%, transparent);
+  color: var(--noc-accent);
+  font-weight: 600;
 }
 
 .monScope .monitorChartsGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: 12px;
   min-width: 0;
 }
 
@@ -55,8 +55,8 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px 12px;
-  font-size: 11.5px;
-  color: var(--mon-text-secondary);
+  font-size: 11px;
+  color: var(--noc-text-muted);
 }
 
 .monScope .trafficLegend span,
@@ -71,41 +71,33 @@
   content: "";
   display: inline-block;
   width: 12px;
-  height: 3px;
+  height: 2px;
   border-radius: 999px;
   background: currentColor;
   flex-shrink: 0;
 }
 
 .monScope .monitorLegendBtn {
-  border: 1px solid transparent;
+  border: 0;
   background: transparent;
-  padding: 2px 7px;
+  padding: 2px 6px;
   margin: -2px -4px;
-  border-radius: 5px;
+  border-radius: 4px;
   font: inherit;
   font-weight: 500;
   line-height: 1.35;
   color: inherit;
-  min-height: 0;
-  box-shadow: none;
   cursor: pointer;
   user-select: none;
-  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+  transition: opacity 140ms ease, color 140ms ease;
 }
 
 .monScope .monitorLegendBtn:hover {
-  background: var(--mon-fill-tertiary);
-  color: var(--mon-text-primary);
-}
-
-.monScope .monitorLegendBtn:focus-visible {
-  outline: 2px solid var(--mon-accent-500);
-  outline-offset: 1px;
+  color: var(--noc-text-primary);
 }
 
 .monScope .monitorLegendBtn.is-hidden {
-  opacity: 0.42;
+  opacity: 0.38;
   text-decoration: line-through;
 }
 
@@ -120,15 +112,15 @@
   flex-direction: column;
   align-items: flex-end;
   justify-content: space-between;
-  height: 185px;
-  color: var(--mon-text-tertiary);
-  font-size: 11px;
+  height: 175px;
+  color: var(--noc-text-dim);
+  font-size: 10.5px;
   white-space: nowrap;
 }
 
 .monScope .trafficPlot {
   position: relative;
-  height: 185px;
+  height: 175px;
   min-width: 0;
 }
 
@@ -139,28 +131,28 @@
 }
 
 .monScope .trafficGridLine {
-  stroke: var(--mon-hairline);
-  stroke-dasharray: 4 5;
+  stroke: var(--noc-divider);
+  stroke-dasharray: 3 4;
   vector-effect: non-scaling-stroke;
 }
 
 .monScope .trafficLine {
   fill: none;
-  stroke-width: 2.4;
+  stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
 }
 
 .monScope .trafficCursor {
-  stroke: var(--mon-text-tertiary);
+  stroke: var(--noc-text-dim);
   stroke-dasharray: 3 4;
   vector-effect: non-scaling-stroke;
 }
 
 .monScope .trafficDot {
-  stroke: var(--mon-surface-elev);
-  stroke-width: 2;
+  stroke: var(--noc-surface-solid);
+  stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
 }
 
@@ -172,8 +164,7 @@
   padding: 4px 10px;
   border-radius: 6px;
   font-size: 12px;
-  color: var(--mon-text-tertiary);
-  background: var(--mon-surface-elev);
+  color: var(--noc-text-dim);
   white-space: nowrap;
   pointer-events: none;
 }
@@ -183,8 +174,8 @@
   justify-content: space-between;
   gap: 4px;
   margin: 4px 0 0 66px;
-  color: var(--mon-text-tertiary);
-  font-size: 11px;
+  color: var(--noc-text-dim);
+  font-size: 10.5px;
   white-space: nowrap;
 }
 
@@ -192,34 +183,19 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px 14px;
-  margin-top: 10px;
+  margin-top: 9px;
   padding: 7px 0 0;
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .monScope .monitorChartCard {
-  --mon-chart-accent: var(--mon-accent-500);
   position: relative;
   overflow: hidden;
   min-width: 0;
-  padding: 14px 15px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--mon-border);
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--mon-chart-accent) 4%, var(--mon-surface-elev) 96%) 0%,
-      var(--mon-surface-elev) 48px
-    );
-}
-
-.monScope .monitorChartCard::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 2.5px;
-  background: var(--mon-chart-accent);
-  opacity: 0.85;
+  padding: 13px 14px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--noc-border);
+  background: var(--noc-surface);
 }
 
 .monScope .monitorChartHeadText {
@@ -231,91 +207,85 @@
 }
 
 .monScope .monitorChartTitle {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--mon-text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--noc-text-primary);
 }
 
 .monScope .monitorChartSub {
-  font-size: 11.5px;
-  color: var(--mon-text-tertiary);
+  font-size: 11px;
+  color: var(--noc-text-dim);
 }
 
 .monScope .monitorReadout {
-  border-top: 1px solid var(--mon-border-subtle);
-  color: var(--mon-text-secondary);
+  border-top: 1px solid var(--noc-divider);
+  color: var(--noc-text-muted);
 }
 
 .monScope .monitorReadout strong {
-  color: var(--mon-text-primary);
+  color: var(--noc-text-primary);
 }
 
-.monScope .monitorLegend .monSeries-cpu::before { background: var(--mon-progress-cpu); }
-.monScope .trafficLine.monSeries-cpu { stroke: var(--mon-progress-cpu); }
-.monScope .trafficDot.monSeries-cpu { fill: var(--mon-progress-cpu); }
-
-.monScope .monitorLegend .monSeries-memory::before { background: var(--mon-progress-memory); }
-.monScope .trafficLine.monSeries-memory { stroke: var(--mon-progress-memory); }
-.monScope .trafficDot.monSeries-memory { fill: var(--mon-progress-memory); }
-
-.monScope .monitorLegend .monSeries-swap::before { background: var(--mon-progress-swap); }
-.monScope .trafficLine.monSeries-swap { stroke: var(--mon-progress-swap); }
-.monScope .trafficDot.monSeries-swap { fill: var(--mon-progress-swap); }
-
-.monScope .monitorLegend .monSeries-up::before { background: var(--mon-traffic-up); }
-.monScope .trafficLine.monSeries-up { stroke: var(--mon-traffic-up); }
-.monScope .trafficDot.monSeries-up { fill: var(--mon-traffic-up); }
-
-.monScope .monitorLegend .monSeries-down::before { background: var(--mon-traffic-down); }
-.monScope .trafficLine.monSeries-down { stroke: var(--mon-traffic-down); }
-.monScope .trafficDot.monSeries-down { fill: var(--mon-traffic-down); }
-
-.monScope .monitorLegend .monSeries-network::before { background: var(--mon-progress-network); }
-.monScope .trafficLine.monSeries-network { stroke: var(--mon-progress-network); }
-.monScope .trafficDot.monSeries-network { fill: var(--mon-progress-network); }
-
-.monScope .monitorLegend .monSeries-load::before { background: var(--mon-progress-load); }
-.monScope .trafficLine.monSeries-load { stroke: var(--mon-progress-load); }
-.monScope .trafficDot.monSeries-load { fill: var(--mon-progress-load); }
-
+/* Unified two-tone NOC chart colors: cyan (--noc-up) & green (--noc-down) */
+.monScope .monitorLegend .monSeries-up::before,
+.monScope .monitorLegend .monSeries-cpu::before,
+.monScope .monitorLegend .monSeries-memory::before,
+.monScope .monitorLegend .monSeries-load::before,
 .monScope .monitorLegend .monSeries-latency::before {
-  background: var(--mon-chart-latency, var(--mon-latency-excellent));
+  background: var(--noc-up);
 }
+.monScope .trafficLine.monSeries-up,
+.monScope .trafficLine.monSeries-cpu,
+.monScope .trafficLine.monSeries-memory,
+.monScope .trafficLine.monSeries-load,
 .monScope .trafficLine.monSeries-latency {
-  stroke: var(--mon-chart-latency, var(--mon-latency-excellent));
+  stroke: var(--noc-up);
 }
+.monScope .trafficDot.monSeries-up,
+.monScope .trafficDot.monSeries-cpu,
+.monScope .trafficDot.monSeries-memory,
+.monScope .trafficDot.monSeries-load,
 .monScope .trafficDot.monSeries-latency {
-  fill: var(--mon-chart-latency, var(--mon-latency-excellent));
+  fill: var(--noc-up);
 }
 
+.monScope .monitorLegend .monSeries-down::before,
+.monScope .monitorLegend .monSeries-swap::before,
+.monScope .monitorLegend .monSeries-network::before,
 .monScope .monitorLegend .monSeries-latencyMax::before {
-  background: var(--mon-status-warning);
+  background: var(--noc-down);
 }
+.monScope .trafficLine.monSeries-down,
+.monScope .trafficLine.monSeries-swap,
+.monScope .trafficLine.monSeries-network,
 .monScope .trafficLine.monSeries-latencyMax {
-  stroke: var(--mon-status-warning);
+  stroke: var(--noc-down);
 }
+.monScope .trafficDot.monSeries-down,
+.monScope .trafficDot.monSeries-swap,
+.monScope .trafficDot.monSeries-network,
 .monScope .trafficDot.monSeries-latencyMax {
-  fill: var(--mon-status-warning);
+  fill: var(--noc-down);
 }
 
 .monScope .trafficLine.is-dashed {
   stroke-dasharray: 5 3.5;
-  opacity: 0.88;
+  opacity: 0.85;
 }
 
 .monScope .monitorPingChartsSection {
-  margin-top: 18px;
-  padding-top: 16px;
-  border-top: 1px solid var(--mon-hairline);
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--noc-divider);
   display: grid;
-  gap: 12px;
+  gap: 10px;
 }
 
 .monScope .monitorPingChartsSection h3 {
   margin: 0;
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--mon-text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--noc-text-primary);
 }
 
 @media (max-width: 960px) {
@@ -341,7 +311,6 @@
   }
 }
 
-/* A chart that spans the whole charts grid (the combined latency chart). */
 .monScope .monitorChartWide {
   grid-column: 1 / -1;
   min-width: 0;

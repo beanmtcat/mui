@@ -1,9 +1,9 @@
-/* Compact metric gauges and unified 3-cell info strip for public status cards. */
+/* NOC 3px continuous metric bars + bidirectional network & two-column metadata table */
 
 .monScope .monCardStack {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   margin-bottom: auto;
   min-width: 0;
 }
@@ -11,39 +11,33 @@
 .monScope .monMetricGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px 12px;
+  gap: 8px 12px;
   min-width: 0;
 }
 
 .monScope .monMetricItem {
   display: flex;
   flex-direction: column;
-  gap: 3.5px;
+  gap: 4px;
   min-width: 0;
 }
 
 .monScope .monMetricHead {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 6px;
+  height: 15px;
   min-width: 0;
 }
 
 .monScope .monMetricLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
   font-size: 11px;
-  font-weight: 650;
+  font-weight: 500;
+  letter-spacing: 0.04em;
   line-height: 1.15;
-  color: var(--mon-text-secondary);
-}
-
-.monScope .monMetricLabel svg {
-  color: var(--mon-gauge-color);
-  flex-shrink: 0;
+  color: var(--noc-text-dim);
+  white-space: nowrap;
 }
 
 .monScope .monMetricValue {
@@ -51,165 +45,158 @@
   align-items: baseline;
   gap: 1.5px;
   flex-shrink: 0;
-  color: var(--mon-text-primary);
+  color: var(--noc-text-primary);
 }
 
 .monScope .monMetricValue strong {
-  font-size: 12.5px;
-  font-weight: 720;
-  letter-spacing: -0.02em;
+  font-size: 12px;
+  font-weight: 600;
   line-height: 1.1;
 }
 
 .monScope .monMetricValue small {
   font-size: 10px;
-  font-weight: 600;
-  color: var(--mon-text-tertiary);
+  font-weight: 500;
+  color: var(--noc-text-dim);
 }
 
+/* 3px continuous thin track */
 .monScope .monGaugeTrack {
+  position: relative;
   min-width: 0;
-  height: 6px;
+  height: 3px;
+  border-radius: 1.5px;
+  background: var(--noc-track);
   overflow: hidden;
-  background: linear-gradient(
-    to right,
-    var(--mon-gauge-color) 0,
-    var(--mon-gauge-color) var(--mon-gauge-fill, 0%),
-    var(--mon-progress-bg) var(--mon-gauge-fill, 0%),
-    var(--mon-progress-bg) 100%
-  );
-  -webkit-mask: repeating-linear-gradient(
-    to right,
-    #000 0,
-    #000 calc((100% + 2px) / 18 - 2px),
-    transparent calc((100% + 2px) / 18 - 2px),
-    transparent calc((100% + 2px) / 18)
-  );
-  mask: repeating-linear-gradient(
-    to right,
-    #000 0,
-    #000 calc((100% + 2px) / 18 - 2px),
-    transparent calc((100% + 2px) / 18 - 2px),
-    transparent calc((100% + 2px) / 18)
-  );
 }
 
-@supports (
-  (-webkit-mask-image: url("data:image/svg+xml,%3Csvg%3E%3C/svg%3E")) or
-    (mask-image: url("data:image/svg+xml,%3Csvg%3E%3C/svg%3E"))
-) {
-  .monScope .monGaugeTrack {
-    --mon-segment-mask: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27 preserveAspectRatio=%27none%27%3E%3Crect width=%2784%27 height=%27100%27 rx=%2716%27 ry=%2724%27 fill=%27black%27/%3E%3C/svg%3E");
-    -webkit-mask-image: var(--mon-segment-mask);
-    -webkit-mask-position: left top;
-    -webkit-mask-repeat: repeat-x;
-    -webkit-mask-size: calc((100% + 2px) / 18) 100%;
-    mask-image: var(--mon-segment-mask);
-    mask-position: left top;
-    mask-repeat: repeat-x;
-    mask-size: calc((100% + 2px) / 18) 100%;
-  }
+.monScope .monGaugeFill {
+  display: block;
+  height: 100%;
+  border-radius: 1.5px;
+  transition: width 240ms ease, background-color 180ms ease;
 }
 
-.monScope .monInfoStrip {
-  display: grid;
-  grid-template-columns: repeat(var(--mon-info-cols, 3), minmax(0, 1fr));
-  overflow: hidden;
-  border: 1px solid var(--mon-border-subtle);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--mon-fill-tertiary) 78%, transparent);
-  min-width: 0;
-}
-
-.monScope .monInfoTile {
+/* Network & Secondary Metadata Block */
+.monScope .monNetSection {
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  gap: 3px;
+  gap: 7px;
+  padding-top: 9px;
+  border-top: 1px solid var(--noc-divider);
   min-width: 0;
-  padding: 6px 8px;
 }
 
-.monScope .monInfoTile + .monInfoTile {
-  border-left: 1px solid var(--mon-border-subtle);
+.monScope .monNetRates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  min-width: 0;
 }
 
-.monScope .monInfoRow {
+.monScope .monNetRateItem {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  height: 16px;
+  min-width: 0;
+}
+
+.monScope .monNetDir {
+  flex: 0 0 auto;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.monScope .monNetDir.is-up,
+.monScope .monNetSpeed.is-up {
+  color: var(--noc-up);
+}
+
+.monScope .monNetDir.is-down,
+.monScope .monNetSpeed.is-down {
+  color: var(--noc-down);
+}
+
+.monScope .monNetSpeed {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.monScope .monNetSpeed small {
+  margin-left: 2px;
+  font-size: 9.5px;
+  font-weight: 500;
+  opacity: 0.78;
+}
+
+.monScope .monMetaPairs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.monScope .monMetaPair {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 4px;
+  height: 15px;
   min-width: 0;
-  font-size: 11px;
-  line-height: 1.15;
+  line-height: 1.25;
 }
 
-.monScope .monInfoRowIcon {
+.monScope .monMetaKey {
+  flex: 0 0 auto;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;
+  font-size: 10.5px;
+  color: var(--noc-text-dim);
+  white-space: nowrap;
+}
+
+.monScope .monMetaVal {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--noc-text-secondary);
+}
+
+.monScope .monMetaVal.is-expiry {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 3px;
+  text-overflow: clip;
+}
+
+.monScope .monExpireRemain {
   flex: 0 0 auto;
-  color: var(--mon-text-tertiary);
+  white-space: nowrap;
 }
 
-.monScope .monInfoUp {
-  color: var(--mon-traffic-up);
-}
-
-.monScope .monInfoDown {
-  color: var(--mon-traffic-down);
-}
-
-.monScope .monInfoRowLabel {
-  flex: 0 0 auto;
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--mon-text-tertiary);
-}
-
-.monScope .monInfoRowValue {
+.monScope .monExpireDate {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  text-align: right;
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--mon-text-primary);
 }
 
-.monScope .monInfoRowValue[data-muted="true"] {
-  color: var(--mon-text-tertiary);
-  font-weight: 600;
-}
-
-.monScope .monInfoRowValue small {
-  margin-left: 2px;
-  font-size: 9.5px;
-  font-weight: 600;
-  color: var(--mon-text-tertiary);
-}
-
-.monScope .monInfoRowSub {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: right;
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--mon-text-tertiary);
-}
-
-@media (max-width: 480px) {
-  .monScope .monMetricGrid {
-    gap: 6px 10px;
-  }
-
-  .monScope .monInfoTile {
-    padding: 5px 6px;
-  }
-
-  .monScope .monInfoRowValue {
-    font-size: 10.5px;
+@container status-grid (max-width: 440px) {
+  .monScope .monMetricGrid,
+  .monScope .monNetRates,
+  .monScope .monMetaPairs {
+    gap-inline: 10px;
   }
 }

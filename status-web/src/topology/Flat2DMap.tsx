@@ -742,25 +742,34 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
     ctx.drawImage(baked.canvas, dx, dy, dw, dh);
   }, [size, zoom, projParams, palette, theme, bakeEpoch, glowHubs, bakeScreenSpaceLand]);
 
-  // Pre-sample low-arch subsea fiber polylines ONLY when arcs change (~1/3 arch height)
+  // Pre-sample low-arch subsea fiber polylines ONLY when arcs change (~1/3 arch height + parallel bundle spread)
   const geoSampledArcs = useMemo(() => {
     return arcs.map((arc) => {
       const interp = geoInterpolate([arc.startLng, arc.startLat], [arc.endLng, arc.endLat]);
       const angleRad = greatCircleAngleRad(arc.startLat, arc.startLng, arc.endLat, arc.endLng);
-      // ~1/3 of ballistic great-circle arch: short arcs nearly straight, long arcs gently curved
-      const archBlend = 0.33 * Math.min(1, 0.12 / Math.max(0.001, angleRad * 0.08));
+      // ~1/3 of ballistic great-circle arch, spread cleanly for nearby bundled corridors
+      const archBlend = 0.33 * Math.min(1, 0.12 / Math.max(0.001, angleRad * 0.08)) * arc.archScale;
       const startRelLon = wrapLon(arc.startLng - FLAT_LON);
       const endRelLon = wrapLon(arc.endLng - FLAT_LON);
+      const dLon = endRelLon - startRelLon;
+      const dLat = arc.endLat - arc.startLat;
+      const chordDeg = Math.hypot(dLon, dLat) || 1;
+      // Gentle perpendicular bow in degrees for collinear bundled corridors (e.g. parallel short arcs)
+      const bowDeg = (arc.archScale - 1) * Math.min(2.2, chordDeg * 0.28);
+      const perpLon = -dLat / chordDeg;
+      const perpLat = dLon / chordDeg;
+
       const relLons = new Float32Array(ARC_SAMPLES + 1);
       const lats = new Float32Array(ARC_SAMPLES + 1);
       for (let i = 0; i <= ARC_SAMPLES; i++) {
         const t = i / ARC_SAMPLES;
         const [lng, lat] = interp(t);
         const gRelLon = wrapLon(lng - FLAT_LON);
-        const lRelLon = startRelLon + (endRelLon - startRelLon) * t;
-        const lLat = arc.startLat + (arc.endLat - arc.startLat) * t;
-        relLons[i] = lRelLon + (gRelLon - lRelLon) * archBlend;
-        lats[i] = lLat + (lat - lLat) * archBlend;
+        const lRelLon = startRelLon + dLon * t;
+        const lLat = arc.startLat + dLat * t;
+        const sinBow = Math.sin(Math.PI * t) * bowDeg;
+        relLons[i] = lRelLon + (gRelLon - lRelLon) * archBlend + perpLon * sinBow;
+        lats[i] = lLat + (lat - lLat) * archBlend + perpLat * sinBow;
       }
       const seed = arcPhaseSeed(arc.id);
       const upCount =
@@ -1102,19 +1111,19 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
       }
       lanePhaseRef.current.set(arc.id, phase);
 
-      const alpha = focused ? 0.85 : 0.2;
+      const alpha = focused ? 0.6 : 0.16;
       ctx.globalAlpha = alpha;
 
       // Outbound lane (from -> to): cyan (or amber if degraded), offset +2.5px
-      // Cap per-arc visual count only on very short projected arcs so dots stay distinct (min ~9px spacing)
-      const maxReadable = Math.max(2, Math.floor(arcLenPx / 9));
+      // Cap per-arc visual count only on very short projected arcs so dots stay distinct (min ~11px spacing)
+      const maxReadable = Math.max(2, Math.floor(arcLenPx / 11));
       const effUpCount = Math.min(upCount, maxReadable);
       const effDownCount = Math.min(downCount, maxReadable);
 
       if (effUpCount > 0) {
         const sprite = isDegraded ? sprites.particleDegraded : sprites.particleUp;
-        // Radius 1.25..1.55 CSS px (core occupies 0.62 of sprite radius -> draw size = r / 0.62 * 2)
-        const radius = 1.25 + arc.upIntensity * 0.32;
+        // Radius 1.0..1.2 CSS px (core occupies 0.62 of sprite radius -> draw size = r / 0.62 * 2)
+        const radius = 1.0 + arc.upIntensity * 0.2;
         const drawSize = (radius / 0.62) * 2;
         const half = drawSize / 2;
         for (let k = 0; k < effUpCount; k++) {
@@ -1129,7 +1138,7 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
       // Return lane (to -> from): green (or amber if degraded), offset -2.5px (only when directional)
       if (effDownCount > 0) {
         const sprite = isDegraded ? sprites.particleDegraded : sprites.particleDown;
-        const radius = 1.25 + arc.downIntensity * 0.32;
+        const radius = 1.0 + arc.downIntensity * 0.2;
         const drawSize = (radius / 0.62) * 2;
         const half = drawSize / 2;
         const revPhase = (phase + 0.37) % 1;

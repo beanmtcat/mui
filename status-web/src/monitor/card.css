@@ -1,40 +1,4 @@
-/* Counterpart in web/src/monitor/card.css — keep monitor card styles in sync across both apps. */
-
-.monScope .monitorGroupSection {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-}
-
-.monScope .monitorGroupHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-bottom: 7px;
-  border-bottom: 1px solid var(--mon-hairline);
-  font-size: 13px;
-  min-width: 0;
-}
-
-.monScope .monitorGroupHead strong {
-  color: var(--mon-text-primary);
-  font-weight: 700;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.monScope .monitorGroupHead span {
-  flex-shrink: 0;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--mon-fill-tertiary);
-  border: 1px solid var(--mon-border-subtle);
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--mon-text-secondary);
-}
+/* Unified NOC Server Cards */
 
 .monScope .monitorGridFrame {
   width: 100%;
@@ -45,7 +9,7 @@
 
 .monScope .monitorGrid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
   width: 100%;
@@ -55,61 +19,52 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
   height: 100%;
   min-width: 0;
   max-width: 100%;
-  padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--mon-border);
-  background: var(--mon-surface);
-  color: var(--mon-text-primary);
-  box-shadow:
-    0 12px 26px -24px rgba(0, 0, 0, 0.45),
-    inset 0 1px 0 color-mix(in srgb, white 12%, transparent);
+  padding: 12px 13px;
+  border-radius: 8px;
+  border: 1px solid var(--noc-border);
+  background: var(--noc-surface);
+  color: var(--noc-text-primary);
+  box-shadow: none;
   cursor: pointer;
-  transition:
-    border-color 0.16s ease,
-    box-shadow 0.16s ease,
-    background-color 0.16s ease;
+  transition: border-color 140ms ease;
 }
 
 .monScope .monitorCard:hover {
-  border-color: var(--mon-border-strong);
-  box-shadow: 0 6px 18px -10px rgba(15, 23, 42, 0.22);
+  border-color: var(--noc-border-hover);
 }
 
 .monScope .monitorCard:focus-visible {
-  outline: 2px solid var(--mon-accent-500);
+  outline: 1px solid var(--noc-accent);
   outline-offset: 2px;
 }
 
 .monScope .monitorCard.active {
-  border-color: var(--mon-accent-500);
-  box-shadow:
-    0 0 0 2px var(--mon-ring),
-    0 8px 20px -12px rgba(37, 99, 235, 0.28);
+  border-color: var(--noc-accent);
 }
 
 .monScope .monitorCard.offline {
-  background: color-mix(in srgb, var(--mon-surface-sunken) 48%, var(--mon-surface-elev) 52%);
+  opacity: 0.78;
 }
 
 .monScope .monitorCardHead {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
+  gap: 5px;
   min-width: 0;
 }
 
-.monScope .monTitleBlock {
+.monScope .monHeadTop {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 20px;
   min-width: 0;
-  flex: 1 1 auto;
 }
 
 .monScope .monTitleRow {
@@ -117,13 +72,27 @@
   align-items: center;
   gap: 7px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
-.monScope .monitorFlag {
-  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
-  font-size: 18px;
-  line-height: 1;
+.monStatusDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
   flex-shrink: 0;
+  background: var(--noc-offline);
+}
+
+.monStatusDot.is-ok {
+  background: var(--noc-ok);
+}
+
+.monStatusDot.is-warn {
+  background: var(--noc-warn);
+}
+
+.monStatusDot.is-offline {
+  background: var(--noc-offline);
 }
 
 .monScope .monServerName {
@@ -133,147 +102,134 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 14.5px;
-  font-weight: 700;
-  line-height: 1.25;
-  letter-spacing: -0.015em;
-  color: var(--mon-text-primary);
+  font-weight: 500;
+  line-height: 1.22;
+  letter-spacing: -0.01em;
+  color: var(--noc-text-primary);
+}
+
+.monScope .monitorCard.offline .monServerName {
+  color: var(--noc-text-muted);
 }
 
 .monScope .monSubtitleRow {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  height: 19px;
   min-width: 0;
-  min-height: 22px;
   overflow: hidden;
 }
 
-/* Subtitle and tag chips follow the reference theme's compact card chip row. */
-.monScope .monSubtitleChip,
-.monScope .monTagChip {
+/* Monochrome 1px thin-border tags (NO colored fill backgrounds) */
+.monScope .monIpBadge {
   display: inline-flex;
   align-items: center;
-  height: 22px;
-  min-width: 0;
-  max-width: 11rem;
-  padding: 0 0.56rem;
-  border-radius: 5px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--noc-border);
+  background: transparent;
+  font-family: var(--noc-font-mono);
   font-size: 10.5px;
-  font-weight: 680;
+  font-weight: 500;
+  letter-spacing: 0.03em;
   line-height: 1;
+  color: var(--noc-text-secondary);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.monScope .monLineTag {
+  display: inline-block;
+  height: 19px;
+  min-width: 0;
+  max-width: 11.5rem;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--noc-border);
+  background: transparent;
+  color: var(--noc-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 17px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   flex: 0 1 auto;
 }
 
-.monScope .monSubtitleChip {
-  background: var(--mon-fill-tertiary);
-  color: var(--mon-text-secondary);
+.monScope .monLineTag:last-child {
+  max-width: none;
+  flex: 0 1000 auto;
 }
-
-.monScope .monTagChip {
-  background: color-mix(in srgb, var(--mon-progress-memory) 16%, transparent);
-  color: color-mix(in srgb, var(--mon-progress-memory) 78%, var(--mon-text-primary) 22%);
-}
-
-.monScope .monitorCard.offline .monServerName {
-  color: color-mix(in srgb, var(--mon-status-offline) 72%, var(--mon-text-primary) 28%);
-}
-
-
-.monScope .monIpBadge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 5px;
-  background: var(--mon-tag-green-bg);
-  color: var(--mon-tag-green-fg);
-  font-size: 10.5px;
-  font-weight: 760;
-  letter-spacing: 0.03em;
-  line-height: 1;
-  flex: 0 0 auto;
-}
-
-.monScope .monIpBadge[data-v6="true"] {
-  background: var(--mon-tag-blue-bg);
-  color: var(--mon-tag-blue-fg);
-}
-
 
 .monScope .monitorBadges {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  flex-wrap: nowrap;
   gap: 6px;
   flex-shrink: 0;
-  max-width: 55%;
 }
 
-
-
-
-
-
+.monRegionCode {
+  font-family: var(--noc-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: var(--noc-text-dim);
+  white-space: nowrap;
+}
 
 .monScope .monitorUpgradeNotice {
   display: grid;
-  gap: 6px;
-  padding: 11px 12px;
+  gap: 5px;
+  padding: 10px 11px;
   border-radius: 6px;
-  background: var(--mon-fill-tertiary);
-  border: 1px dashed var(--mon-border-strong);
+  border: 1px dashed var(--noc-border);
+  background: transparent;
   min-width: 0;
+  margin-bottom: auto;
 }
 
 .monScope .monitorUpgradeNotice p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.45;
-  color: var(--mon-text-secondary);
+  color: var(--noc-text-muted);
 }
 
 .monScope .monitorUpgradeNotice small {
   display: block;
-  font-size: 11.5px;
-  color: var(--mon-text-tertiary);
+  font-size: 11px;
+  color: var(--noc-text-dim);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-
-@container status-grid (min-width: 1556px) {
-  .monScope .monitorGrid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 1100px) {
+@container status-grid (min-width: 640px) {
   .monScope .monitorGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 680px) {
+@container status-grid (min-width: 1000px) {
   .monScope .monitorGrid {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 480px) {
+@container status-grid (min-width: 1360px) {
+  .monScope .monitorGrid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container status-grid (max-width: 440px) {
   .monScope .monitorCard {
     padding: 11px 12px;
-    gap: 8px;
-  }
-
-  .monScope .monitorBadges {
-    max-width: 58%;
-    gap: 4px;
+    gap: 9px;
   }
 }

@@ -1,273 +1,192 @@
-/* Cockpit-docked filter & search toolbar (aligned with LuminaPlus .home-cockpit-toolbar) */
+/* NOC-unified filter toolbar: underline group tabs, 1px monospace country pills, transparent 1px search */
 
-.home-cockpit-toolbar {
-  position: relative;
-  z-index: 12;
-  grid-column: 1 / -1;
-  grid-row: 3;
+.nocFilterBar {
   display: flex;
-  align-items: center;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+  border-bottom: 1px solid var(--noc-divider);
   min-width: 0;
-  height: 36px;
-  margin: 0 -10px;
-  padding: 2px 10px;
-  border-top: 1px solid rgba(107, 154, 201, 0.14);
-  border-bottom-left-radius: inherit;
-  border-bottom-right-radius: inherit;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(19, 42, 69, 0.3) 26%,
-    rgba(19, 42, 69, 0.3) 74%,
-    transparent
-  );
 }
 
-:root:not([data-theme="dark"]) .home-cockpit-toolbar {
-  border-top-color: rgba(47, 118, 173, 0.14);
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(58, 124, 174, 0.09) 26%,
-    rgba(58, 124, 174, 0.09) 74%,
-    transparent
-  );
-}
-
-.statusToolbarInner {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+.nocFilterScroll {
+  display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
-  height: 100%;
   min-width: 0;
-}
-
-.statusToolbarSpacer {
-  display: block;
-  min-width: 0;
-}
-
-.statusToolbarCenter {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  max-width: 100%;
+  flex: 1 1 auto;
   overflow-x: auto;
   scrollbar-width: none;
-  scroll-snap-type: x proximity;
 }
 
-.statusToolbarCenter::-webkit-scrollbar,
-.home-group-tabs::-webkit-scrollbar,
-.home-region-chips::-webkit-scrollbar {
+.nocFilterScroll::-webkit-scrollbar {
   display: none;
 }
 
-.home-group-tabs,
-.home-region-chips {
+.nocGroupTabs {
   display: flex;
-  flex: 0 0 auto;
-  flex-wrap: nowrap;
-  align-items: center;
+  align-items: stretch;
   gap: 2px;
+  height: 100%;
+  flex: 0 0 auto;
 }
 
-.statusToolbarDivider {
+.nocGroupTab {
+  position: relative;
+  border: 0;
+  background: transparent;
+  padding: 0 9px;
+  min-height: 38px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--noc-text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  transition: color 140ms ease;
+}
+
+.nocGroupTab:first-child {
+  padding-left: 0;
+}
+
+.nocGroupTab:hover {
+  color: var(--noc-text-primary);
+}
+
+.nocGroupTab.is-active {
+  color: var(--noc-accent);
+  font-weight: 600;
+}
+
+.nocGroupTab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 0;
+  height: 2px;
+  background: var(--noc-accent);
+}
+
+.nocGroupTab:first-child.is-active::after {
+  left: 0;
+}
+
+.nocFilterSep {
   flex: 0 0 auto;
   width: 1px;
-  height: 15px;
-  margin: 0 2px;
-  background: rgba(107, 154, 201, 0.22);
+  height: 16px;
+  background: var(--noc-divider);
 }
 
-:root:not([data-theme="dark"]) .statusToolbarDivider {
-  background: rgba(47, 118, 173, 0.22);
-}
-
-.home-group-tabs button,
-.home-region-chip {
-  display: inline-flex;
-  flex: 0 0 auto;
+.nocCountryPills {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  min-height: 28px;
-  padding: 0 7px;
-  border: 0;
-  border-radius: 6px;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.nocCountryPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--noc-border);
   background: transparent;
-  color: #93a6bb;
+  color: var(--noc-text-muted);
+  font-family: var(--noc-font-mono);
   font-size: 11px;
-  font-weight: 650;
+  font-weight: 500;
+  letter-spacing: 0.03em;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  scroll-snap-align: start;
-  transition:
-    color 140ms ease,
-    background 140ms ease,
-    box-shadow 140ms ease;
+  transition: border-color 140ms ease, color 140ms ease;
 }
 
-.home-group-tabs button {
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.nocCountryPill:hover {
+  border-color: var(--noc-border-hover);
+  color: var(--noc-text-primary);
 }
 
-.home-region-chip {
-  gap: 4px;
-  padding: 0 6px;
+.nocCountryPill.is-active {
+  border-color: var(--noc-accent);
+  color: var(--noc-accent);
 }
 
-.home-group-tabs button:hover,
-.home-region-chip:hover {
-  color: #e4eef9;
-  background: rgba(107, 154, 201, 0.12);
+.nocCountryCount {
+  opacity: 0.72;
 }
 
-.home-group-tabs button[data-active="true"],
-.home-region-chip[data-active="true"] {
-  color: var(--cockpit-cyan);
-  background: transparent;
-  box-shadow: inset 0 -2px 0 var(--cockpit-cyan);
+.nocCountryPill.is-active .nocCountryCount {
+  opacity: 1;
 }
 
-:root:not([data-theme="dark"]) .home-group-tabs button,
-:root:not([data-theme="dark"]) .home-region-chip {
-  color: #4f6c84;
-}
-
-:root:not([data-theme="dark"]) .home-group-tabs button:hover,
-:root:not([data-theme="dark"]) .home-region-chip:hover {
-  color: #133148;
-  background: rgba(47, 118, 173, 0.1);
-}
-
-:root:not([data-theme="dark"]) .home-group-tabs button[data-active="true"],
-:root:not([data-theme="dark"]) .home-region-chip[data-active="true"] {
-  color: var(--cockpit-cyan);
-  box-shadow: inset 0 -2px 0 var(--cockpit-cyan);
-}
-
-.home-region-chip-flag {
-  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
-  font-size: 13px;
-  line-height: 1;
-}
-
-.home-region-chip-code {
-  letter-spacing: 0.02em;
-}
-
-.home-region-chip-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 15px;
-  padding: 0 4px;
-  border-radius: 5px;
-  background: rgba(131, 153, 178, 0.16);
-  color: #7d92a8;
-  font-size: 9.5px;
-  font-weight: 700;
-}
-
-:root:not([data-theme="dark"]) .home-region-chip-count {
-  background: rgba(47, 118, 173, 0.13);
-  color: #4f6c84;
-}
-
-.home-region-chip[data-active="true"] .home-region-chip-count {
-  background: color-mix(in srgb, var(--cockpit-cyan) 18%, transparent);
-  color: var(--cockpit-cyan);
-}
-
-.statusToolbarRight {
+.nocFilterRight {
   display: flex;
   align-items: center;
-  justify-self: end;
-  min-width: 0;
+  flex-shrink: 0;
+  padding: 5px 0;
 }
 
-.statusSearchTrigger {
+.nocSearchTrigger {
   display: none;
   align-items: center;
   justify-content: center;
   width: 28px;
   height: 28px;
   padding: 0;
-  border: 1px solid rgba(107, 154, 201, 0.24);
-  border-radius: 7px;
-  background: rgba(12, 22, 36, 0.56);
-  color: #a9bdcf;
+  border-radius: 4px;
+  border: 1px solid var(--noc-border);
+  background: transparent;
+  color: var(--noc-text-muted);
   cursor: pointer;
-  transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
 }
 
-.statusSearchTrigger:hover {
-  color: #f1f5fa;
-  border-color: rgba(120, 220, 247, 0.45);
+.nocSearchTrigger:hover {
+  border-color: var(--noc-border-hover);
+  color: var(--noc-text-primary);
 }
 
-:root:not([data-theme="dark"]) .statusSearchTrigger {
-  border-color: rgba(47, 118, 173, 0.24);
-  background: rgba(255, 255, 255, 0.65);
-  color: #3f607b;
-}
-
-.statusSearchBox {
+.nocSearchBox {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: clamp(146px, 14vw, 196px);
-  height: 26px;
+  width: clamp(160px, 16vw, 220px);
+  height: 28px;
   padding: 0 8px;
-  border: 1px solid rgba(107, 154, 201, 0.22);
-  border-radius: 7px;
-  background: rgba(9, 17, 29, 0.52);
-  color: #8fa6bd;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  border-radius: 4px;
+  border: 1px solid var(--noc-border);
+  background: transparent;
+  color: var(--noc-text-dim);
+  transition: border-color 140ms ease;
 }
 
-.statusSearchBox:focus-within {
-  border-color: var(--cockpit-cyan);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--cockpit-cyan) 36%, transparent);
+.nocSearchBox:focus-within {
+  border-color: var(--noc-accent);
 }
 
-:root:not([data-theme="dark"]) .statusSearchBox {
-  border-color: rgba(47, 118, 173, 0.24);
-  background: rgba(255, 255, 255, 0.72);
-  color: #54728c;
-}
-
-.statusSearchInput {
+.nocSearchInput {
   flex: 1 1 auto;
   min-width: 0;
   height: 100%;
   border: 0;
   background: transparent;
-  color: #edf4fc;
-  font-size: 11.5px;
+  color: var(--noc-text-primary);
+  font-size: 12px;
   outline: none;
 }
 
-:root:not([data-theme="dark"]) .statusSearchInput {
-  color: #16334a;
+.nocSearchInput::placeholder {
+  color: var(--noc-text-dim);
 }
 
-.statusSearchInput::placeholder {
-  color: #71879e;
-}
-
-:root:not([data-theme="dark"]) .statusSearchInput::placeholder {
-  color: #6b88a0;
-}
-
-.statusSearchClear {
+.nocSearchClear {
   display: inline-grid;
   place-items: center;
   width: 16px;
@@ -275,85 +194,63 @@
   flex: 0 0 auto;
   padding: 0;
   border: 0;
-  border-radius: 999px;
-  background: rgba(131, 153, 178, 0.24);
-  color: #d6e4f2;
-  font-size: 13px;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--noc-text-muted);
+  font-size: 14px;
   line-height: 1;
   cursor: pointer;
 }
 
-:root:not([data-theme="dark"]) .statusSearchClear {
-  background: rgba(47, 118, 173, 0.18);
-  color: #264865;
+.nocSearchClear:hover {
+  color: var(--noc-text-primary);
 }
 
-.statusSearchBox[data-has-value="false"] .statusSearchClear {
+.nocSearchBox[data-has-value="false"] .nocSearchClear {
   display: none;
 }
 
 @media (max-width: 680px) {
-  .home-cockpit-toolbar {
-    height: 34px;
-    /* The resource row above is hidden on phones; pull up over its empty gap. */
-    margin: -6px -8px 0;
-    padding: 2px 8px;
+  .nocFilterBar {
+    gap: 8px;
+    min-height: 36px;
   }
 
-  .statusToolbarInner {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 5px;
+  .nocGroupTab {
+    min-height: 34px;
+    padding: 0 7px;
+    font-size: 11.5px;
   }
 
-  .statusToolbarSpacer {
-    display: none;
-  }
-
-  .home-group-tabs button {
-    min-height: 26px;
+  .nocCountryPill {
+    height: 22px;
     padding: 0 6px;
-    font-size: 10px;
+    font-size: 10.5px;
   }
 
-  .home-region-chip {
-    min-height: 26px;
-    padding: 0 5px;
-    font-size: 10px;
-  }
-
-  .home-region-chip-count {
-    display: none;
-  }
-
-  .statusSearchTrigger {
+  .nocSearchTrigger {
     display: inline-flex;
   }
 
-  .statusSearchBox {
+  .nocSearchBox {
     display: none;
   }
 
-  .statusToolbarInner[data-search-open="true"] {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .statusToolbarInner[data-search-open="true"] .statusToolbarCenter,
-  .statusToolbarInner[data-search-open="true"] .statusSearchTrigger {
+  .nocFilterBar[data-search-open="true"] .nocFilterScroll,
+  .nocFilterBar[data-search-open="true"] .nocSearchTrigger {
     display: none;
   }
 
-  .statusToolbarInner[data-search-open="true"] .statusToolbarRight {
+  .nocFilterBar[data-search-open="true"] .nocFilterRight {
     width: 100%;
-    justify-self: stretch;
   }
 
-  .statusToolbarInner[data-search-open="true"] .statusSearchBox {
+  .nocFilterBar[data-search-open="true"] .nocSearchBox {
     display: flex;
     width: 100%;
-    height: 26px;
   }
 
-  .statusToolbarInner[data-search-open="true"] .statusSearchClear {
+  .nocFilterBar[data-search-open="true"] .nocSearchClear {
     display: inline-grid;
   }
 }

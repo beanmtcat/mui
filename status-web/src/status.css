@@ -1,9 +1,8 @@
+@import "./styles/noc-tokens.css";
 @import "./monitor/monitor-cards.css";
 @import "./styles/os-logo.css";
 @import "./styles/ping-bars.css";
 @import "./styles/cockpit.css";
-@import "./styles/cockpit-wings.css";
-@import "./styles/cockpit-light.css";
 @import "./styles/filters.css";
 @import "./styles/shell.css";
 @import "./styles/modal.css";
@@ -19,8 +18,8 @@ html,
 body {
   margin: 0;
   padding: 0;
-  min-height: 100%;
-  overflow-x: hidden;
+  height: 100%;
+  overflow: hidden;
   font-family:
     -apple-system,
     BlinkMacSystemFont,
@@ -31,32 +30,14 @@ body {
     system-ui,
     sans-serif;
   -webkit-font-smoothing: antialiased;
-  background: #f4f4f5;
-  color: #18181b;
+  background: var(--noc-page-bg);
+  color: var(--noc-text-primary);
 }
 
 :root {
   color-scheme: light;
 }
 
-:root[data-theme="dark"] body,
 :root[data-theme="dark"] {
   color-scheme: dark;
-  background: #212830;
-  color: #d1d7e0;
-}
-
-/* Full-viewport cockpit surface scoped strictly to topology view */
-:root[data-view="topology"],
-:root[data-view="topology"] body {
-  background: #eef4fb;
-  height: 100%;
-  overflow: hidden;
-}
-
-:root[data-theme="dark"][data-view="topology"],
-:root[data-theme="dark"][data-view="topology"] body {
-  background: #050b16;
-  height: 100%;
-  overflow: hidden;
 }

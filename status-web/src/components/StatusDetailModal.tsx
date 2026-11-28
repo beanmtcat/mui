@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { countryFlag, formatBytes, formatMonitorUptime, formatServerExpiry } from "../monitor/format";
+import { formatBytes, formatMonitorUptime, formatRegionCode, formatServerExpiry } from "../monitor/format";
 import { resolveExpireVisual } from "../monitor/monitorTone";
 import { MonitorMetricsCharts, PingCombinedChart } from "../monitor/MonitorCharts";
 import type { PublicPingTaskSeries, PublicServerItem } from "../monitor/publicCard";
@@ -38,11 +38,8 @@ export function StatusDetailModal({
         onClose();
       }
     };
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     window.addEventListener("keydown", onKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [onClose]);
@@ -61,6 +58,7 @@ export function StatusDetailModal({
 
   const expiry = formatServerExpiry(server.expiresAt);
   const expireVisual = resolveExpireVisual(server.expiresAt);
+  const regionCode = formatRegionCode(server.country, server.region, server.city);
   const sample = server.sample;
 
   return (
@@ -81,10 +79,15 @@ export function StatusDetailModal({
       >
         <header className="statusModalHead">
           <div className="statusModalTitle">
-            <h2>
-              {countryFlag(server.country)} {server.name} · 历史曲线
-            </h2>
-            {hardwareSummary && <p className="statusModalMeta">{hardwareSummary}</p>}
+            <div className="statusModalNameRow">
+              <span
+                className={`monStatusDot is-${server.online ? "ok" : "offline"}`}
+                aria-hidden="true"
+              />
+              <h2>{server.name}</h2>
+              <span className="monRegionCode monTabular">{regionCode}</span>
+            </div>
+            {hardwareSummary && <p className="statusModalMeta monTabular">{hardwareSummary}</p>}
             {(sample || expiry || server.publicNote) && (
               <div className="statusModalRuntime monTabular">
                 {sample && (
@@ -93,7 +96,7 @@ export function StatusDetailModal({
                       开机时长 {formatMonitorUptime(sample.uptime)}
                     </span>
                     <span className="statusModalPill">
-                      活跃连接 {sample.tcp} TCP / {sample.udp} UDP
+                      连接 {sample.tcp} TCP / {sample.udp} UDP
                     </span>
                     <span className="statusModalPill">进程 {sample.process}</span>
                   </>

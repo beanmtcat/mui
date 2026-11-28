@@ -1,10 +1,12 @@
+/* NOC Ping Health Strip: 6px bar height, 1px gap, 3 unified status colors */
+
 .monScope .monPingStrip {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: end;
-  gap: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--mon-hairline);
+  gap: 12px;
+  padding-top: 9px;
+  border-top: 1px solid var(--noc-divider);
   min-width: 0;
 }
 
@@ -18,11 +20,12 @@
 
 .monScope .monPingHead {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 4px;
+  height: 14px;
   min-width: 0;
-  line-height: 1.1;
+  line-height: 1.15;
 }
 
 .monScope .monPingLabel {
@@ -30,20 +33,20 @@
   align-items: center;
   gap: 4px;
   font-size: 11px;
-  font-weight: 650;
-  color: var(--mon-text-secondary);
+  font-weight: 500;
+  color: var(--noc-text-dim);
   white-space: nowrap;
 }
 
 .monScope .monPingLabel svg {
-  color: var(--mon-text-tertiary);
+  color: var(--noc-text-dim);
   flex-shrink: 0;
+  opacity: 0.78;
 }
 
 .monScope .monPingValue {
-  font-size: 13px;
-  font-weight: 720;
-  letter-spacing: -0.02em;
+  font-size: 11.5px;
+  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
 }
@@ -52,37 +55,45 @@
   display: grid;
   grid-template-columns: repeat(18, minmax(0, 1fr));
   align-items: end;
-  gap: 1.5px;
-  height: 13px;
+  gap: 1px;
+  height: 6px;
   min-width: 0;
 }
 
 .monScope .monPingBar {
   display: block;
   width: 100%;
-  height: 84%;
-  border-radius: 1.5px;
-  opacity: 0.94;
-  transition:
-    transform 120ms ease,
-    opacity 120ms ease,
-    height 120ms ease;
+  height: 6px;
+  border-radius: 1px;
+  opacity: 0.88;
+  transition: opacity 120ms ease;
 }
 
 .monScope .monPingBar[data-state="empty"] {
-  background: var(--mon-progress-bg);
-  opacity: 0.42;
+  background: var(--noc-track);
+  opacity: 0.65;
   pointer-events: none;
 }
 
-.monScope .monPingBar[data-hovered="true"] {
-  height: 100%;
+/* Healthy slots form a quiet baseline; only degraded / failed slots light up. */
+.monScope .monPingBar[data-tone="ok"] {
+  opacity: 0.3;
+}
+
+.monScope .monPingBar[data-tone="alert"] {
   opacity: 1;
-  transform: translateY(-1px);
 }
 
 .monScope .monPingBar[data-dimmed="true"] {
-  opacity: 0.46;
+  opacity: 0.14;
+}
+
+.monScope .monPingBar[data-tone="alert"][data-dimmed="true"] {
+  opacity: 0.45;
+}
+
+.monScope .monPingBar[data-hovered="true"] {
+  opacity: 1;
 }
 
 .monScope .monPingTooltip {
@@ -90,30 +101,32 @@
   bottom: calc(100% + 5px);
   transform: translateX(-50%);
   z-index: 25;
-  padding: 3px 7px;
+  padding: 4px 8px;
   border-radius: 6px;
-  border: 1px solid var(--mon-border-strong);
-  background: var(--mon-surface-elev);
-  color: var(--mon-text-primary);
+  border: 1px solid var(--noc-border);
+  background: var(--noc-surface-overlay);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: var(--noc-text-primary);
   font-size: 10.5px;
-  font-weight: 620;
+  font-weight: 500;
   line-height: 1.2;
   white-space: nowrap;
   pointer-events: none;
-  box-shadow: 0 8px 18px -10px rgba(0, 0, 0, 0.45);
 }
 
 .monScope .monPingValue[data-empty="true"] {
-  color: var(--mon-text-tertiary);
+  color: var(--noc-text-dim);
 }
 
 .monScope .monPingValue small {
   margin-left: 2px;
   font-size: 10px;
-  font-weight: 650;
+  font-weight: 500;
+  opacity: 0.75;
 }
 
-/* Several probe tasks: one compact row per task in each column. */
+/* Multi-carrier layout */
 .monScope .monPingStripMulti {
   align-items: start;
 }
@@ -128,7 +141,7 @@
 .monScope .monPingRow {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
 }
 
@@ -151,15 +164,16 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 10.5px;
-  font-weight: 650;
-  color: var(--mon-text-secondary);
+  font-weight: 500;
+  color: var(--noc-text-dim);
 }
 
 .monScope .monPingStripMulti .monPingValue {
-  font-size: 11.5px;
+  font-size: 11px;
   flex-shrink: 0;
 }
 
-.monScope .monPingStripMulti .monPingBars {
-  height: 9px;
+.monScope .monPingStripMulti .monPingBars,
+.monScope .monPingStripMulti .monPingBar {
+  height: 6px;
 }
