@@ -45,3 +45,18 @@ body {
   background: #212830;
   color: #d1d7e0;
 }
+
+/* Full-viewport cockpit surface scoped strictly to topology view */
+:root[data-view="topology"],
+:root[data-view="topology"] body {
+  background: #eef4fb;
+  height: 100%;
+  overflow: hidden;
+}
+
+:root[data-theme="dark"][data-view="topology"],
+:root[data-theme="dark"][data-view="topology"] body {
+  background: #050b16;
+  height: 100%;
+  overflow: hidden;
+}

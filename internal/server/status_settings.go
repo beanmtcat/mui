@@ -24,48 +24,60 @@ const (
 )
 
 type storedStatusPageSettings struct {
-	Enabled        bool   `json:"enabled"`
-	Title          string `json:"title"`
-	Description    string `json:"description"`
-	ShowTraffic    bool   `json:"showTraffic"`
-	ShowPing       bool   `json:"showPing"`
-	CardOpacity    int    `json:"cardOpacity"`
-	BackgroundBlur int    `json:"backgroundBlur"`
+	Enabled             bool   `json:"enabled"`
+	Title               string `json:"title"`
+	Description         string `json:"description"`
+	ShowTraffic         bool   `json:"showTraffic"`
+	ShowPing            bool   `json:"showPing"`
+	ShowTopology        bool   `json:"showTopology"`
+	TopologyDefaultView bool   `json:"topologyDefaultView"`
+	TopologyShowLatency bool   `json:"topologyShowLatency"`
+	CardOpacity         int    `json:"cardOpacity"`
+	BackgroundBlur      int    `json:"backgroundBlur"`
 }
 
 type StatusPageSettingsResponse struct {
-	Enabled           bool   `json:"enabled"`
-	Title             string `json:"title"`
-	Description       string `json:"description"`
-	ShowTraffic       bool   `json:"showTraffic"`
-	ShowPing          bool   `json:"showPing"`
-	CardOpacity       int    `json:"cardOpacity"`
-	BackgroundBlur    int    `json:"backgroundBlur"`
-	BackgroundSet     bool   `json:"backgroundSet"`
-	BackgroundVersion string `json:"backgroundVersion"`
-	ListenConfigured  bool   `json:"listenConfigured"`
-	StatusURL         string `json:"statusUrl"`
+	Enabled             bool   `json:"enabled"`
+	Title               string `json:"title"`
+	Description         string `json:"description"`
+	ShowTraffic         bool   `json:"showTraffic"`
+	ShowPing            bool   `json:"showPing"`
+	ShowTopology        bool   `json:"showTopology"`
+	TopologyDefaultView bool   `json:"topologyDefaultView"`
+	TopologyShowLatency bool   `json:"topologyShowLatency"`
+	CardOpacity         int    `json:"cardOpacity"`
+	BackgroundBlur      int    `json:"backgroundBlur"`
+	BackgroundSet       bool   `json:"backgroundSet"`
+	BackgroundVersion   string `json:"backgroundVersion"`
+	ListenConfigured    bool   `json:"listenConfigured"`
+	StatusURL           string `json:"statusUrl"`
 }
 
 type statusPageSettingsInput struct {
-	Enabled        *bool   `json:"enabled"`
-	Title          *string `json:"title"`
-	Description    *string `json:"description"`
-	ShowTraffic    *bool   `json:"showTraffic"`
-	ShowPing       *bool   `json:"showPing"`
-	CardOpacity    *int    `json:"cardOpacity"`
-	BackgroundBlur *int    `json:"backgroundBlur"`
+	Enabled             *bool   `json:"enabled"`
+	Title               *string `json:"title"`
+	Description         *string `json:"description"`
+	ShowTraffic         *bool   `json:"showTraffic"`
+	ShowPing            *bool   `json:"showPing"`
+	ShowTopology        *bool   `json:"showTopology"`
+	TopologyDefaultView *bool   `json:"topologyDefaultView"`
+	TopologyShowLatency *bool   `json:"topologyShowLatency"`
+	CardOpacity         *int    `json:"cardOpacity"`
+	BackgroundBlur      *int    `json:"backgroundBlur"`
 }
 
 func defaultStoredStatusPageSettings() storedStatusPageSettings {
 	return storedStatusPageSettings{
-		Enabled:        false,
-		Title:          "服务状态",
-		Description:    "",
-		ShowTraffic:    true,
-		ShowPing:       true,
-		CardOpacity:    defaultStatusCardOpacity,
-		BackgroundBlur: defaultStatusBgBlur,
+		Enabled:             false,
+		Title:               "服务状态",
+		Description:         "",
+		ShowTraffic:         true,
+		ShowPing:            true,
+		ShowTopology:        false,
+		TopologyDefaultView: false,
+		TopologyShowLatency: false,
+		CardOpacity:         defaultStatusCardOpacity,
+		BackgroundBlur:      defaultStatusBgBlur,
 	}
 }
 
@@ -173,6 +185,8 @@ func (a *App) cachedStatusPageSettings() (storedStatusPageSettings, error) {
 func (a *App) clearPublicStatusSnapshotStateLocked() {
 	a.statusSnapshotBody = nil
 	a.statusSnapshotExpires = time.Time{}
+	a.statusTopologyBody = nil
+	a.statusTopologyExpires = time.Time{}
 	a.statusCDNBody = nil
 	a.statusCDNExpires = time.Time{}
 	a.statusPingSummary = publicPingSummary{}
@@ -209,17 +223,20 @@ func (a *App) toStatusPageSettingsResponse(cfg storedStatusPageSettings) (Status
 		bgVersion = bg.ETag
 	}
 	return StatusPageSettingsResponse{
-		Enabled:           cfg.Enabled,
-		Title:             cfg.Title,
-		Description:       cfg.Description,
-		ShowTraffic:       cfg.ShowTraffic,
-		ShowPing:          cfg.ShowPing,
-		CardOpacity:       cfg.CardOpacity,
-		BackgroundBlur:    cfg.BackgroundBlur,
-		BackgroundSet:     bgSet,
-		BackgroundVersion: bgVersion,
-		ListenConfigured:  a.statusListenConfigured,
-		StatusURL:         a.statusURL,
+		Enabled:             cfg.Enabled,
+		Title:               cfg.Title,
+		Description:         cfg.Description,
+		ShowTraffic:         cfg.ShowTraffic,
+		ShowPing:            cfg.ShowPing,
+		ShowTopology:        cfg.ShowTopology,
+		TopologyDefaultView: cfg.TopologyDefaultView,
+		TopologyShowLatency: cfg.TopologyShowLatency,
+		CardOpacity:         cfg.CardOpacity,
+		BackgroundBlur:      cfg.BackgroundBlur,
+		BackgroundSet:       bgSet,
+		BackgroundVersion:   bgVersion,
+		ListenConfigured:    a.statusListenConfigured,
+		StatusURL:           a.statusURL,
 	}, nil
 }
 
@@ -274,6 +291,15 @@ func (a *App) statusPageSetting(w http.ResponseWriter, r *http.Request) {
 	if in.ShowPing != nil {
 		cfg.ShowPing = *in.ShowPing
 	}
+	if in.ShowTopology != nil {
+		cfg.ShowTopology = *in.ShowTopology
+	}
+	if in.TopologyDefaultView != nil {
+		cfg.TopologyDefaultView = *in.TopologyDefaultView
+	}
+	if in.TopologyShowLatency != nil {
+		cfg.TopologyShowLatency = *in.TopologyShowLatency
+	}
 	if in.CardOpacity != nil {
 		if *in.CardOpacity < minStatusCardOpacity || *in.CardOpacity > maxStatusCardOpacity {
 			errorJSON(w, 400, fmt.Sprintf("卡片不透明度需为 %d–%d 的整数", minStatusCardOpacity, maxStatusCardOpacity))
@@ -300,7 +326,8 @@ func (a *App) statusPageSetting(w http.ResponseWriter, r *http.Request) {
 	a.clearPublicStatusSnapshotStateLocked()
 	a.statusCacheMu.Unlock()
 
-	detail := fmt.Sprintf("enabled=%v showTraffic=%v showPing=%v cardOpacity=%d backgroundBlur=%d", cfg.Enabled, cfg.ShowTraffic, cfg.ShowPing, cfg.CardOpacity, cfg.BackgroundBlur)
+	detail := fmt.Sprintf("enabled=%v showTraffic=%v showPing=%v showTopology=%v topologyDefaultView=%v topologyShowLatency=%v cardOpacity=%d backgroundBlur=%d",
+		cfg.Enabled, cfg.ShowTraffic, cfg.ShowPing, cfg.ShowTopology, cfg.TopologyDefaultView, cfg.TopologyShowLatency, cfg.CardOpacity, cfg.BackgroundBlur)
 	a.auditRequest(r, "settings.status_page", "status_page", detail)
 	resp, err := a.toStatusPageSettingsResponse(cfg)
 	if err != nil {

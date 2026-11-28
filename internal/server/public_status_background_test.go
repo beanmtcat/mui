@@ -281,7 +281,7 @@ func TestStatusBackgroundUploadValidationAndLifecycle(t *testing.T) {
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &rawStatus); err != nil {
 		t.Fatal(err)
 	}
-	assertOnlyAllowedKeys(t, "status-with-bg", rawStatus, "title", "description", "showTraffic", "showPing", "generatedAt", "background", "servers")
+	assertOnlyAllowedKeys(t, "status-with-bg", rawStatus, "title", "description", "showTraffic", "showPing", "showTopology", "topologyDefaultView", "topologyShowLatency", "generatedAt", "background", "servers")
 	bgMap, ok := rawStatus["background"].(map[string]any)
 	if !ok {
 		t.Fatalf("expected background object in status response, got %#v", rawStatus["background"])

@@ -191,7 +191,7 @@ func TestPublicStatusStrictFieldWhitelistAndNoSensitiveLeaks(t *testing.T) {
 	if err := json.Unmarshal(statusRes.Body.Bytes(), &rawStatus); err != nil {
 		t.Fatal(err)
 	}
-	assertOnlyAllowedKeys(t, "status", rawStatus, "title", "description", "showTraffic", "showPing", "generatedAt", "servers")
+	assertOnlyAllowedKeys(t, "status", rawStatus, "title", "description", "showTraffic", "showPing", "showTopology", "topologyDefaultView", "topologyShowLatency", "generatedAt", "servers")
 	srvList := rawStatus["servers"].([]any)
 	if len(srvList) != 1 {
 		t.Fatalf("expected 1 server, got %d", len(srvList))

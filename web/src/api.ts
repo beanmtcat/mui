@@ -333,6 +333,9 @@ export type StatusPageSettings = {
   description: string;
   showTraffic: boolean;
   showPing: boolean;
+  showTopology: boolean;
+  topologyDefaultView: boolean;
+  topologyShowLatency: boolean;
   cardOpacity: number;
   backgroundBlur: number;
   backgroundSet: boolean;

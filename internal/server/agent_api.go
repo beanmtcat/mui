@@ -783,6 +783,7 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 				errorJSON(w, 500, err.Error())
 				return
 			}
+			a.recordForwardTrafficRates(id, filtered, now)
 		}
 	}
 	if len(in.RouteTrafficStates) > 0 {

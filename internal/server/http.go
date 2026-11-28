@@ -100,6 +100,8 @@ type App struct {
 	statusBg                  *statusAsset
 	statusSnapshotBody        []byte
 	statusSnapshotExpires     time.Time
+	statusTopologyBody        []byte
+	statusTopologyExpires     time.Time
 	statusCDNBody             []byte
 	statusCDNExpires          time.Time
 	statusPingSummary         publicPingSummary
@@ -109,8 +111,11 @@ type App struct {
 	statusFlightsMu           sync.Mutex
 	statusFlights             map[string]*publicFlightCall
 	statusSnapshotBuilds      atomic.Int64
+	statusTopologyBuilds      atomic.Int64
 	statusHistoryBuilds       atomic.Int64
 	statusBuildHook           func(key string)
+	forwardRateMu             sync.Mutex
+	forwardRates              map[string]forwardRateState
 }
 
 func NewApp(s *Store, publicURL string) (*App, error) {

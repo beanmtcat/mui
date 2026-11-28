@@ -53,6 +53,9 @@ export type PublicStatusResponse = {
   description: string;
   showTraffic: boolean;
   showPing: boolean;
+  showTopology?: boolean;
+  topologyDefaultView?: boolean;
+  topologyShowLatency?: boolean;
   generatedAt: string;
   servers: PublicServerItem[];
   background?: PublicStatusBackground;

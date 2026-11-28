@@ -26,6 +26,15 @@ export default defineConfig({
           if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) {
             return "react";
           }
+          if (/[\\/]node_modules[\\/](three|globe\.gl|three-globe|three-render-objects|kapsule)[\\/]/.test(id)) {
+            return "topology-globe";
+          }
+          if (/[\\/]node_modules[\\/]h3-js[\\/]/.test(id)) {
+            return "topology-h3";
+          }
+          if (/[\\/]node_modules[\\/]d3-/.test(id)) {
+            return "topology-d3";
+          }
           return undefined;
         },
       },

@@ -167,6 +167,7 @@ func (a *App) routeByID(w http.ResponseWriter, r *http.Request) {
 			errorJSON(w, 500, err.Error())
 			return
 		}
+		a.invalidatePublicStatusSnapshot()
 		a.auditRequest(r, "route.delete", old.ID, old.Name)
 		writeJSON(w, 200, map[string]bool{"ok": true})
 		return
@@ -274,6 +275,7 @@ func (a *App) saveRoute(w http.ResponseWriter, r *http.Request, in shared.Route,
 		errorJSON(w, 500, err.Error())
 		return
 	}
+	a.invalidatePublicStatusSnapshot()
 	if old != nil && routeTrafficConfigChanged(*old, in) {
 		if err = a.queueApply(in.EntryServerID, "forwards.apply"); err != nil {
 			errorJSON(w, 500, err.Error())

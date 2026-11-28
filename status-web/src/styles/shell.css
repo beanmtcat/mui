@@ -25,6 +25,28 @@
   min-width: 0;
 }
 
+/* Topology mode: edge-to-edge full-viewport cockpit, zero gray margin/card chrome */
+.statusPage[data-view="topology"] {
+  height: 100vh;
+  min-height: 100vh;
+  overflow: hidden;
+  background: #eef4fb;
+}
+
+:root[data-theme="dark"] .statusPage[data-view="topology"] {
+  background: #050b16;
+}
+
+.statusPage[data-view="topology"] .statusShell {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  gap: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
 .statusCentered {
   min-height: 100vh;
   align-content: center;
@@ -120,6 +142,44 @@
 
 .statusThemeToggle:active {
   transform: scale(0.96);
+}
+
+.statusHeaderActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+}
+
+.statusViewSwitch {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--mon-border-strong) 56%, transparent);
+  background: var(--mon-surface);
+}
+
+.statusViewSwitch button {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mon-text-secondary);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease;
+}
+
+.statusViewSwitch button:hover {
+  color: var(--mon-text-primary);
+}
+
+.statusViewSwitch button.is-active {
+  background: var(--mon-accent-500);
+  color: #ffffff;
 }
 
 .statusBanner {

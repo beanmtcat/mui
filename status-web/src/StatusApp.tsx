@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StatusCockpit } from "./components/StatusCockpit";
 import { StatusDetailModal } from "./components/StatusDetailModal";
 import { StatusFilters, type GroupFilterOption, type RegionFilterOption } from "./components/StatusFilters";
@@ -12,6 +12,8 @@ import { toPublicCardViewModel } from "./monitor/publicCard";
 import type { MonitorRange } from "./monitor/types";
 import { applyStatusTheme, readInitialStatusTheme, type StatusTheme } from "./theme";
 
+const TopologyBigScreen = lazy(() => import("./topology/TopologyBigScreen"));
+
 const zhCollator = new Intl.Collator("zh-Hans-CN", { numeric: true, sensitivity: "base" });
 
 export function StatusApp() {
@@ -22,9 +24,36 @@ export function StatusApp() {
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState("");
   const [range, setRange] = useState<MonitorRange>("24h");
+  const [activeView, setActiveView] = useState<"cards" | "topology">("cards");
+  const userPickedViewRef = useRef(false);
+  const initializedDefaultViewRef = useRef(false);
 
-  const handleDisabled = useCallback(() => setSelectedId(""), []);
+  const handleDisabled = useCallback(() => {
+    setSelectedId("");
+    setActiveView("cards");
+    userPickedViewRef.current = false;
+    initializedDefaultViewRef.current = false;
+  }, []);
   const { pageState, data, disconnected } = usePublicStatus(handleDisabled);
+
+  useEffect(() => {
+    if (!data) return;
+    if (!data.showTopology) {
+      if (activeView === "topology") setActiveView("cards");
+      return;
+    }
+    if (!initializedDefaultViewRef.current) {
+      initializedDefaultViewRef.current = true;
+      if (!userPickedViewRef.current && data.topologyDefaultView) {
+        setActiveView("topology");
+      }
+    }
+  }, [data, activeView]);
+
+  const handleSwitchView = useCallback((next: "cards" | "topology") => {
+    userPickedViewRef.current = true;
+    setActiveView(next);
+  }, []);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => {
@@ -118,9 +147,21 @@ export function StatusApp() {
     });
   }, [groupFilteredServers, countryFilter, search]);
 
+  const topologyEnabled = Boolean(data?.showTopology);
+  const showingTopology = pageState !== "disabled" && topologyEnabled && activeView === "topology";
+
+  // Sync root data-view so html/body background matches full-viewport topology cockpit without gray seams
+  useEffect(() => {
+    const nextView = showingTopology ? "topology" : "cards";
+    document.documentElement.dataset.view = nextView;
+    return () => {
+      document.documentElement.dataset.view = "cards";
+    };
+  }, [showingTopology]);
+
   if (pageState === "disabled") {
     return (
-      <div className="statusPage monScope">
+      <div className="statusPage monScope" data-view="cards">
         <div className="statusShell statusCentered">
           <div className="statusThemeFloat">
             <button
@@ -146,7 +187,32 @@ export function StatusApp() {
       title={data?.title || "服务状态"}
       description={data?.description}
       theme={theme}
+      viewMode={showingTopology ? "topology" : "cards"}
       onToggleTheme={toggleTheme}
+      headerActions={
+        topologyEnabled ? (
+          <div className="statusViewSwitch" role="tablist" aria-label="公开状态页视图切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!showingTopology}
+              className={!showingTopology ? "is-active" : ""}
+              onClick={() => handleSwitchView("cards")}
+            >
+              状态卡片
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={showingTopology}
+              className={showingTopology ? "is-active" : ""}
+              onClick={() => handleSwitchView("topology")}
+            >
+              流光拓扑
+            </button>
+          </div>
+        ) : undefined
+      }
       disconnected={disconnected}
       hasData={Boolean(data)}
       background={data?.background}
@@ -155,44 +221,63 @@ export function StatusApp() {
         <section className="statusEmpty">正在加载状态数据…</section>
       ) : !data ? null : (
         <>
-          <StatusCockpit
-            servers={servers}
-            generatedAt={data.generatedAt}
-            showTraffic={data.showTraffic}
-            disconnected={disconnected}
-            controls={
-              servers.length > 0 ? (
-                <StatusFilters
-                  groupOptions={groupOptions}
-                  groupFilter={groupFilter}
-                  onGroupChange={setGroupFilter}
-                  regionOptions={regionOptions}
-                  countryFilter={countryFilter}
-                  onCountryChange={setCountryFilter}
-                  search={search}
-                  onSearchChange={setSearch}
-                />
-              ) : undefined
-            }
-          />
-
-          {servers.length === 0 ? (
-            <p className="statusEmpty">暂无公开展示的服务器。</p>
-          ) : filteredServers.length === 0 ? (
-            <p className="statusEmpty">没有符合筛选条件的服务器。</p>
+          {showingTopology ? (
+            <Suspense fallback={<section className="statusEmpty">正在加载流光拓扑大屏…</section>}>
+              <TopologyBigScreen
+                title={data.title || "MUI 网络状态"}
+                servers={servers}
+                showTraffic={data.showTraffic}
+                showLatencySetting={Boolean(data.topologyShowLatency)}
+                theme={theme}
+                disconnected={disconnected}
+                statusGeneratedAt={data.generatedAt}
+                onToggleTheme={toggleTheme}
+                onOpenServerHistory={setSelectedId}
+                onSwitchToCards={() => handleSwitchView("cards")}
+              />
+            </Suspense>
           ) : (
-            <div className="monitorGridFrame">
-              <section className="monitorGrid" aria-label="服务器实时状态列表">
-                {filteredServers.map((srv) => (
-                  <MonitorServerCard
-                    key={srv.id}
-                    card={toPublicCardViewModel(srv, data.showTraffic, data.showPing)}
-                    active={selectedServer?.id === srv.id}
-                    onSelect={setSelectedId}
-                  />
-                ))}
-              </section>
-            </div>
+            <>
+              <StatusCockpit
+                servers={servers}
+                generatedAt={data.generatedAt}
+                showTraffic={data.showTraffic}
+                disconnected={disconnected}
+                controls={
+                  servers.length > 0 ? (
+                    <StatusFilters
+                      groupOptions={groupOptions}
+                      groupFilter={groupFilter}
+                      onGroupChange={setGroupFilter}
+                      regionOptions={regionOptions}
+                      countryFilter={countryFilter}
+                      onCountryChange={setCountryFilter}
+                      search={search}
+                      onSearchChange={setSearch}
+                    />
+                  ) : undefined
+                }
+              />
+
+              {servers.length === 0 ? (
+                <p className="statusEmpty">暂无公开展示的服务器。</p>
+              ) : filteredServers.length === 0 ? (
+                <p className="statusEmpty">没有符合筛选条件的服务器。</p>
+              ) : (
+                <div className="monitorGridFrame">
+                  <section className="monitorGrid" aria-label="服务器实时状态列表">
+                    {filteredServers.map((srv) => (
+                      <MonitorServerCard
+                        key={srv.id}
+                        card={toPublicCardViewModel(srv, data.showTraffic, data.showPing)}
+                        active={selectedServer?.id === srv.id}
+                        onSelect={setSelectedId}
+                      />
+                    ))}
+                  </section>
+                </div>
+              )}
+            </>
           )}
 
           {selectedServer && (

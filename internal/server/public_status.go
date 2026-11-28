@@ -83,13 +83,16 @@ type PublicStatusBackground struct {
 }
 
 type PublicStatusResponse struct {
-	Title       string                  `json:"title"`
-	Description string                  `json:"description"`
-	ShowTraffic bool                    `json:"showTraffic"`
-	ShowPing    bool                    `json:"showPing"`
-	GeneratedAt time.Time               `json:"generatedAt"`
-	Background  *PublicStatusBackground `json:"background,omitempty"`
-	Servers     []PublicServerItem      `json:"servers"`
+	Title               string                  `json:"title"`
+	Description         string                  `json:"description"`
+	ShowTraffic         bool                    `json:"showTraffic"`
+	ShowPing            bool                    `json:"showPing"`
+	ShowTopology        bool                    `json:"showTopology"`
+	TopologyDefaultView bool                    `json:"topologyDefaultView"`
+	TopologyShowLatency bool                    `json:"topologyShowLatency"`
+	GeneratedAt         time.Time               `json:"generatedAt"`
+	Background          *PublicStatusBackground `json:"background,omitempty"`
+	Servers             []PublicServerItem      `json:"servers"`
 }
 
 type PublicMonitorRecord struct {
@@ -138,6 +141,7 @@ type publicHistoryCacheEntry struct {
 func (a *App) StatusHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/public/status", a.publicStatus)
+	mux.HandleFunc("GET /api/public/topology", a.publicTopology)
 	mux.HandleFunc("GET /api/public/cdn.js", a.publicCDNStatusJS)
 	mux.HandleFunc("GET /api/public/cdn.json", a.publicCDNStatusJSON)
 	mux.HandleFunc("GET /api/public/background", a.publicBackground)
@@ -560,13 +564,16 @@ func (a *App) buildPublicStatusSnapshot(cfg storedStatusPageSettings, now time.T
 	}
 
 	resp := PublicStatusResponse{
-		Title:       cfg.Title,
-		Description: cfg.Description,
-		ShowTraffic: cfg.ShowTraffic,
-		ShowPing:    cfg.ShowPing,
-		GeneratedAt: now,
-		Background:  bgResp,
-		Servers:     items,
+		Title:               cfg.Title,
+		Description:         cfg.Description,
+		ShowTraffic:         cfg.ShowTraffic,
+		ShowPing:            cfg.ShowPing,
+		ShowTopology:        cfg.ShowTopology,
+		TopologyDefaultView: cfg.ShowTopology && cfg.TopologyDefaultView,
+		TopologyShowLatency: cfg.ShowTopology && cfg.TopologyShowLatency,
+		GeneratedAt:         now,
+		Background:          bgResp,
+		Servers:             items,
 	}
 	return json.Marshal(resp)
 }

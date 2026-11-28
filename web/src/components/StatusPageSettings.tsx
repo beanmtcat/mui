@@ -20,6 +20,9 @@ const defaultSettings: StatusPageSettings = {
   description: "",
   showTraffic: true,
   showPing: true,
+  showTopology: false,
+  topologyDefaultView: false,
+  topologyShowLatency: false,
   cardOpacity: 100,
   backgroundBlur: 0,
   backgroundSet: false,
@@ -42,6 +45,9 @@ function normalizeLoadedSettings(v: StatusPageSettings): StatusPageSettings {
     description: v.description ?? "",
     showTraffic: v.showTraffic !== false,
     showPing: v.showPing !== false,
+    showTopology: !!v.showTopology,
+    topologyDefaultView: !!v.topologyDefaultView,
+    topologyShowLatency: !!v.topologyShowLatency,
     cardOpacity: clampInt(v.cardOpacity, 40, 100, 100),
     backgroundBlur: clampInt(v.backgroundBlur, 0, 20, 0),
     backgroundSet: !!v.backgroundSet,
@@ -119,6 +125,9 @@ export default function StatusPageSettingsCard() {
           description,
           showTraffic: form.showTraffic,
           showPing: form.showPing,
+          showTopology: form.showTopology,
+          topologyDefaultView: form.topologyDefaultView,
+          topologyShowLatency: form.topologyShowLatency,
           cardOpacity: form.cardOpacity,
           backgroundBlur: form.backgroundBlur,
         });
@@ -272,6 +281,43 @@ export default function StatusPageSettingsCard() {
               <span>展示延迟监测曲线（仅公开任务名称，不返回探测目标地址）</span>
             </label>
           </div>
+
+          <div className="telegramEventRow">
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={form.showTopology}
+                onChange={(e) => setForm({ ...form, showTopology: e.target.checked })}
+              />
+              <span>启用脱敏实时流光拓扑大屏（自动折叠隐藏中转，仅展示已公开服务器间的逻辑通道，不暴露 IP/域名）</span>
+            </label>
+          </div>
+
+          {form.showTopology && (
+            <>
+              <div className="telegramEventRow" style={{ paddingLeft: 24 }}>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={form.topologyDefaultView}
+                    onChange={(e) => setForm({ ...form, topologyDefaultView: e.target.checked })}
+                  />
+                  <span>打开公开状态页时默认进入「流光拓扑」首屏（访客仍可随时切回状态卡片）</span>
+                </label>
+              </div>
+
+              <div className="telegramEventRow" style={{ paddingLeft: 24 }}>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={form.topologyShowLatency}
+                    onChange={(e) => setForm({ ...form, topologyShowLatency: e.target.checked })}
+                  />
+                  <span>在拓扑连线上显示通道延迟（ms）；关闭时仅以颜色表达流畅 / 波动 / 故障状态</span>
+                </label>
+              </div>
+            </>
+          )}
         </fieldset>
 
         <fieldset className="telegramEventsBox statusBgBox">

@@ -8,7 +8,9 @@ export function StatusShell({
   title,
   description,
   theme,
+  viewMode = "cards",
   onToggleTheme,
+  headerActions,
   disconnected,
   hasData,
   background,
@@ -17,7 +19,9 @@ export function StatusShell({
   title: string;
   description?: string;
   theme: StatusTheme;
+  viewMode?: "cards" | "topology";
   onToggleTheme: () => void;
+  headerActions?: ReactNode;
   disconnected: boolean;
   hasData: boolean;
   background?: PublicStatusBackground;
@@ -25,7 +29,8 @@ export function StatusShell({
 }) {
   const [bgActive, setBgActive] = useState(false);
 
-  const hasBgVersion = Boolean(background?.version?.trim());
+  const isTopology = viewMode === "topology";
+  const hasBgVersion = !isTopology && Boolean(background?.version?.trim());
   const isBgActive = hasBgVersion && bgActive;
   const rawOpacity = background?.cardOpacity ?? 100;
   const clampedOpacity = Math.min(
@@ -53,31 +58,37 @@ export function StatusShell({
   return (
     <div
       className="statusPage monScope"
+      data-view={viewMode}
       data-has-bg={isBgActive ? "true" : undefined}
       data-translucent={isTranslucent ? "true" : undefined}
       style={pageStyle}
     >
-      <StatusBackgroundLayer background={background} onActiveChange={setBgActive} />
+      {!isTopology && <StatusBackgroundLayer background={background} onActiveChange={setBgActive} />}
       <div className="statusShell">
-        <header className="statusBrandBar">
-          <div className="statusBrandTitleGroup">
-            <h1 className="statusBrandTitle">{title || "服务状态"}</h1>
-            {description && <p className="statusBrandDesc">{description}</p>}
-          </div>
+        {!isTopology && (
+          <header className="statusBrandBar">
+            <div className="statusBrandTitleGroup">
+              <h1 className="statusBrandTitle">{title || "服务状态"}</h1>
+              {description && <p className="statusBrandDesc">{description}</p>}
+            </div>
 
-          <button
-            type="button"
-            className="statusThemeToggle"
-            onClick={onToggleTheme}
-            aria-label={theme === "dark" ? "切换为浅色外观" : "切换为深色外观"}
-            title={theme === "dark" ? "浅色外观" : "深色外观"}
-          >
-            {theme === "dark" ? <SunIcon /> : <MoonIcon />}
-            <span>{theme === "dark" ? "浅色" : "深色"}</span>
-          </button>
-        </header>
+            <div className="statusHeaderActions">
+              {headerActions}
+              <button
+                type="button"
+                className="statusThemeToggle"
+                onClick={onToggleTheme}
+                aria-label={theme === "dark" ? "切换为浅色外观" : "切换为深色外观"}
+                title={theme === "dark" ? "浅色外观" : "深色外观"}
+              >
+                {theme === "dark" ? <SunIcon /> : <MoonIcon />}
+                <span>{theme === "dark" ? "浅色" : "深色"}</span>
+              </button>
+            </div>
+          </header>
+        )}
 
-        {disconnected && (
+        {disconnected && !isTopology && (
           <div className="statusBanner" role="alert">
             <strong>连接中断</strong>
             <span>
