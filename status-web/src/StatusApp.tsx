@@ -1,4 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { summarizeCockpitResources } from "./components/cockpitMath";
+import type { NocStatusResources } from "./components/NocStatusBar";
 import { StatusCockpit } from "./components/StatusCockpit";
 import { StatusDetailModal } from "./components/StatusDetailModal";
 import { StatusFilters, type GroupFilterOption, type RegionFilterOption } from "./components/StatusFilters";
@@ -9,6 +11,7 @@ import { usePublicStatus } from "./hooks/usePublicStatus";
 import { usePublicTopology } from "./hooks/usePublicTopology";
 import { UNGROUPED_FILTER, UNGROUPED_LABEL } from "./monitor/format";
 import { MonitorServerCard } from "./monitor/MonitorServerCard";
+import { clamp } from "./monitor/monitorTone";
 import { toPublicCardViewModel } from "./monitor/publicCard";
 import type { MonitorRange } from "./monitor/types";
 import { applyStatusTheme, readInitialStatusTheme, type StatusTheme } from "./theme";
@@ -270,6 +273,21 @@ export function StatusApp() {
     return list.map((item) => `${item.name} ${item.count}`).join(" · ");
   }, [servers]);
 
+  const statusResources = useMemo<NocStatusResources | undefined>(() => {
+    const summary = summarizeCockpitResources(servers, false);
+    if (!summary.hasOnlineSamples) return undefined;
+    return {
+      cpuPct: clamp(summary.cpuPct, 0, 100),
+      cpuCores: summary.cpuCores,
+      ramPct: summary.ramTotal > 0 ? clamp((summary.ramUsed / summary.ramTotal) * 100, 0, 100) : 0,
+      ramUsed: summary.ramUsed,
+      ramTotal: summary.ramTotal,
+      diskPct: summary.diskTotal > 0 ? clamp((summary.diskUsed / summary.diskTotal) * 100, 0, 100) : 0,
+      diskUsed: summary.diskUsed,
+      diskTotal: summary.diskTotal,
+    };
+  }, [servers]);
+
   const generatedTimestampMs = useMemo(() => {
     const raw = showingTopology
       ? topology?.generatedAt || data?.generatedAt
@@ -338,6 +356,7 @@ export function StatusApp() {
       heartbeatFlash={heartbeatFlash}
       topologyEnabled={topologyEnabled}
       continentSummary={continentSummary}
+      resources={statusResources}
       dataLatencySec={dataLatencySec}
       lastUpdatedText={lastUpdatedText}
       onSwitchView={handleSwitchView}

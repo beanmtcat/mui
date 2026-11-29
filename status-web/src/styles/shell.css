@@ -253,6 +253,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  overflow: hidden;
   border-top: 1px solid var(--noc-divider);
   background: var(--noc-top-bg);
   font-family: var(--noc-font-mono);
@@ -270,6 +271,7 @@
   white-space: nowrap;
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
 }
 
 .nocStatusBarLeft .nocStatusItem + .nocStatusItem {
@@ -278,8 +280,31 @@
   border-left: 1px solid var(--noc-divider);
 }
 
+.nocStatusResVal.is-warn {
+  color: var(--noc-warn);
+}
+
+.nocStatusResVal.is-error {
+  color: var(--noc-error);
+}
+
 .nocStatusItem.is-latency.is-stale {
   color: var(--noc-warn);
+}
+
+/* >= 780px progressive overflow hiding: continents first, then resources; latency & updated always stay visible */
+.nocStatusBar[data-overflow-stage="1"] .nocStatusItem.is-continents,
+.nocStatusBar[data-overflow-stage="2"] .nocStatusItem.is-continents,
+.nocStatusBar[data-overflow-stage="2"] .nocStatusItem.is-resources {
+  display: none;
+}
+
+.nocStatusBar[data-overflow-stage="1"] .nocStatusItem.is-resources,
+.nocStatusBar[data-overflow-stage="1"][data-has-resources="false"] .nocStatusItem.is-latency,
+.nocStatusBar[data-overflow-stage="2"] .nocStatusItem.is-latency {
+  margin-left: 0;
+  padding-left: 0;
+  border-left: 0;
 }
 
 /* Disconnected alert & empty / disabled states */
@@ -350,7 +375,7 @@
   }
 }
 
-@media (max-width: 780px) {
+@media (max-width: 779px) {
   .nocTopBar {
     padding: 0 12px;
     gap: 8px;
@@ -377,6 +402,7 @@
   }
 
   .nocStatusItem.is-continents,
+  .nocStatusItem.is-resources,
   .nocStatusItem.is-sanitized {
     display: none;
   }

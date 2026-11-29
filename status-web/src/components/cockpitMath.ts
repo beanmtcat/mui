@@ -10,6 +10,7 @@ export type CockpitSummary = {
   totalUp: number;
   totalDown: number;
   hasTrafficTotals: boolean;
+  hasOnlineSamples: boolean;
   cpuPct: number;
   cpuCores: number;
   ramUsed: number;
@@ -81,6 +82,7 @@ export function summarizeCockpitResources(
     totalUp,
     totalDown,
     hasTrafficTotals,
+    hasOnlineSamples: cpuSamples > 0,
     cpuPct: cpuSamples > 0 ? cpuSum / cpuSamples : 0,
     cpuCores,
     ramUsed,

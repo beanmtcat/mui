@@ -1,7 +1,7 @@
 import { useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import type { PublicStatusBackground } from "../monitor/publicCard";
 import type { StatusTheme } from "../theme";
-import { NocStatusBar } from "./NocStatusBar";
+import { NocStatusBar, type NocStatusResources } from "./NocStatusBar";
 import { NocTopBar } from "./NocTopBar";
 import { StatusBackgroundLayer } from "./StatusBackgroundLayer";
 
@@ -18,6 +18,7 @@ export function StatusShell({
   heartbeatFlash,
   topologyEnabled,
   continentSummary,
+  resources,
   dataLatencySec,
   lastUpdatedText,
   onSwitchView,
@@ -39,6 +40,7 @@ export function StatusShell({
   heartbeatFlash: boolean;
   topologyEnabled: boolean;
   continentSummary: string;
+  resources?: NocStatusResources;
   dataLatencySec: number;
   lastUpdatedText: string;
   onSwitchView: (next: "cards" | "topology") => void;
@@ -119,6 +121,7 @@ export function StatusShell({
 
         <NocStatusBar
           continentSummary={continentSummary}
+          resources={resources}
           dataLatencySec={dataLatencySec}
           isStale={isStale}
           lastUpdatedText={lastUpdatedText}

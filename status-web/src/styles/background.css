@@ -75,12 +75,6 @@
   backdrop-filter: blur(12px);
 }
 
-:root:not([data-theme="dark"]) .statusPage[data-has-bg="true"] .nocCardsKpiResBand {
-  background: rgba(243, 245, 248, 0.9);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-}
-
 /* Light full-width frosted filter band over custom background (matches upper shell) */
 :root:not([data-theme="dark"]) .statusPage[data-has-bg="true"] .nocFilterBand {
   background: rgba(238, 241, 245, 0.88);
@@ -101,17 +95,16 @@
   background: color-mix(in srgb, var(--noc-page-bg) 74%, transparent);
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--noc-divider);
+  box-shadow: inset 0 -1px 0 var(--noc-divider);
 }
 
-/* Dark KPI strip & resource band inherit .nocCardsKpi backdrop when custom background is active */
-:root[data-theme="dark"] .statusPage[data-has-bg="true"] .nocCardsKpi .nocKpiStrip,
-:root[data-theme="dark"] .statusPage[data-has-bg="true"] .nocCardsKpiResBand {
+/* Dark KPI strip inherits .nocCardsKpi backdrop when custom background is active */
+:root[data-theme="dark"] .statusPage[data-has-bg="true"] .nocCardsKpi .nocKpiStrip {
   background: transparent;
 }
 
 :root[data-theme="dark"] .statusPage[data-has-bg="true"] .nocFilterBar {
-  border-bottom: 0;
+  border-bottom-color: transparent;
 }
 
 /* Ensure banners and empty/loading states always sit on a readable frosted surface */
@@ -201,12 +194,6 @@
 
   .statusPage[data-has-bg="true"] .nocKpiStrip {
     background: var(--noc-kpi-bg);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-
-  .statusPage[data-has-bg="true"] .nocCardsKpiResBand {
-    background: var(--noc-res-bg);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
