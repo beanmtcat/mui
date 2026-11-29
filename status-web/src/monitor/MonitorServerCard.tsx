@@ -38,13 +38,13 @@ function formatCardLocation(
   country?: string,
 ): { display: string; full: string } {
   const full = (locationText || country || "").trim();
-  if (!full) return { display: "—", full: "" };
   const cityOnly =
     (city || "").trim() ||
     (full.includes(" · ") ? full.split(" · ").slice(1).join(" · ").trim() : "");
-  if (cityOnly && (full.length > 18 || visualCharLength(full) > 20)) {
-    return { display: cityOnly, full };
+  if (cityOnly) {
+    return { display: cityOnly, full: full || cityOnly };
   }
+  if (!full) return { display: "—", full: "" };
   return { display: full, full };
 }
 
@@ -147,9 +147,6 @@ export const MonitorServerCard = memo(function MonitorServerCard({
 
   const expireBadge = expireVisual
     ? expireVisual.badgeText.replace(/^剩 (\d+) 天$/, "余 $1天")
-    : "";
-  const shortExpireDate = expiry
-    ? expiry.dateStr.replace(/^\d{2}(\d{2}-\d{2}-\d{2})$/, "$1")
     : "";
   const uptimeSeconds = online && sample ? sample.uptime : 0;
   const uptimeText =
@@ -326,19 +323,10 @@ export const MonitorServerCard = memo(function MonitorServerCard({
               <div className="monMetaPair" title={expiry ? expiry.fullText : "未设置到期时间"}>
                 <span className="monMetaKey">到期</span>
                 <span
-                  className="monMetaVal is-expiry"
+                  className="monMetaVal"
                   style={expireVisual ? { color: expireVisual.color } : undefined}
                 >
-                  {expireVisual ? (
-                    <>
-                      <span className="monExpireRemain">{expireBadge}</span>
-                      {shortExpireDate && (
-                        <span className="monExpireDate">· {shortExpireDate}</span>
-                      )}
-                    </>
-                  ) : (
-                    "长期"
-                  )}
+                  {expireVisual ? expireBadge : "长期"}
                 </span>
               </div>
               <div className="monMetaPair" title={location.full || undefined}>

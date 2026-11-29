@@ -172,27 +172,6 @@
   color: var(--noc-text-secondary);
 }
 
-.monScope .monMetaVal.is-expiry {
-  display: inline-flex;
-  align-items: baseline;
-  justify-content: flex-end;
-  gap: 3px;
-  text-overflow: clip;
-}
-
-.monScope .monExpireRemain {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-
-.monScope .monExpireDate {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 @container status-grid (max-width: 440px) {
   .monScope .monMetricGrid,
   .monScope .monNetRates,
