@@ -40,12 +40,61 @@ export function formatByteRate(bytesPerSec: number | undefined): ByteRateDisplay
   return { value: val.toFixed(decimals), unit: RATE_UNITS[idx] };
 }
 
-/** 3-tier NOC status colors for latency bars: smooth cyan, degraded amber, fault red */
-export function latencyHeatColor(ms: number | null | undefined): string {
+export const LATENCY_BASELINE_MIN_SAMPLES = 5;
+
+/**
+ * Minute loss at which the latency bar itself turns red. A burst is 5 probes, so one lost probe
+ * is already 20%; 40% (2+ lost) keeps sporadic single-probe loss on the loss strip only.
+ */
+export const LATENCY_LOSS_ALERT_PCT = 40;
+
+/**
+ * Compute per-line median latency (ms) over successful samples in the window.
+ * Returns null when fewer than LATENCY_BASELINE_MIN_SAMPLES valid samples exist.
+ */
+export function computeLatencyBaseline(
+  buckets: ReadonlyArray<{ ms: number }> | undefined,
+): number | null {
+  if (!buckets || buckets.length < LATENCY_BASELINE_MIN_SAMPLES) return null;
+  const valid: number[] = [];
+  for (const bucket of buckets) {
+    if (Number.isFinite(bucket.ms) && bucket.ms >= 0) {
+      valid.push(bucket.ms);
+    }
+  }
+  if (valid.length < LATENCY_BASELINE_MIN_SAMPLES) return null;
+  valid.sort((a, b) => a - b);
+  const mid = Math.floor(valid.length / 2);
+  return valid.length % 2 === 1 ? valid[mid] : (valid[mid - 1] + valid[mid]) / 2;
+}
+
+/**
+ * 3-tier NOC status colors for latency bars & values:
+ * - All-lost (ms < 0) or high packet loss (lossPct >= LATENCY_LOSS_ALERT_PCT): red (--noc-error)
+ * - When a positive per-line baseline (>= 5 samples) is available:
+ *     <= baseline * 1.3 -> smooth cyan (--noc-accent)
+ *     <= baseline * 2   -> degraded amber (--noc-warn)
+ *     >  baseline * 2   -> fault red (--noc-error)
+ * - Fallback (< 5 samples or 0ms baseline): absolute thresholds (<=100 cyan, <=200 amber, >200 red)
+ */
+export function latencyHeatColor(
+  ms: number | null | undefined,
+  baselineMs?: number | null,
+  lossPct?: number | null,
+): string {
   if (ms == null || !Number.isFinite(ms)) {
     return "var(--noc-text-dim)";
   }
-  if (ms < 0 || ms > 200) return "var(--noc-error)";
+  if (ms < 0) return "var(--noc-error)";
+  if (lossPct != null && Number.isFinite(lossPct) && lossPct >= LATENCY_LOSS_ALERT_PCT) {
+    return "var(--noc-error)";
+  }
+  if (baselineMs != null && Number.isFinite(baselineMs) && baselineMs > 0) {
+    if (ms > baselineMs * 2) return "var(--noc-error)";
+    if (ms > baselineMs * 1.3) return "var(--noc-warn)";
+    return "var(--noc-accent)";
+  }
+  if (ms > 200) return "var(--noc-error)";
   if (ms > 100) return "var(--noc-warn)";
   return "var(--noc-accent)";
 }

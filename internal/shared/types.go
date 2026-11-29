@@ -710,6 +710,7 @@ type PingResult struct {
 }
 
 type MonitorRequest struct {
+	SentAt time.Time     `json:"sentAt,omitempty"`
 	Sample MonitorSample `json:"sample"`
 	Host   *MonitorHost  `json:"host,omitempty"`
 	Pings  []PingResult  `json:"pings,omitempty"`

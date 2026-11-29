@@ -90,6 +90,7 @@ type App struct {
 	monitorNow                func() time.Time
 	monitorErrMu              sync.Mutex
 	monitorErrLast            map[string]time.Time
+	monitorStalePings         atomic.Int64
 	statusListenConfigured    bool
 	statusURL                 string
 	statusCacheMu             sync.RWMutex

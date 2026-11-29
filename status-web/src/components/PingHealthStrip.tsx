@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { latencyHeatColor, lossHeatColor, pingTone } from "../monitor/monitorTone";
+import { computeLatencyBaseline, latencyHeatColor, lossHeatColor, pingTone } from "../monitor/monitorTone";
 import type { PublicPingBucket, PublicPingLine } from "../monitor/types";
 
 const PING_SLOT_COUNT = 30;
@@ -90,6 +90,11 @@ function slotTooltipText(slot: PingTimeSlot): string {
   return `${slot.timeLabel} · ${ms >= 0 ? `${Math.round(ms)} ms` : "超时"} · 丢包 ${formatLossPercent(loss)}`;
 }
 
+function slotTooltipTitle(slot: PingTimeSlot, baseline: number | null): string {
+  const main = slotTooltipText(slot);
+  return baseline !== null ? `${main}\n基线 ${Math.round(baseline)} ms` : main;
+}
+
 function LatencyClockIcon() {
   return (
     <svg
@@ -177,7 +182,8 @@ function MultiPingStrip({
       lines.map((line) => {
         const slots = buildTimeAlignedSlots(line.buckets, slotCount, generatedAt);
         const latest = line.buckets.length > 0 ? line.buckets[line.buckets.length - 1] : undefined;
-        return { name: line.name, slots, latest };
+        const baseline = computeLatencyBaseline(line.buckets);
+        return { name: line.name, slots, latest, baseline };
       }),
     [lines, slotCount, generatedAt],
   );
@@ -210,7 +216,7 @@ function MultiPingStrip({
               : side === "latency"
                 ? failed
                   ? "var(--mon-latency-critical)"
-                  : latencyHeatColor(latest.ms)
+                  : latencyHeatColor(latest.ms, row.baseline, latest.loss)
                 : lossHeatColor(Math.max(0, Math.min(100, latest.loss)));
             const activeTipSlot =
               hover && hover.side === side && hover.rowIdx === rowIdx
@@ -223,10 +229,15 @@ function MultiPingStrip({
                     className="monPingTooltip monTabular"
                     role="status"
                     style={{
-                      left: `clamp(58px, ${((hover.slotIndex + 0.5) / slotCount) * 100}%, calc(100% - 58px))`,
+                      left: `clamp(min(50%, 74px), ${((hover.slotIndex + 0.5) / slotCount) * 100}%, max(50%, calc(100% - 74px)))`,
                     }}
                   >
-                    {slotTooltipText(activeTipSlot)}
+                    <span>{slotTooltipText(activeTipSlot)}</span>
+                    {row.baseline !== null && (
+                      <span className="monPingTooltipBaseline">
+                        基线 {Math.round(row.baseline)} ms
+                      </span>
+                    )}
                   </div>
                 )}
                 <div className="monPingRowHead" data-side={side}>
@@ -254,7 +265,7 @@ function MultiPingStrip({
                           data-state="empty"
                           data-hovered={isHovered ? "true" : "false"}
                           data-dimmed={isDimmed ? "true" : "false"}
-                          title={slotTooltipText(slot)}
+                          title={slotTooltipTitle(slot, row.baseline)}
                           onMouseEnter={() => setHover({ side, rowIdx, slotIndex: idx })}
                         />
                       );
@@ -263,7 +274,7 @@ function MultiPingStrip({
                     const color = lost
                       ? "var(--mon-latency-critical)"
                       : side === "latency"
-                        ? latencyHeatColor(slot.bucket.ms)
+                        ? latencyHeatColor(slot.bucket.ms, row.baseline, slot.bucket.loss)
                         : lossHeatColor(slot.bucket.loss);
                     return (
                       <span
@@ -274,7 +285,7 @@ function MultiPingStrip({
                         data-dimmed={isDimmed ? "true" : "false"}
                         data-tone={pingTone(color)}
                         style={{ backgroundColor: color }}
-                        title={slotTooltipText(slot)}
+                        title={slotTooltipTitle(slot, row.baseline)}
                         onMouseEnter={() => setHover({ side, rowIdx, slotIndex: idx })}
                       />
                     );
@@ -309,14 +320,16 @@ export const PingHealthStrip = memo(function PingHealthStrip({
     const hasData = Boolean(buckets && buckets.length > 0);
     const latest = hasData && buckets ? buckets[buckets.length - 1] : undefined;
     const latestLoss = latest ? Math.max(0, Math.min(100, latest.loss)) : 0;
+    const baseline = computeLatencyBaseline(buckets);
     return {
       slots,
       hasData,
+      baseline,
       latencyText: !latest ? "—" : latest.ms >= 0 ? `${Math.round(latest.ms)} ms` : "超时",
       latencyColor: !latest
         ? undefined
         : latest.ms >= 0
-          ? latencyHeatColor(latest.ms)
+          ? latencyHeatColor(latest.ms, baseline, latestLoss)
           : "var(--mon-latency-critical)",
       lossText: !latest ? "—" : formatLossPercent(latestLoss),
       lossColor: !latest ? undefined : lossHeatColor(latestLoss),
@@ -337,10 +350,15 @@ export const PingHealthStrip = memo(function PingHealthStrip({
     if (!hover || hover.side !== side) return null;
     const slot = model.slots[hover.slotIndex];
     if (!slot) return null;
-    const left = `clamp(58px, ${((hover.slotIndex + 0.5) / slotCount) * 100}%, calc(100% - 58px))`;
+    const left = `clamp(min(50%, 74px), ${((hover.slotIndex + 0.5) / slotCount) * 100}%, max(50%, calc(100% - 74px)))`;
     return (
       <div className="monPingTooltip monTabular" role="status" style={{ left }}>
-        {slotTooltipText(slot)}
+        <span>{slotTooltipText(slot)}</span>
+        {model.baseline !== null && (
+          <span className="monPingTooltipBaseline">
+            基线 {Math.round(model.baseline)} ms
+          </span>
+        )}
       </div>
     );
   };
@@ -374,13 +392,15 @@ export const PingHealthStrip = memo(function PingHealthStrip({
                   data-state="empty"
                   data-hovered={isHovered ? "true" : "false"}
                   data-dimmed={isDimmed ? "true" : "false"}
-                  title={slotTooltipText(slot)}
+                  title={slotTooltipTitle(slot, model.baseline)}
                   onMouseEnter={() => setHover({ side: "latency", rowIdx: 0, slotIndex: idx })}
                 />
               );
             }
             const failed = slot.bucket.ms < 0;
-            const color = failed ? "var(--mon-latency-critical)" : latencyHeatColor(slot.bucket.ms);
+            const color = failed
+              ? "var(--mon-latency-critical)"
+              : latencyHeatColor(slot.bucket.ms, model.baseline, slot.bucket.loss);
             return (
               <span
                 key={`lat-${slot.minuteMs}`}
@@ -390,7 +410,7 @@ export const PingHealthStrip = memo(function PingHealthStrip({
                 data-dimmed={isDimmed ? "true" : "false"}
                 data-tone={pingTone(color)}
                 style={{ backgroundColor: color }}
-                title={slotTooltipText(slot)}
+                title={slotTooltipTitle(slot, model.baseline)}
                 onMouseEnter={() => setHover({ side: "latency", rowIdx: 0, slotIndex: idx })}
               />
             );
@@ -425,7 +445,7 @@ export const PingHealthStrip = memo(function PingHealthStrip({
                   data-state="empty"
                   data-hovered={isHovered ? "true" : "false"}
                   data-dimmed={isDimmed ? "true" : "false"}
-                  title={slotTooltipText(slot)}
+                  title={slotTooltipTitle(slot, model.baseline)}
                   onMouseEnter={() => setHover({ side: "loss", rowIdx: 0, slotIndex: idx })}
                 />
               );
@@ -441,7 +461,7 @@ export const PingHealthStrip = memo(function PingHealthStrip({
                 data-dimmed={isDimmed ? "true" : "false"}
                 data-tone={pingTone(color)}
                 style={{ backgroundColor: color }}
-                title={slotTooltipText(slot)}
+                title={slotTooltipTitle(slot, model.baseline)}
                 onMouseEnter={() => setHover({ side: "loss", rowIdx: 0, slotIndex: idx })}
               />
             );

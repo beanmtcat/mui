@@ -1,8 +1,13 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"math"
+	"math/rand"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -191,4 +196,451 @@ func TestPingBatchIngestAndPublicLossCompat(t *testing.T) {
 	if buckets[3].Loss != wantLoss4 || buckets[3].Ms != 112 {
 		t.Fatalf("m4 public bucket = %+v, want loss=%v ms=112", buckets[3], wantLoss4)
 	}
+}
+
+func TestPingMeasuredTimeBucketingClockSkewAndMerge(t *testing.T) {
+	setup := func(t *testing.T) (*testMui, string, string, map[string]string, string, shared.Server) {
+		t.Helper()
+		p := newTestMui(t)
+		sID, sTok, sHeaders := enrollMonitorTestServer(t, p, "ping-rel-1")
+		srv, err := p.app.Store.Server(sID)
+		if err != nil {
+			t.Fatalf("load server: %v", err)
+		}
+		srv.PublicVisible = true
+		if err := p.app.Store.PutServer(srv); err != nil {
+			t.Fatalf("save server: %v", err)
+		}
+		code, taskOut, _ := p.do("POST", "/api/ping-tasks", map[string]any{
+			"name":            "ZJ-CU",
+			"target":          "1.1.1.1:443",
+			"intervalSeconds": 60,
+		}, nil)
+		if code != 201 {
+			t.Fatalf("create ping task: %d %v", code, taskOut)
+		}
+		return p, sID, sTok, sHeaders, taskOut["id"].(string), srv
+	}
+
+	t.Run("late ping with SentAt writes to measurement minute 2 minutes earlier", func(t *testing.T) {
+		p, sID, _, sHeaders, taskID, _ := setup(t)
+		serverNow := time.Date(2026, 11, 29, 4, 10, 15, 0, time.UTC)
+		p.app.monitorNow = func() time.Time { return serverNow }
+
+		// Measured at 04:08:10, delivered at 04:10:15 (2m05s late).
+		code, out, _ := p.do("POST", "/agent/monitor", shared.MonitorRequest{
+			SentAt: serverNow,
+			Sample: shared.MonitorSample{At: serverNow, CPU: 10, RAMUsed: 100, RAMTotal: 1000},
+			Pings: []shared.PingResult{
+				{TaskID: taskID, At: serverNow.Add(-2*time.Minute - 5*time.Second), Ms: 185, Sent: 5, Lost: 1},
+			},
+		}, sHeaders)
+		if code != 200 {
+			t.Fatalf("POST /agent/monitor: %d %v", code, out)
+		}
+
+		wantMinute := time.Date(2026, 11, 29, 4, 8, 0, 0, time.UTC).UnixMilli()
+		rows, err := p.app.Store.RecentPingMinuteRows([]string{sID}, wantMinute-60_000)
+		if err != nil {
+			t.Fatalf("RecentPingMinuteRows: %v", err)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("expected 1 DB row written directly for late minute, got %d: %+v", len(rows), rows)
+		}
+		if rows[0].AtMs != wantMinute || rows[0].Sent != 5 || rows[0].Lost != 1 || rows[0].MsAvg != 185 {
+			t.Fatalf("unexpected late row: %+v (want atMs=%d sent=5 lost=1 avg=185)", rows[0], wantMinute)
+		}
+	})
+
+	t.Run("agent clock 1 hour fast still buckets by relative age", func(t *testing.T) {
+		p, sID, _, sHeaders, taskID, _ := setup(t)
+		serverNow := time.Date(2026, 11, 29, 4, 10, 10, 0, time.UTC)
+		p.app.monitorNow = func() time.Time { return serverNow }
+
+		// Agent clock is +1 hour ahead; SentAt - At = 20s => serverNow - 20s = 04:09:50 => minute 04:09.
+		agentSentAt := serverNow.Add(time.Hour)
+		agentMeasuredAt := agentSentAt.Add(-20 * time.Second)
+		code, out, _ := p.do("POST", "/agent/monitor", shared.MonitorRequest{
+			SentAt: agentSentAt,
+			Sample: shared.MonitorSample{At: agentSentAt, CPU: 10, RAMUsed: 100, RAMTotal: 1000},
+			Pings: []shared.PingResult{
+				{TaskID: taskID, At: agentMeasuredAt, Ms: 240, Sent: 5, Lost: 0},
+			},
+		}, sHeaders)
+		if code != 200 {
+			t.Fatalf("POST /agent/monitor: %d %v", code, out)
+		}
+
+		wantMinute := time.Date(2026, 11, 29, 4, 9, 0, 0, time.UTC).UnixMilli()
+		rows, err := p.app.Store.RecentPingMinuteRows([]string{sID}, wantMinute-60_000)
+		if err != nil {
+			t.Fatalf("RecentPingMinuteRows: %v", err)
+		}
+		if len(rows) != 1 || rows[0].AtMs != wantMinute || rows[0].MsAvg != 240 || rows[0].Sent != 5 {
+			t.Fatalf("expected row in 04:09 (%d), got %+v", wantMinute, rows)
+		}
+	})
+
+	t.Run("late and current minute pings in one request route independently without clobbering accumulator", func(t *testing.T) {
+		p, sID, _, sHeaders, taskID, _ := setup(t)
+		serverNow := time.Date(2026, 11, 29, 4, 10, 20, 0, time.UTC)
+		p.app.monitorNow = func() time.Time { return serverNow }
+
+		// Pre-populate current minute accumulator (04:10) with an earlier ping.
+		code, _, _ := p.do("POST", "/agent/monitor", shared.MonitorRequest{
+			SentAt: serverNow.Add(-10 * time.Second),
+			Sample: shared.MonitorSample{At: serverNow, CPU: 10, RAMUsed: 100, RAMTotal: 1000},
+			Pings: []shared.PingResult{
+				{TaskID: taskID, At: serverNow.Add(-12 * time.Second), Ms: 100, Sent: 5, Lost: 0},
+			},
+		}, sHeaders)
+		if code != 200 {
+			t.Fatalf("seed current minute: %d", code)
+		}
+
+		// Send one request containing:
+		// - a 3-minute-late ping (04:07)
+		// - a current-minute ping (04:10)
+		// - a negative-age ping (clamped to current minute 04:10)
+		// - a stale ping older than 30 minutes (dropped & counted)
+		staleBefore := p.app.monitorStalePings.Load()
+		code, out, _ := p.do("POST", "/agent/monitor", shared.MonitorRequest{
+			SentAt: serverNow,
+			Sample: shared.MonitorSample{At: serverNow, CPU: 10, RAMUsed: 100, RAMTotal: 1000},
+			Pings: []shared.PingResult{
+				{TaskID: taskID, At: serverNow.Add(-3 * time.Minute), Ms: 260, Sent: 5, Lost: 2},
+				{TaskID: taskID, At: serverNow.Add(-2 * time.Second), Ms: 120, Sent: 5, Lost: 0},
+				{TaskID: taskID, At: serverNow.Add(5 * time.Second), Ms: 140, Sent: 5, Lost: 0},
+				{TaskID: taskID, At: serverNow.Add(-31 * time.Minute), Ms: 999, Sent: 5, Lost: 0},
+			},
+		}, sHeaders)
+		if code != 200 {
+			t.Fatalf("mixed request: %d %v", code, out)
+		}
+		if gotStale := p.app.monitorStalePings.Load() - staleBefore; gotStale != 1 {
+			t.Fatalf("expected 1 stale ping dropped, got %d", gotStale)
+		}
+
+		// DB should immediately contain 04:07 only (04:10 remains in pingAccums).
+		m07 := time.Date(2026, 11, 29, 4, 7, 0, 0, time.UTC).UnixMilli()
+		m10 := time.Date(2026, 11, 29, 4, 10, 0, 0, time.UTC).UnixMilli()
+		rows, err := p.app.Store.RecentPingMinuteRows([]string{sID}, m07-60_000)
+		if err != nil {
+			t.Fatalf("RecentPingMinuteRows: %v", err)
+		}
+		if len(rows) != 1 || rows[0].AtMs != m07 || rows[0].Sent != 5 || rows[0].Lost != 2 || rows[0].MsAvg != 260 {
+			t.Fatalf("expected only 04:07 in DB before flush, got %+v", rows)
+		}
+
+		// Current accumulator for 04:10 must hold all 3 current-minute bursts (sent=15, avg=120).
+		p.app.pingAccumMu.Lock()
+		acc := p.app.pingAccums[taskID+"\x00"+sID]
+		if acc == nil || acc.minuteMs != m10 || acc.sent != 15 || acc.lost != 0 || acc.avg() != 120 {
+			p.app.pingAccumMu.Unlock()
+			t.Fatalf("unexpected current-minute accumulator: %+v", acc)
+		}
+		p.app.pingAccumMu.Unlock()
+	})
+
+	t.Run("legacy agent without SentAt falls back to arrival minute", func(t *testing.T) {
+		p, sID, _, sHeaders, taskID, _ := setup(t)
+		serverNow := time.Date(2026, 11, 29, 4, 10, 20, 0, time.UTC)
+		p.app.monitorNow = func() time.Time { return serverNow }
+
+		// No SentAt: even though PingResult.At is 2 minutes old, legacy behavior uses arrival minute (04:10).
+		code, out, _ := p.do("POST", "/agent/monitor", shared.MonitorRequest{
+			Sample: shared.MonitorSample{At: serverNow, CPU: 10, RAMUsed: 100, RAMTotal: 1000},
+			Pings: []shared.PingResult{
+				{TaskID: taskID, At: serverNow.Add(-2 * time.Minute), Ms: 77, Sent: 5, Lost: 0},
+			},
+		}, sHeaders)
+		if code != 200 {
+			t.Fatalf("legacy request: %d %v", code, out)
+		}
+		p.app.FlushMonitorBuckets(serverNow.Add(time.Minute))
+
+		m10 := time.Date(2026, 11, 29, 4, 10, 0, 0, time.UTC).UnixMilli()
+		rows, err := p.app.Store.RecentPingMinuteRows([]string{sID}, m10-5*60_000)
+		if err != nil {
+			t.Fatalf("RecentPingMinuteRows: %v", err)
+		}
+		if len(rows) != 1 || rows[0].AtMs != m10 || rows[0].MsAvg != 77 {
+			t.Fatalf("expected legacy ping in arrival minute 04:10 (%d), got %+v", m10, rows)
+		}
+	})
+
+	t.Run("late ping hitting unflushed accumulator merges into accumulator with single DB write", func(t *testing.T) {
+		p, sID, _, sHeaders, taskID, _ := setup(t)
+		m09 := time.Date(2026, 11, 29, 4, 9, 0, 0, time.UTC)
+		m10 := time.Date(2026, 11, 29, 4, 10, 0, 0, time.UTC)
+
+		// 1. At 04:09:10, ingest a burst into in-memory accumulator for 04:09 (not flushed yet).
+		p.app.monitorNow = func() time.Time { return m09.Add(10 * time.Second) }
+		code, _, _ := p.do("POST", "/agent/monitor", shared.MonitorRequest{
+			SentAt: m09.Add(10 * time.Second),
+			Sample: shared.MonitorSample{At: m09.Add(10 * time.Second), CPU: 10, RAMUsed: 100, RAMTotal: 1000},
+			Pings: []shared.PingResult{
+				{TaskID: taskID, At: m09.Add(5 * time.Second), Ms: 100, Sent: 5, Lost: 1}, // ok=4, sum=400
+			},
+		}, sHeaders)
+		if code != 200 {
+			t.Fatalf("seed 04:09: %d", code)
+		}
+
+		// 2. At 04:10:04 (before FlushMonitorBuckets ran), a late 04:09 burst arrives alongside a 04:10 burst.
+		// Pass 1 merges the late 04:09 burst into the unflushed 04:09 accumulator, so 04:09 is written ONCE.
+		upsertsBefore := p.app.Store.pingMinuteUpserts.Load()
+		p.app.monitorNow = func() time.Time { return m10.Add(4 * time.Second) }
+		code, out, _ := p.do("POST", "/agent/monitor", shared.MonitorRequest{
+			SentAt: m10.Add(4 * time.Second),
+			Sample: shared.MonitorSample{At: m10.Add(4 * time.Second), CPU: 10, RAMUsed: 100, RAMTotal: 1000},
+			Pings: []shared.PingResult{
+				{TaskID: taskID, At: m10.Add(1 * time.Second), Ms: 150, Sent: 5, Lost: 0},
+				{TaskID: taskID, At: m09.Add(55 * time.Second), Ms: 200, Sent: 5, Lost: 0}, // ok=5, sum=1000
+			},
+		}, sHeaders)
+		if code != 200 {
+			t.Fatalf("late + current at 04:10: %d %v", code, out)
+		}
+
+		if upserts := p.app.Store.pingMinuteUpserts.Load() - upsertsBefore; upserts != 1 {
+			t.Fatalf("expected exactly 1 DB upsert for merged unflushed accumulator 04:09, got %d", upserts)
+		}
+		rows, err := p.app.Store.RecentPingMinuteRows([]string{sID}, m09.UnixMilli())
+		if err != nil {
+			t.Fatalf("RecentPingMinuteRows: %v", err)
+		}
+		// Combined 04:09: sent=10, lost=1, ok=9, avg=round((400+1000)/9)=156.
+		wantAvg := int(math.Round(1400.0 / 9.0))
+		if len(rows) != 1 || rows[0].AtMs != m09.UnixMilli() || rows[0].Sent != 10 || rows[0].Lost != 1 || rows[0].MsAvg != wantAvg {
+			t.Fatalf("unexpected merged 04:09 row: %+v (want sent=10 lost=1 avg=%d)", rows, wantAvg)
+		}
+	})
+
+	t.Run("public summary and records merge DB row and live memory accumulator for same minute", func(t *testing.T) {
+		p, sID, _, _, taskID, srv := setup(t)
+		m10 := time.Date(2026, 11, 29, 4, 10, 0, 0, time.UTC)
+		now := m10.Add(30 * time.Second)
+		p.app.monitorNow = func() time.Time { return now }
+
+		// Persisted DB row for (taskID, sID, 04:10): sent=5, lost=1 (ok=4), msAvg=100.
+		if err := p.app.Store.UpsertPingMinute(taskID, sID, m10.UnixMilli(), 100, 110, 5, 1); err != nil {
+			t.Fatalf("UpsertPingMinute: %v", err)
+		}
+		// Live in-memory accumulator for the exact same minute: sent=5, lost=3 (ok=2), msAvg=250.
+		acc := &pingMinuteAccum{taskID: taskID, serverID: sID, minuteMs: m10.UnixMilli()}
+		acc.addBatch(250, 5, 3)
+		p.app.pingAccumMu.Lock()
+		p.app.pingAccums[taskID+"\x00"+sID] = acc
+		p.app.pingAccumMu.Unlock()
+
+		// Combined: sent=10, lost=4 (loss=40.0%), ok=6, weighted avg=round((100*4 + 250*2)/6)=150.
+		summary, err := p.app.buildPublicPingSummary([]shared.Server{srv}, now)
+		if err != nil {
+			t.Fatalf("buildPublicPingSummary: %v", err)
+		}
+		buckets := summary.buckets[sID]
+		if len(buckets) != 1 || buckets[0].Ms != 150 || buckets[0].Loss != 40 {
+			t.Fatalf("expected merged public bucket ms=150 loss=40, got %+v", buckets)
+		}
+		lines := summary.lines[sID]
+		if len(lines) != 1 || len(lines[0].Buckets) != 1 || lines[0].Buckets[0].Ms != 150 || lines[0].Buckets[0].Loss != 40 {
+			t.Fatalf("expected merged public line bucket ms=150 loss=40, got %+v", lines)
+		}
+
+		// Admin pingTaskRecords endpoint should also merge both rather than skipping live data.
+		req := httptest.NewRequest(http.MethodGet, "/api/ping-tasks/"+taskID+"/records?serverId="+sID+"&range=1h", nil)
+		req.AddCookie(p.cookie)
+		req.Header.Set("X-Requested-With", "XMLHttpRequest")
+		rec := httptest.NewRecorder()
+		p.handler.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("GET ping records: %d %s", rec.Code, rec.Body.String())
+		}
+		var recs []PingMinuteRecord
+		if err := json.Unmarshal(rec.Body.Bytes(), &recs); err != nil {
+			t.Fatalf("decode records: %v", err)
+		}
+		if len(recs) != 1 || recs[0].Sent != 10 || recs[0].Lost != 4 || recs[0].MsAvg != 150 || recs[0].MsMax != 250 {
+			t.Fatalf("expected merged admin record sent=10 lost=4 avg=150 max=250, got %+v", recs)
+		}
+	})
+}
+
+func TestPingSimulationsAlternating502AndJittered60sBurst(t *testing.T) {
+	t.Run("5 minutes with alternating 502 failures has zero missing minutes", func(t *testing.T) {
+		p := newTestMui(t)
+		sID, sToken, _ := enrollMonitorTestServer(t, p, "sim-502")
+
+		taskIDs := make([]string, 3)
+		for i := range taskIDs {
+			code, out, _ := p.do("POST", "/api/ping-tasks", map[string]any{
+				"name":            fmt.Sprintf("Line-%d", i+1),
+				"target":          fmt.Sprintf("1.1.1.%d:443", i+1),
+				"intervalSeconds": 60,
+			}, nil)
+			if code != 201 {
+				t.Fatalf("create task %d: %d %v", i, code, out)
+			}
+			taskIDs[i] = out["id"].(string)
+		}
+
+		// Wrap real panel handler with a fault injector that fails every odd POST /agent/monitor with 502.
+		attempt := 0
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/agent/monitor" {
+				attempt++
+				if attempt%2 == 1 {
+					w.WriteHeader(http.StatusBadGateway)
+					_, _ = w.Write([]byte("simulated 502"))
+					return
+				}
+			}
+			p.handler.ServeHTTP(w, r)
+		}))
+		defer ts.Close()
+
+		base := time.Date(2026, 11, 29, 4, 0, 0, 0, time.UTC)
+		panelClock := base
+		p.app.monitorNow = func() time.Time { return panelClock }
+
+		// Simulate Agent queue (drain + requeue-at-front on non-2xx) across 5 minutes,
+		// probing all 3 tasks once per minute at :45s: the first report at :50s fails with 502
+		// and requeues, then the retry at +30s (:20s of the NEXT minute) succeeds with 200.
+		var pending []shared.PingResult
+		for min := 0; min < 5; min++ {
+			probeAt := base.Add(time.Duration(min)*time.Minute + 45*time.Second)
+			for i, tid := range taskIDs {
+				pending = append(pending, shared.PingResult{
+					TaskID: tid,
+					At:     probeAt,
+					Ms:     210 + min*5 + i,
+					Sent:   5,
+					Lost:   0,
+				})
+			}
+			// First attempt at :50s gets 502 (requeues); second attempt at +30s (next minute :20s) gets 200.
+			for _, offset := range []time.Duration{50 * time.Second, 80 * time.Second} {
+				panelClock = base.Add(time.Duration(min)*time.Minute + offset)
+				batch := append([]shared.PingResult(nil), pending...)
+				pending = pending[:0]
+				payload, err := json.Marshal(shared.MonitorRequest{
+					SentAt: panelClock,
+					Sample: shared.MonitorSample{At: panelClock, CPU: 15, RAMUsed: 100, RAMTotal: 1000},
+					Pings:  batch,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				req, err := http.NewRequest(http.MethodPost, ts.URL+"/agent/monitor", bytes.NewReader(payload))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Server-ID", sID)
+				req.Header.Set("Authorization", "Bearer "+sToken)
+				signAgentRequest(t, req, sToken, payload)
+				resp, err := ts.Client().Do(req)
+				if err != nil {
+					t.Fatalf("POST /agent/monitor: %v", err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					// Requeue at front on transient failure.
+					pending = append(batch, pending...)
+				}
+			}
+		}
+
+		p.app.FlushMonitorBuckets(base.Add(6 * time.Minute))
+
+		rows, err := p.app.Store.RecentPingMinuteRows([]string{sID}, base.UnixMilli())
+		if err != nil {
+			t.Fatalf("RecentPingMinuteRows: %v", err)
+		}
+		if len(rows) != 15 {
+			t.Fatalf("expected 3 tasks × 5 minutes = 15 rows with zero gaps, got %d: %+v", len(rows), rows)
+		}
+		byKey := map[string]PingTaskMinuteRow{}
+		for _, r := range rows {
+			byKey[fmt.Sprintf("%s@%d", r.TaskID, r.AtMs)] = r
+		}
+		for _, tid := range taskIDs {
+			for min := 0; min < 5; min++ {
+				atMs := base.Add(time.Duration(min) * time.Minute).UnixMilli()
+				r, ok := byKey[fmt.Sprintf("%s@%d", tid, atMs)]
+				if !ok {
+					t.Fatalf("missing minute %d for task %s", min, tid)
+				}
+				if r.Sent != 5 || r.Lost != 0 {
+					t.Fatalf("minute %d task %s: got sent=%d lost=%d, want sent=5 lost=0", min, tid, r.Sent, r.Lost)
+				}
+			}
+		}
+	})
+
+	t.Run("10 minutes of 60s task with random 0.5-5.8s probe duration yields exactly 1 burst per minute", func(t *testing.T) {
+		p := newTestMui(t)
+		sID, _, sHeaders := enrollMonitorTestServer(t, p, "sim-jitter")
+
+		code, taskOut, _ := p.do("POST", "/api/ping-tasks", map[string]any{
+			"name":            "TELUS-ZJ",
+			"target":          "1.1.1.1:443",
+			"intervalSeconds": 60,
+		}, nil)
+		if code != 201 {
+			t.Fatalf("create task: %d %v", code, taskOut)
+		}
+		taskID := taskOut["id"].(string)
+
+		// Anchor ticker at :57.5s so probe completion (at +0.5s..+5.8s) constantly crosses
+		// the minute boundary into the NEXT minute, plus up to 5s monitor report delay.
+		rng := rand.New(rand.NewSource(20261129))
+		startAnchor := time.Date(2026, 11, 29, 4, 0, 57, 500_000_000, time.UTC)
+		panelClock := startAnchor
+		p.app.monitorNow = func() time.Time { return panelClock }
+
+		for min := 0; min < 10; min++ {
+			startedAt := startAnchor.Add(time.Duration(min) * time.Minute)
+			// Random burst duration in [500ms, 5800ms].
+			probeDur := time.Duration(500+rng.Intn(5301)) * time.Millisecond
+			// Random monitor POST delay in [0ms, 5000ms] after burst finishes.
+			reportDelay := time.Duration(rng.Intn(5001)) * time.Millisecond
+			sentAt := startedAt.Add(probeDur + reportDelay)
+
+			panelClock = sentAt
+			code, out, _ := p.do("POST", "/agent/monitor", shared.MonitorRequest{
+				SentAt: sentAt,
+				Sample: shared.MonitorSample{At: sentAt, CPU: 12, RAMUsed: 100, RAMTotal: 1000},
+				Pings: []shared.PingResult{
+					{TaskID: taskID, At: startedAt, Ms: 245, Sent: 5, Lost: 0},
+				},
+			}, sHeaders)
+			if code != 200 {
+				t.Fatalf("minute %d POST /agent/monitor: %d %v", min, code, out)
+			}
+		}
+
+		p.app.FlushMonitorBuckets(startAnchor.Add(12 * time.Minute))
+
+		baseMinute := time.Date(2026, 11, 29, 4, 0, 0, 0, time.UTC)
+		rows, err := p.app.Store.RecentPingMinuteRows([]string{sID}, baseMinute.UnixMilli())
+		if err != nil {
+			t.Fatalf("RecentPingMinuteRows: %v", err)
+		}
+		if len(rows) != 10 {
+			t.Fatalf("expected 10 consecutive minute rows, got %d: %+v", len(rows), rows)
+		}
+		for min := 0; min < 10; min++ {
+			wantAtMs := baseMinute.Add(time.Duration(min) * time.Minute).UnixMilli()
+			if rows[min].AtMs != wantAtMs {
+				t.Fatalf("row[%d] atMs=%d (%v), want %d (%v)",
+					min, rows[min].AtMs, time.UnixMilli(rows[min].AtMs).UTC(),
+					wantAtMs, time.UnixMilli(wantAtMs).UTC())
+			}
+			if rows[min].Sent != 5 {
+				t.Fatalf("row[%d] minute %d: got sent=%d (double-bucketed or missing), want exactly 5", min, min, rows[min].Sent)
+			}
+		}
+	})
 }

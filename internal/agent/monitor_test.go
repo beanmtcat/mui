@@ -2,12 +2,16 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,9 +80,13 @@ func TestMonitorPollIntervalBackoffAndClip(t *testing.T) {
 		t.Fatalf("unexpected clipped UTF-8 length %d", len(clipped))
 	}
 
-	// Ping result buffer does not grow unboundedly when the panel is unreachable.
+	// Ping result buffer holds at least 10 minutes for 3 tasks at 30s intervals (60)
+	// and does not grow unboundedly when the panel is unreachable.
+	if maxPendingPingResults < 60 {
+		t.Fatalf("expected maxPendingPingResults >= 60, got %d", maxPendingPingResults)
+	}
 	runner := newMonitorPingRunner(func(context.Context, string) ([]int, int) { return []int{12}, 1 })
-	for i := 0; i < 100; i++ {
+	for i := 0; i < maxPendingPingResults+36; i++ {
 		runner.record(shared.PingResult{TaskID: "t1", At: time.Now(), Ms: i})
 	}
 	drained := runner.drain()
@@ -405,6 +413,300 @@ func TestMonitorTCPPingBurst(t *testing.T) {
 		okMs, sent := tcpPingMonitorBurstWith(context.Background(), "one-dns.example:443", monitorPingBurst, 5*time.Millisecond, lookup, dial)
 		if sent != 5 || len(okMs) != 5 || lookups.Load() != 1 || dials.Load() != 5 {
 			t.Fatalf("expected 1 lookup and 5 dials, got sent=%d ok=%d lookups=%d dials=%d", sent, len(okMs), lookups.Load(), dials.Load())
+		}
+	})
+}
+
+func TestMonitorPingRequeueOrderOverflowAndGone(t *testing.T) {
+	base := time.Date(2026, 11, 29, 4, 0, 0, 0, time.UTC)
+
+	t.Run("send failure requeues at front and delivers in order on retry", func(t *testing.T) {
+		runner := newMonitorPingRunner(func(context.Context, string) ([]int, int) { return []int{20}, 5 })
+		now := base.Add(2 * time.Minute)
+		runner.nowFn = func() time.Time { return now }
+
+		p1 := shared.PingResult{TaskID: "t1", At: base, Ms: 11, Sent: 5}
+		p2 := shared.PingResult{TaskID: "t1", At: base.Add(time.Minute), Ms: 22, Sent: 5}
+		p3 := shared.PingResult{TaskID: "t1", At: base.Add(2 * time.Minute), Ms: 33, Sent: 5}
+		runner.record(p1)
+		runner.record(p2)
+
+		keep, ok, err := sendMonitorBatch(context.Background(), runner, shared.MonitorSample{At: now}, nil,
+			func(_ context.Context, req shared.MonitorRequest) (shared.MonitorResponse, error) {
+				if !req.SentAt.Equal(now) {
+					t.Fatalf("expected SentAt=%v, got %v", now, req.SentAt)
+				}
+				if len(req.Pings) != 2 || req.Pings[0].Ms != 11 || req.Pings[1].Ms != 22 {
+					t.Fatalf("unexpected initial pings: %+v", req.Pings)
+				}
+				runner.record(p3)
+				return shared.MonitorResponse{}, &serverStatusError{Status: http.StatusBadGateway, Body: "bad gateway"}
+			},
+		)
+		if !keep || ok || err == nil {
+			t.Fatalf("expected transient failure (keep=true ok=false err!=nil), got keep=%v ok=%v err=%v", keep, ok, err)
+		}
+
+		now = base.Add(2*time.Minute + 5*time.Second)
+		var received shared.MonitorRequest
+		keep, ok, err = sendMonitorBatch(context.Background(), runner, shared.MonitorSample{At: now}, nil,
+			func(_ context.Context, req shared.MonitorRequest) (shared.MonitorResponse, error) {
+				received = req
+				return shared.MonitorResponse{}, nil
+			},
+		)
+		if !keep || !ok || err != nil {
+			t.Fatalf("expected retry success, got keep=%v ok=%v err=%v", keep, ok, err)
+		}
+		if !received.SentAt.Equal(now) {
+			t.Fatalf("expected retry SentAt=%v, got %v", now, received.SentAt)
+		}
+		if len(received.Pings) != 3 || received.Pings[0].Ms != 11 || received.Pings[1].Ms != 22 || received.Pings[2].Ms != 33 {
+			t.Fatalf("expected [11, 22, 33] in chronological order, got %+v", received.Pings)
+		}
+		if rem := runner.drain(); len(rem) != 0 {
+			t.Fatalf("expected empty queue after successful send, got %+v", rem)
+		}
+	})
+
+	t.Run("repeated failures overflowing queue drop only oldest entries", func(t *testing.T) {
+		runner := newMonitorPingRunner(func(context.Context, string) ([]int, int) { return []int{20}, 5 })
+		total := maxPendingPingResults + 25
+		nextIdx := 0
+		for round := 0; round < 5; round++ {
+			for j := 0; j < total/5+1 && nextIdx < total; j++ {
+				runner.record(shared.PingResult{
+					TaskID: "t1",
+					At:     base.Add(time.Duration(nextIdx) * time.Minute),
+					Ms:     nextIdx,
+					Sent:   5,
+				})
+				nextIdx++
+			}
+			keep, ok, _ := sendMonitorBatch(context.Background(), runner, shared.MonitorSample{}, nil,
+				func(_ context.Context, _ shared.MonitorRequest) (shared.MonitorResponse, error) {
+					if nextIdx < total {
+						runner.record(shared.PingResult{
+							TaskID: "t1",
+							At:     base.Add(time.Duration(nextIdx) * time.Minute),
+							Ms:     nextIdx,
+							Sent:   5,
+						})
+						nextIdx++
+					}
+					return shared.MonitorResponse{}, errors.New("network timeout")
+				},
+			)
+			if !keep || ok {
+				t.Fatalf("round %d: expected keep=true ok=false, got keep=%v ok=%v", round, keep, ok)
+			}
+		}
+
+		kept := runner.drain()
+		if len(kept) != maxPendingPingResults {
+			t.Fatalf("expected %d kept results, got %d", maxPendingPingResults, len(kept))
+		}
+		wantFirst := nextIdx - maxPendingPingResults
+		for i, res := range kept {
+			want := wantFirst + i
+			if res.Ms != want {
+				t.Fatalf("index %d: got Ms=%d, want %d (only oldest should be dropped)", i, res.Ms, want)
+			}
+		}
+	})
+
+	t.Run("410 Gone does not requeue", func(t *testing.T) {
+		runner := newMonitorPingRunner(func(context.Context, string) ([]int, int) { return []int{20}, 5 })
+		runner.record(shared.PingResult{TaskID: "t1", At: base, Ms: 42, Sent: 5})
+
+		keep, ok, err := sendMonitorBatch(context.Background(), runner, shared.MonitorSample{}, nil,
+			func(_ context.Context, _ shared.MonitorRequest) (shared.MonitorResponse, error) {
+				return shared.MonitorResponse{}, &serverStatusError{Status: http.StatusGone, Body: "gone"}
+			},
+		)
+		if keep || ok || err == nil {
+			t.Fatalf("expected keep=false ok=false err!=nil on 410, got keep=%v ok=%v err=%v", keep, ok, err)
+		}
+		if rem := runner.drain(); len(rem) != 0 {
+			t.Fatalf("expected no requeue on 410 Gone, got %+v", rem)
+		}
+	})
+
+	t.Run("HTTP 502 then 200 via sendJSON preserves pings and 410 drops", func(t *testing.T) {
+		var attempts atomic.Int32
+		var mu sync.Mutex
+		var delivered []shared.PingResult
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := attempts.Add(1)
+			switch n {
+			case 1:
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte("upstream error"))
+			case 2:
+				var req shared.MonitorRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				delivered = append(delivered, req.Pings...)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"pings":[]}`))
+			default:
+				w.WriteHeader(http.StatusGone)
+			}
+		}))
+		defer srv.Close()
+
+		runner := newMonitorPingRunner(func(context.Context, string) ([]int, int) { return []int{15}, 5 })
+		runner.record(shared.PingResult{TaskID: "t1", At: base, Ms: 88, Sent: 5})
+
+		post := func(ctx context.Context, req shared.MonitorRequest) (shared.MonitorResponse, error) {
+			var resp shared.MonitorResponse
+			if err := sendJSON(ctx, srv.Client(), http.MethodPost, srv.URL, req, nil, &resp, "tok"); err != nil {
+				return shared.MonitorResponse{}, err
+			}
+			return resp, nil
+		}
+
+		if keep, ok, _ := sendMonitorBatch(context.Background(), runner, shared.MonitorSample{}, nil, post); !keep || ok {
+			t.Fatalf("502 attempt: got keep=%v ok=%v", keep, ok)
+		}
+		if keep, ok, err := sendMonitorBatch(context.Background(), runner, shared.MonitorSample{}, nil, post); !keep || !ok || err != nil {
+			t.Fatalf("200 retry: got keep=%v ok=%v err=%v", keep, ok, err)
+		}
+		mu.Lock()
+		if len(delivered) != 1 || delivered[0].Ms != 88 {
+			t.Fatalf("expected requeued ping Ms=88 delivered on 200, got %+v", delivered)
+		}
+		mu.Unlock()
+
+		runner.record(shared.PingResult{TaskID: "t1", At: base.Add(time.Minute), Ms: 99, Sent: 5})
+		if keep, ok, _ := sendMonitorBatch(context.Background(), runner, shared.MonitorSample{}, nil, post); keep || ok {
+			t.Fatalf("410 attempt: expected keep=false ok=false, got keep=%v ok=%v", keep, ok)
+		}
+		if rem := runner.drain(); len(rem) != 0 {
+			t.Fatalf("expected empty queue after 410, got %+v", rem)
+		}
+	})
+}
+
+func TestMonitorPingLoopTaskUsesStartTimestampWithoutDrift(t *testing.T) {
+	t.Run("4-second slow probe keeps exact 60-second At spacing", func(t *testing.T) {
+		const interval = 60 * time.Second
+		const probeDuration = 4 * time.Second
+
+		base := time.Date(2026, 11, 29, 4, 0, 58, 0, time.UTC)
+		var clockMu sync.Mutex
+		now := base
+		advance := func(d time.Duration) {
+			clockMu.Lock()
+			now = now.Add(d)
+			clockMu.Unlock()
+		}
+		tickCh := make(chan time.Time)
+		probeDone := make(chan struct{}, 10)
+		var gotInterval atomic.Int64
+
+		runner := newMonitorPingRunner(func(_ context.Context, _ string) ([]int, int) {
+			advance(probeDuration)
+			probeDone <- struct{}{}
+			return []int{180, 190, 200, 210, 220}, 5
+		})
+		runner.nowFn = func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		}
+		runner.tickerFn = func(d time.Duration) (<-chan time.Time, func()) {
+			gotInterval.Store(int64(d))
+			return tickCh, func() {}
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			runner.loopTask(ctx, shared.PingTask{ID: "t-slow", Target: "1.1.1.1:443", IntervalSeconds: 60})
+			close(done)
+		}()
+
+		<-probeDone
+		for k := 1; k <= 3; k++ {
+			tickAt := base.Add(time.Duration(k) * interval)
+			clockMu.Lock()
+			now = tickAt
+			clockMu.Unlock()
+			tickCh <- tickAt
+			<-probeDone
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			runner.mu.Lock()
+			n := len(runner.results)
+			runner.mu.Unlock()
+			if n >= 4 {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+		<-done
+
+		if time.Duration(gotInterval.Load()) != interval {
+			t.Fatalf("expected ticker interval %v, got %v", interval, time.Duration(gotInterval.Load()))
+		}
+		got := runner.drain()
+		if len(got) != 4 {
+			t.Fatalf("expected 4 results, got %d: %+v", len(got), got)
+		}
+		for i, res := range got {
+			wantAt := base.Add(time.Duration(i) * interval)
+			if !res.At.Equal(wantAt) {
+				t.Fatalf("result[%d].At = %v, want exact start time %v", i, res.At, wantAt)
+			}
+			if i > 0 && res.At.Sub(got[i-1].At) != interval {
+				t.Fatalf("spacing[%d] = %v, want strictly %v", i, res.At.Sub(got[i-1].At), interval)
+			}
+		}
+	})
+
+	t.Run("real ticker starts before initial slow probe", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		runner := newMonitorPingRunner(func(_ context.Context, _ string) ([]int, int) {
+			time.Sleep(120 * time.Millisecond)
+			return []int{50, 50, 50, 50, 50}, 5
+		})
+		runner.tickerFn = func(_ time.Duration) (<-chan time.Time, func()) {
+			tk := time.NewTicker(300 * time.Millisecond)
+			return tk.C, tk.Stop
+		}
+		done := make(chan struct{})
+		go func() {
+			runner.loopTask(ctx, shared.PingTask{ID: "t-real", Target: "1.1.1.1:443", IntervalSeconds: 60})
+			close(done)
+		}()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			runner.mu.Lock()
+			n := len(runner.results)
+			runner.mu.Unlock()
+			if n >= 2 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+		<-done
+
+		got := runner.drain()
+		if len(got) < 2 {
+			t.Fatalf("expected at least 2 results, got %d", len(got))
+		}
+		delta := got[1].At.Sub(got[0].At)
+		if delta < 250*time.Millisecond || delta > 390*time.Millisecond {
+			t.Fatalf("expected delta ~= 300ms (unaffected by 120ms probe), got %v", delta)
 		}
 	})
 }

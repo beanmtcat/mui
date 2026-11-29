@@ -3,6 +3,7 @@ package server
 import (
 	"database/sql"
 	"errors"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -343,6 +344,70 @@ func (a *App) currentMinutePingRecords(taskID, serverID string, since time.Time)
 	return out
 }
 
+// mergePingMinuteRecords combines persisted minute rows with live in-memory
+// accumulators so overlapping (server, minute) entries sum sent/lost and weight
+// average latency by successful probe counts instead of dropping either side.
+func mergePingMinuteRecords(dbRecs, liveRecs []PingMinuteRecord) []PingMinuteRecord {
+	if len(liveRecs) == 0 {
+		return dbRecs
+	}
+	type recKey struct {
+		serverID string
+		atMs     int64
+	}
+	out := make([]PingMinuteRecord, len(dbRecs), len(dbRecs)+len(liveRecs))
+	copy(out, dbRecs)
+	idxByKey := make(map[recKey]int, len(out))
+	for i, rec := range out {
+		idxByKey[recKey{serverID: rec.ServerID, atMs: rec.At.UnixMilli()}] = i
+	}
+	added := false
+	for _, live := range liveRecs {
+		if live.Sent <= 0 {
+			continue
+		}
+		k := recKey{serverID: live.ServerID, atMs: live.At.UnixMilli()}
+		i, exists := idxByKey[k]
+		if !exists {
+			idxByKey[k] = len(out)
+			out = append(out, live)
+			added = true
+			continue
+		}
+		cur := out[i]
+		curLost := clampMonitorCount(cur.Lost, cur.Sent)
+		liveLost := clampMonitorCount(live.Lost, live.Sent)
+		curOK := cur.Sent - curLost
+		liveOK := live.Sent - liveLost
+		totalOK := curOK + liveOK
+		if totalOK > 0 {
+			curAvg := max(0, cur.MsAvg)
+			liveAvg := max(0, live.MsAvg)
+			cur.MsAvg = int(math.Round(float64(int64(curAvg)*int64(curOK)+int64(liveAvg)*int64(liveOK)) / float64(totalOK)))
+		} else {
+			cur.MsAvg = 0
+		}
+		if live.MsMax > cur.MsMax {
+			cur.MsMax = live.MsMax
+		}
+		cur.Sent += live.Sent
+		cur.Lost = curLost + liveLost
+		out[i] = cur
+	}
+	if added {
+		slices.SortFunc(out, func(a, b PingMinuteRecord) int {
+			if !a.At.Equal(b.At) {
+				if a.At.Before(b.At) {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.ServerID, b.ServerID)
+		})
+	}
+	return out
+}
+
 func (a *App) pingTaskRecords(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !validServerID(id) {
@@ -376,16 +441,7 @@ func (a *App) pingTaskRecords(w http.ResponseWriter, r *http.Request) {
 	if dur, durErr := pingRangeDuration(rangeKey); durErr == nil {
 		live := a.currentMinutePingRecords(id, serverID, now.Add(-dur))
 		if len(live) > 0 {
-			seen := make(map[string]bool, len(records))
-			for _, rec := range records {
-				seen[rec.ServerID+"\x00"+strconv.FormatInt(rec.At.UnixMilli(), 10)] = true
-			}
-			for _, rec := range live {
-				if !seen[rec.ServerID+"\x00"+strconv.FormatInt(rec.At.UnixMilli(), 10)] {
-					records = append(records, rec)
-				}
-			}
-			records = downsampleSlice(records, maxMonitorPoints)
+			records = downsampleSlice(mergePingMinuteRecords(records, live), maxMonitorPoints)
 		}
 	}
 	writeJSON(w, 200, records)

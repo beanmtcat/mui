@@ -803,16 +803,7 @@ func (a *App) publicServerPings(w http.ResponseWriter, r *http.Request) {
 				if dur > 0 {
 					live := a.currentMinutePingRecords(task.ID, srv.ID, recheckNow.Add(-dur))
 					if len(live) > 0 {
-						seen := make(map[int64]bool, len(recs))
-						for _, rec := range recs {
-							seen[rec.At.UnixMilli()] = true
-						}
-						for _, rec := range live {
-							if !seen[rec.At.UnixMilli()] {
-								recs = append(recs, rec)
-							}
-						}
-						recs = downsampleSlice(recs, maxPublicMonitorPoints)
+						recs = downsampleSlice(mergePingMinuteRecords(recs, live), maxPublicMonitorPoints)
 					}
 				}
 				points := make([]PublicPingPoint, 0, len(recs))

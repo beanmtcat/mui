@@ -410,6 +410,7 @@ func (s *Store) UpsertPingMinute(taskID, serverID string, atMs int64, msAvg, msM
 	if sent <= 0 {
 		return nil
 	}
+	s.pingMinuteUpserts.Add(1)
 	_, err := s.DB.Exec(
 		`INSERT INTO mui_ping_minutes(task_id,server_id,at_ms,ms_avg,ms_max,sent,lost)
 		VALUES($1,$2,$3,$4,$5,$6,$7)

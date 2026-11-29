@@ -161,17 +161,24 @@ func (a *App) buildPublicPingSummary(visible []shared.Server, now time.Time) (pu
 		serverID string
 		atMs     int64
 	}
-	type pingBucketAccum struct {
+	type taskBucketAccum struct {
+		sent  int
+		lost  int
+		okSum int64
+		okCnt int64
+	}
+	type serverBucketAccum struct {
 		sent    int
 		lost    int
 		msSum   int64
 		msCount int
 	}
 
-	seen := make(map[taskServerAtKey]bool, len(dbRows))
-	byServerAt := make(map[serverAtKey]*pingBucketAccum)
-	byTask := make(map[taskServerAtKey]*pingBucketAccum)
+	byTask := make(map[taskServerAtKey]*taskBucketAccum, len(dbRows))
 
+	// Merge samples from both DB rows and live in-memory accumulators per
+	// (task, server, minute): sum sent/lost and weight latency by successful
+	// probe count so neither source is dropped when both exist for the same minute.
 	addSample := func(taskID, serverID string, atMs int64, msAvg, sent, lost int) {
 		if atMs < sinceMs || sent <= 0 || !serverSet[serverID] {
 			return
@@ -183,11 +190,6 @@ func (a *App) buildPublicPingSummary(visible []shared.Server, now time.Time) (pu
 		if len(task.ServerIDs) > 0 && !taskAllowed[taskID][serverID] {
 			return
 		}
-		k := taskServerAtKey{taskID: taskID, serverID: serverID, atMs: atMs}
-		if seen[k] {
-			return
-		}
-		seen[k] = true
 
 		clampedLost := lost
 		if clampedLost < 0 {
@@ -195,24 +197,23 @@ func (a *App) buildPublicPingSummary(visible []shared.Server, now time.Time) (pu
 		} else if clampedLost > sent {
 			clampedLost = sent
 		}
-		sk := serverAtKey{serverID: serverID, atMs: atMs}
-		agg := byServerAt[sk]
-		if agg == nil {
-			agg = &pingBucketAccum{}
-			byServerAt[sk] = agg
+		okCount := int64(sent - clampedLost)
+		avgVal := msAvg
+		if avgVal < 0 {
+			avgVal = 0
 		}
-		agg.sent += sent
-		agg.lost += clampedLost
-		taskAgg := &pingBucketAccum{sent: sent, lost: clampedLost}
-		byTask[k] = taskAgg
-		if sent > clampedLost {
-			avgVal := msAvg
-			if avgVal < 0 {
-				avgVal = 0
-			}
-			agg.msSum += int64(avgVal)
-			agg.msCount++
-			taskAgg.msSum, taskAgg.msCount = int64(avgVal), 1
+
+		k := taskServerAtKey{taskID: taskID, serverID: serverID, atMs: atMs}
+		taskAgg := byTask[k]
+		if taskAgg == nil {
+			taskAgg = &taskBucketAccum{}
+			byTask[k] = taskAgg
+		}
+		taskAgg.sent += sent
+		taskAgg.lost += clampedLost
+		if okCount > 0 {
+			taskAgg.okSum += int64(avgVal) * okCount
+			taskAgg.okCnt += okCount
 		}
 	}
 
@@ -229,11 +230,42 @@ func (a *App) buildPublicPingSummary(visible []shared.Server, now time.Time) (pu
 	}
 	a.pingAccumMu.Unlock()
 
-	if len(byServerAt) == 0 {
+	if len(byTask) == 0 {
 		return publicPingSummary{}, nil
 	}
 
-	toBucket := func(atMs int64, agg *pingBucketAccum) (PublicServerPingBucket, bool) {
+	taskToBucket := func(atMs int64, agg *taskBucketAccum) (PublicServerPingBucket, bool) {
+		if agg == nil || agg.sent <= 0 {
+			return PublicServerPingBucket{}, false
+		}
+		ms := -1
+		if agg.okCnt > 0 {
+			ms = int(math.Round(float64(agg.okSum) / float64(agg.okCnt)))
+		}
+		loss := math.Round(float64(agg.lost)*1000/float64(agg.sent)) / 10
+		return PublicServerPingBucket{At: time.UnixMilli(atMs).UTC(), Ms: ms, Loss: loss}, true
+	}
+
+	// Derive server-level buckets by averaging each merged task equally per minute,
+	// while summing sent/lost across tasks.
+	byServerAt := make(map[serverAtKey]*serverBucketAccum)
+	for k, taskAgg := range byTask {
+		sk := serverAtKey{serverID: k.serverID, atMs: k.atMs}
+		agg := byServerAt[sk]
+		if agg == nil {
+			agg = &serverBucketAccum{}
+			byServerAt[sk] = agg
+		}
+		agg.sent += taskAgg.sent
+		agg.lost += taskAgg.lost
+		if taskAgg.okCnt > 0 {
+			taskAvg := int64(math.Round(float64(taskAgg.okSum) / float64(taskAgg.okCnt)))
+			agg.msSum += taskAvg
+			agg.msCount++
+		}
+	}
+
+	serverToBucket := func(atMs int64, agg *serverBucketAccum) (PublicServerPingBucket, bool) {
 		if agg == nil || agg.sent <= 0 {
 			return PublicServerPingBucket{}, false
 		}
@@ -263,7 +295,7 @@ func (a *App) buildPublicPingSummary(visible []shared.Server, now time.Time) (pu
 	for serverID, times := range perServerTimes {
 		buckets := make([]PublicServerPingBucket, 0, publicStatusPingBuckets)
 		for _, atMs := range lastN(times) {
-			if b, ok := toBucket(atMs, byServerAt[serverAtKey{serverID: serverID, atMs: atMs}]); ok {
+			if b, ok := serverToBucket(atMs, byServerAt[serverAtKey{serverID: serverID, atMs: atMs}]); ok {
 				buckets = append(buckets, b)
 			}
 		}
@@ -290,7 +322,7 @@ func (a *App) buildPublicPingSummary(visible []shared.Server, now time.Time) (pu
 			}
 			buckets := make([]PublicServerPingBucket, 0, publicStatusPingBuckets)
 			for _, atMs := range lastN(times) {
-				if b, ok := toBucket(atMs, byTask[taskServerAtKey{taskID: task.ID, serverID: serverID, atMs: atMs}]); ok {
+				if b, ok := taskToBucket(atMs, byTask[taskServerAtKey{taskID: task.ID, serverID: serverID, atMs: atMs}]); ok {
 					buckets = append(buckets, b)
 				}
 			}

@@ -26,8 +26,11 @@ const (
 	monitorBackoffInterval = 30 * time.Second
 	monitorHostInterval    = 10 * time.Minute
 	maxMonitorValue        = int64(1) << 53
-	maxPendingPingResults  = 64
-	maxAgentMonitorTasks   = 32
+	// Capacity sizing: 3 ping tasks × up to 2 probes/min (30s minimum interval) × 10 min = 60.
+	// Using 96 comfortably buffers >=16 min at 30s intervals (or 32 min at 60s intervals,
+	// spanning the full 30-minute public status window) and matches server maxMonitorPingsBatch.
+	maxPendingPingResults = 96
+	maxAgentMonitorTasks  = 32
 )
 
 func clampMonitorUint64(v uint64) int64 {
@@ -171,10 +174,12 @@ type runningPingTask struct {
 }
 
 type monitorPingRunner struct {
-	mu      sync.Mutex
-	tasks   map[string]runningPingTask
-	results []shared.PingResult
-	pingFn  func(context.Context, string) ([]int, int)
+	mu       sync.Mutex
+	tasks    map[string]runningPingTask
+	results  []shared.PingResult
+	pingFn   func(context.Context, string) ([]int, int)
+	nowFn    func() time.Time
+	tickerFn func(time.Duration) (<-chan time.Time, func())
 }
 
 func newMonitorPingRunner(pingFn func(context.Context, string) ([]int, int)) *monitorPingRunner {
@@ -185,6 +190,21 @@ func newMonitorPingRunner(pingFn func(context.Context, string) ([]int, int)) *mo
 		tasks:  map[string]runningPingTask{},
 		pingFn: pingFn,
 	}
+}
+
+func (r *monitorPingRunner) now() time.Time {
+	if r.nowFn != nil {
+		return r.nowFn()
+	}
+	return time.Now()
+}
+
+func (r *monitorPingRunner) newTicker(d time.Duration) (<-chan time.Time, func()) {
+	if r.tickerFn != nil {
+		return r.tickerFn(d)
+	}
+	t := time.NewTicker(d)
+	return t.C, t.Stop
 }
 
 func (r *monitorPingRunner) stopAll() {
@@ -233,7 +253,7 @@ func (r *monitorPingRunner) update(parent context.Context, list []shared.PingTas
 }
 
 func (r *monitorPingRunner) loopTask(ctx context.Context, spec shared.PingTask) {
-	runOnce := func() {
+	runOnce := func(startedAt time.Time) {
 		okMs, sent := r.pingFn(ctx, spec.Target)
 		if ctx.Err() != nil || sent <= 0 {
 			return
@@ -241,21 +261,30 @@ func (r *monitorPingRunner) loopTask(ctx context.Context, spec shared.PingTask) 
 		ms, lost := summarizePingBurst(okMs, sent)
 		r.record(shared.PingResult{
 			TaskID: spec.ID,
-			At:     time.Now().UTC(),
+			At:     startedAt.UTC(),
 			Ms:     ms,
 			Sent:   sent,
 			Lost:   lost,
 		})
 	}
-	runOnce()
-	ticker := time.NewTicker(time.Duration(spec.IntervalSeconds) * time.Second)
-	defer ticker.Stop()
+	// Start the ticker at the same anchor as the initial probe so every cycle's
+	// timestamp advances by the exact task interval rather than drifting by burst duration.
+	startedAt := r.now()
+	tickCh, stopTicker := r.newTicker(time.Duration(spec.IntervalSeconds) * time.Second)
+	defer stopTicker()
+	runOnce(startedAt)
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			runOnce()
+		case tickAt := <-tickCh:
+			if ctx.Err() != nil {
+				return
+			}
+			runOnce(tickAt)
 		}
 	}
 }
@@ -271,6 +300,33 @@ func (r *monitorPingRunner) record(res shared.PingResult) {
 	r.results = append(r.results, res)
 }
 
+// requeue puts an unsent batch back at the front of the pending queue in its
+// original chronological order, trimming only the oldest entries if capacity is exceeded.
+func (r *monitorPingRunner) requeue(results []shared.PingResult) {
+	if len(results) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	total := len(results) + len(r.results)
+	if total <= maxPendingPingResults {
+		combined := make([]shared.PingResult, 0, total)
+		combined = append(combined, results...)
+		combined = append(combined, r.results...)
+		r.results = combined
+		return
+	}
+	drop := total - maxPendingPingResults
+	kept := make([]shared.PingResult, 0, maxPendingPingResults)
+	if drop < len(results) {
+		kept = append(kept, results[drop:]...)
+		kept = append(kept, r.results...)
+	} else {
+		kept = append(kept, r.results[drop-len(results):]...)
+	}
+	r.results = kept
+}
+
 func (r *monitorPingRunner) drain() []shared.PingResult {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -281,6 +337,36 @@ func (r *monitorPingRunner) drain() []shared.PingResult {
 	copy(out, r.results)
 	r.results = r.results[:0]
 	return out
+}
+
+// sendMonitorBatch drains pending ping results, stamps SentAt on the agent clock,
+// and posts the payload. On transient failures (anything except 410 Gone) the
+// drained pings are returned to the front of the queue so no measurement is lost.
+func sendMonitorBatch(
+	ctx context.Context,
+	pings *monitorPingRunner,
+	sample shared.MonitorSample,
+	host *shared.MonitorHost,
+	post func(context.Context, shared.MonitorRequest) (shared.MonitorResponse, error),
+) (keepRunning bool, ok bool, err error) {
+	sentPings := pings.drain()
+	req := shared.MonitorRequest{
+		SentAt: pings.now().UTC(),
+		Sample: sample,
+		Host:   host,
+		Pings:  sentPings,
+	}
+	resp, err := post(ctx, req)
+	if err != nil {
+		var statusErr *serverStatusError
+		if errors.As(err, &statusErr) && statusErr.Status == http.StatusGone {
+			return false, false, err
+		}
+		pings.requeue(sentPings)
+		return true, false, err
+	}
+	pings.update(ctx, resp.Pings)
+	return true, true, nil
 }
 
 // runMonitorLoop samples local host metrics and posts them to /agent/monitor on
@@ -322,27 +408,30 @@ func runMonitorLoop(ctx context.Context, c Config) {
 	sendOnce := func() bool {
 		refreshClient()
 		now := time.Now()
-		req := shared.MonitorRequest{
-			Sample: collectMonitorSample(now),
-			Pings:  pings.drain(),
-		}
+		sample := collectMonitorSample(now)
+		var host *shared.MonitorHost
 		includeHost := lastHostAt.IsZero() || now.Sub(lastHostAt) >= monitorHostInterval
 		if includeHost {
 			h := collectMonitorHost()
-			req.Host = &h
+			host = &h
 		}
 		headers := map[string]string{
 			"X-Server-ID":   c.ServerID,
 			"Authorization": "Bearer " + c.Token,
 		}
-		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		var resp shared.MonitorResponse
-		if err := sendJSON(callCtx, client, http.MethodPost, endpoint, req, headers, &resp, c.Token); err != nil {
-			var statusErr *serverStatusError
-			if errors.As(err, &statusErr) && statusErr.Status == http.StatusGone {
-				return false
+		keepRunning, ok, err := sendMonitorBatch(ctx, pings, sample, host, func(parent context.Context, req shared.MonitorRequest) (shared.MonitorResponse, error) {
+			callCtx, cancel := context.WithTimeout(parent, 10*time.Second)
+			defer cancel()
+			var resp shared.MonitorResponse
+			if err := sendJSON(callCtx, client, http.MethodPost, endpoint, req, headers, &resp, c.Token); err != nil {
+				return shared.MonitorResponse{}, err
 			}
+			return resp, nil
+		})
+		if !keepRunning {
+			return false
+		}
+		if !ok {
 			consecutiveFailures++
 			if consecutiveFailures == 1 {
 				fmt.Fprintln(os.Stderr, "monitor:", err)
@@ -353,7 +442,6 @@ func runMonitorLoop(ctx context.Context, c Config) {
 		if includeHost {
 			lastHostAt = now
 		}
-		pings.update(ctx, resp.Pings)
 		return true
 	}
 

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"log"
 	"math"
 	"net/http"
@@ -17,7 +18,7 @@ const (
 	maxMonitorCount         int   = 10_000_000
 	maxMonitorCores         int   = 65_536
 	maxMonitorStrBytes      int   = 128
-	maxMonitorPingsBatch    int   = 64
+	maxMonitorPingsBatch    int   = 96
 	maxMonitorPingBurstSent int   = 20
 )
 
@@ -316,6 +317,24 @@ func (a *App) logMonitorError(op string, err error) {
 	}
 }
 
+// resolvePingMinuteMs maps a ping measurement onto the panel's UTC minute timeline
+// using relative age (sentAt - measuredAt) so clock skew on the Agent host does not
+// shift buckets. Legacy agents that omit sentAt fall back to arrival-time bucketing.
+func resolvePingMinuteMs(serverNow, sentAt, measuredAt time.Time) (minuteMs int64, stale bool) {
+	nowMinuteMs := serverNow.UTC().Truncate(time.Minute).UnixMilli()
+	if sentAt.IsZero() || measuredAt.IsZero() {
+		return nowMinuteMs, false
+	}
+	age := sentAt.Sub(measuredAt)
+	if age < 0 {
+		return nowMinuteMs, false
+	}
+	if age > publicStatusPingWindow {
+		return 0, true
+	}
+	return serverNow.Add(-age).UTC().Truncate(time.Minute).UnixMilli(), false
+}
+
 // FlushMonitorBuckets writes any in-memory sample and ping minute buckets whose
 // minute precedes now's UTC minute, so servers that stop reporting do not leave
 // their final minute stranded in memory.
@@ -455,7 +474,39 @@ func (a *App) agentMonitor(w http.ResponseWriter, r *http.Request) {
 		pings = pings[:maxMonitorPingsBatch]
 	}
 
+	type bucketedPing struct {
+		result   shared.PingResult
+		minuteMs int64
+	}
+	var currentPings []shared.PingResult
+	var latePings []bucketedPing
+	staleDropped := 0
+	for _, p := range pings {
+		if len(p.TaskID) == 0 || len(p.TaskID) > maxMonitorStrBytes || !assignedIDs[p.TaskID] {
+			continue
+		}
+		minuteMs, stale := resolvePingMinuteMs(now, in.SentAt, p.At)
+		if stale {
+			staleDropped++
+			continue
+		}
+		if minuteMs < nowMinuteMs {
+			latePings = append(latePings, bucketedPing{result: p, minuteMs: minuteMs})
+		} else {
+			currentPings = append(currentPings, p)
+		}
+	}
+	if staleDropped > 0 {
+		total := a.monitorStalePings.Add(int64(staleDropped))
+		a.logMonitorError("stale_ping", fmt.Errorf("dropped %d ping result(s) older than %s (total=%d)", staleDropped, publicStatusPingWindow, total))
+	}
+
+	type latePingKey struct {
+		taskID   string
+		minuteMs int64
+	}
 	var flushPings []pingMinuteAccum
+	lateByKey := map[latePingKey]*pingMinuteAccum{}
 	a.pingAccumMu.Lock()
 	if a.pingAccums == nil {
 		a.pingAccums = map[string]*pingMinuteAccum{}
@@ -473,10 +524,27 @@ func (a *App) agentMonitor(w http.ResponseWriter, r *http.Request) {
 		}
 		acc.add(ms)
 	}
-	for _, p := range pings {
-		if len(p.TaskID) == 0 || len(p.TaskID) > maxMonitorStrBytes || !assignedIDs[p.TaskID] {
+	// Pass 1: route late results first. If a late result belongs to an unflushed
+	// in-memory accumulator for the exact same minute, merge into that accumulator
+	// so it flushes once without a duplicate direct DB write. Otherwise aggregate
+	// per (task, server, minute) for direct UpsertPingMinute without touching the
+	// current-minute accumulator.
+	for _, lp := range latePings {
+		key := lp.result.TaskID + "\x00" + serverID
+		if acc := a.pingAccums[key]; acc != nil && acc.minuteMs == lp.minuteMs {
+			applyPing(acc, lp.result)
 			continue
 		}
+		lk := latePingKey{taskID: lp.result.TaskID, minuteMs: lp.minuteMs}
+		lateAcc := lateByKey[lk]
+		if lateAcc == nil {
+			lateAcc = &pingMinuteAccum{taskID: lp.result.TaskID, serverID: serverID, minuteMs: lp.minuteMs}
+			lateByKey[lk] = lateAcc
+		}
+		applyPing(lateAcc, lp.result)
+	}
+	// Pass 2: accumulate current-minute results in memory.
+	for _, p := range currentPings {
 		key := p.TaskID + "\x00" + serverID
 		acc := a.pingAccums[key]
 		switch {
@@ -493,6 +561,7 @@ func (a *App) agentMonitor(w http.ResponseWriter, r *http.Request) {
 			a.pingAccums[key] = next
 		}
 	}
+	// Pass 3: roll over any previous-minute accumulators for this server.
 	suffix := "\x00" + serverID
 	for key, acc := range a.pingAccums {
 		if strings.HasSuffix(key, suffix) && nowMinuteMs != acc.minuteMs {
@@ -501,6 +570,23 @@ func (a *App) agentMonitor(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.pingAccumMu.Unlock()
+
+	if len(lateByKey) > 0 {
+		lateList := make([]pingMinuteAccum, 0, len(lateByKey))
+		for _, acc := range lateByKey {
+			lateList = append(lateList, *acc)
+		}
+		slices.SortFunc(lateList, func(a, b pingMinuteAccum) int {
+			if a.minuteMs != b.minuteMs {
+				if a.minuteMs < b.minuteMs {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.taskID, b.taskID)
+		})
+		flushPings = append(flushPings, lateList...)
+	}
 
 	for _, fp := range flushPings {
 		if err := a.Store.UpsertPingMinute(fp.taskID, fp.serverID, fp.minuteMs, fp.avg(), fp.msMax, fp.sent, fp.lost); err != nil {
