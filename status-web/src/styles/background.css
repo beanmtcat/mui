@@ -37,9 +37,9 @@
   transition: opacity 220ms ease;
   background: linear-gradient(
     180deg,
-    rgba(238, 244, 251, 0.34) 0%,
-    rgba(238, 244, 251, 0.24) 50%,
-    rgba(238, 244, 251, 0.36) 100%
+    rgba(221, 227, 235, 0.3) 0%,
+    rgba(221, 227, 235, 0.2) 50%,
+    rgba(221, 227, 235, 0.32) 100%
   );
 }
 
@@ -61,28 +61,106 @@
   background: transparent;
 }
 
-.statusPage[data-has-bg="true"] .nocTopBar,
-.statusPage[data-has-bg="true"] .nocStatusBar,
-.statusPage[data-has-bg="true"] .nocCardsKpi {
+/* Light layered frosted shell bars over custom background */
+:root:not([data-theme="dark"]) .statusPage[data-has-bg="true"] .nocTopBar,
+:root:not([data-theme="dark"]) .statusPage[data-has-bg="true"] .nocStatusBar {
+  background: rgba(230, 234, 240, 0.9);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+:root:not([data-theme="dark"]) .statusPage[data-has-bg="true"] .nocKpiStrip {
+  background: rgba(255, 255, 255, 0.92);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+:root:not([data-theme="dark"]) .statusPage[data-has-bg="true"] .nocCardsKpiResBand {
+  background: rgba(243, 245, 248, 0.9);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+/* Light full-width frosted filter band over custom background (matches upper shell) */
+:root:not([data-theme="dark"]) .statusPage[data-has-bg="true"] .nocFilterBand {
+  background: rgba(238, 241, 245, 0.88);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+/* Dark shell bars with custom background: keep existing dark translucent glass */
+:root[data-theme="dark"] .statusPage[data-has-bg="true"] .nocTopBar,
+:root[data-theme="dark"] .statusPage[data-has-bg="true"] .nocStatusBar,
+:root[data-theme="dark"] .statusPage[data-has-bg="true"] .nocCardsKpi {
   background: color-mix(in srgb, var(--noc-page-bg) 78%, transparent);
   -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
 }
 
+:root[data-theme="dark"] .statusPage[data-has-bg="true"] .nocFilterBand {
+  background: color-mix(in srgb, var(--noc-page-bg) 74%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--noc-divider);
+}
+
+/* Dark KPI strip & resource band inherit .nocCardsKpi backdrop when custom background is active */
+:root[data-theme="dark"] .statusPage[data-has-bg="true"] .nocCardsKpi .nocKpiStrip,
+:root[data-theme="dark"] .statusPage[data-has-bg="true"] .nocCardsKpiResBand {
+  background: transparent;
+}
+
+:root[data-theme="dark"] .statusPage[data-has-bg="true"] .nocFilterBar {
+  border-bottom: 0;
+}
+
+/* Ensure banners and empty/loading states always sit on a readable frosted surface */
+.statusPage[data-has-bg="true"] .statusBanner {
+  background: color-mix(in srgb, var(--noc-warn) 14%, var(--noc-surface-overlay));
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+.statusPage[data-has-bg="true"] .statusEmpty {
+  background: var(--noc-surface-overlay);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .statusPage[data-translucent="true"].monScope .monitorCard {
+  /* Light frosted-glass server cards over custom background (R9 spec) */
+  :root:not([data-theme="dark"]) .statusPage[data-translucent="true"].monScope .monitorCard {
+    background: color-mix(in srgb, #f2f5f8 var(--status-card-alpha), transparent);
+    -webkit-backdrop-filter: blur(var(--status-card-blur, 12px)) saturate(1.15);
+    backdrop-filter: blur(var(--status-card-blur, 12px)) saturate(1.15);
+    border-color: rgba(15, 23, 42, 0.1);
+    box-shadow:
+      inset 0 0 0 1px rgba(242, 245, 248, 0.6),
+      0 1px 3px rgba(15, 23, 42, 0.06);
+  }
+
+  :root:not([data-theme="dark"]) .statusPage[data-translucent="true"].monScope .monitorCard:hover {
+    border-color: rgba(15, 23, 42, 0.18);
+  }
+
+  :root:not([data-theme="dark"]) .statusPage[data-translucent="true"].monScope .monitorCard.offline {
+    background: color-mix(in srgb, #dde3eb var(--status-card-alpha), transparent);
+  }
+
+  /* Dark translucent server cards (unchanged) */
+  :root[data-theme="dark"] .statusPage[data-translucent="true"].monScope .monitorCard {
     background: color-mix(in srgb, var(--noc-surface-solid) var(--status-card-alpha), transparent);
     -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
   }
 
-  .statusPage[data-translucent="true"].monScope .monitorCard.offline {
+  :root[data-theme="dark"] .statusPage[data-translucent="true"].monScope .monitorCard.offline {
     background: color-mix(in srgb, var(--noc-page-bg) var(--status-card-alpha), transparent);
     -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
   }
 
-  .statusPage[data-translucent="true"] .nocCardsKpi {
+  :root[data-theme="dark"] .statusPage[data-translucent="true"] .nocCardsKpi {
     background: color-mix(in srgb, var(--noc-surface-solid) var(--status-card-alpha), transparent);
     -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
@@ -101,10 +179,46 @@
   }
 }
 
+/* Lift light-mode card label contrast one tier over custom backgrounds */
+:root:not([data-theme="dark"]) .statusPage[data-has-bg="true"].monScope .monitorCard .monMetricLabel,
+:root:not([data-theme="dark"]) .statusPage[data-has-bg="true"].monScope .monitorCard .monMetaKey,
+:root:not([data-theme="dark"]) .statusPage[data-has-bg="true"].monScope .monitorCard .monTrafficLabel,
+:root:not([data-theme="dark"]) .statusPage[data-has-bg="true"].monScope .monitorCard .monPingLabel,
+:root:not([data-theme="dark"]) .statusPage[data-has-bg="true"].monScope .monitorCard .monPingName,
+:root:not([data-theme="dark"]) .statusPage[data-has-bg="true"].monScope .monitorCard .monRegionCode,
+:root:not([data-theme="dark"]) .statusPage[data-has-bg="true"].monScope .monitorCard .monLineTag,
+:root:not([data-theme="dark"]) .statusPage[data-has-bg="true"] .statusEmpty {
+  color: var(--noc-text-secondary);
+}
+
 @media (prefers-reduced-transparency: reduce) {
   .statusPage[data-has-bg="true"] .nocTopBar,
-  .statusPage[data-has-bg="true"] .nocStatusBar,
-  .statusPage[data-has-bg="true"] .nocCardsKpi,
+  .statusPage[data-has-bg="true"] .nocStatusBar {
+    background: var(--noc-top-bg);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .statusPage[data-has-bg="true"] .nocKpiStrip {
+    background: var(--noc-kpi-bg);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .statusPage[data-has-bg="true"] .nocCardsKpiResBand {
+    background: var(--noc-res-bg);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .statusPage[data-has-bg="true"] .nocFilterBand {
+    background: var(--noc-filter-bg);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .statusPage[data-has-bg="true"] .statusBanner,
+  .statusPage[data-has-bg="true"] .statusEmpty,
   .statusPage[data-translucent="true"].monScope .monitorCard,
   .statusPage[data-translucent="true"] .statusModalPanel,
   .statusPage[data-translucent="true"] .statusEmpty {

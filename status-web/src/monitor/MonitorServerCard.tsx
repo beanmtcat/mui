@@ -5,6 +5,7 @@ import { IpStackBadges } from "../components/IpStackBadges";
 import { OsLogo } from "../components/OsLogo";
 import { PingHealthStrip } from "../components/PingHealthStrip";
 import {
+  countryFlag,
   cycleTrafficTone,
   formatBytes,
   formatServerExpiry,
@@ -92,10 +93,12 @@ function MetricBar({
 
 export const MonitorServerCard = memo(function MonitorServerCard({
   card,
+  generatedAt,
   active,
   onSelect,
 }: {
   card: MonitorCardViewModel;
+  generatedAt?: string;
   active: boolean;
   onSelect: (id: string) => void;
 }) {
@@ -160,6 +163,7 @@ export const MonitorServerCard = memo(function MonitorServerCard({
 
   const upRate = formatByteRate(sample?.netUp);
   const downRate = formatByteRate(sample?.netDown);
+  const flag = countryFlag(card.country);
   const location = formatCardLocation(card.locationText, card.city, card.country);
   const regionMetaText =
     online && uptimeText ? `${card.regionCode} · ${uptimeText}` : card.regionCode;
@@ -201,6 +205,11 @@ export const MonitorServerCard = memo(function MonitorServerCard({
               title={!online ? "离线" : hasAlert ? "告警/高负载" : "在线"}
               aria-hidden="true"
             />
+            {flag && (
+              <span className="monitorFlag" aria-hidden="true">
+                {flag}
+              </span>
+            )}
             <strong className="monServerName" title={card.name}>
               {card.name}
             </strong>
@@ -370,7 +379,12 @@ export const MonitorServerCard = memo(function MonitorServerCard({
         </div>
       )}
 
-      <PingHealthStrip buckets={card.ping} lines={card.pingLines} showPing={card.showPing} />
+      <PingHealthStrip
+        buckets={card.ping}
+        lines={card.pingLines}
+        showPing={card.showPing}
+        generatedAt={generatedAt}
+      />
     </article>
   );
 });

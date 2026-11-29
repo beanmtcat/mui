@@ -63,10 +63,16 @@
   height: 30px;
   padding: 0 4px;
   border-radius: 8px;
-  border: 1px solid rgba(56, 189, 248, 0.18);
+  border: 1px solid var(--noc-border);
   background: var(--noc-surface-overlay);
+  box-shadow: var(--noc-shadow-card);
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
+}
+
+:root[data-theme="dark"] .topoTextControls.is-floating {
+  border-color: rgba(56, 189, 248, 0.18);
+  box-shadow: none;
 }
 
 .topoTextControls.is-floating .topoTextBtn.is-active::after {
@@ -79,9 +85,7 @@
   flex: 1 1 0%;
   min-height: 0;
   overflow: hidden;
-  background:
-    radial-gradient(960px 580px at 50% 48%, rgba(14, 165, 233, 0.06), transparent 70%),
-    var(--noc-page-bg);
+  background: var(--noc-page-bg);
 }
 
 :root[data-theme="dark"] .topoViewport {
@@ -96,8 +100,33 @@
   width: 100%;
   height: 100%;
   touch-action: none;
+  overscroll-behavior: none;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.topoCanvasHost .clickable {
+  cursor: pointer;
+}
+
+.topoGlobeInner {
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  overscroll-behavior: none;
+}
+
+.topoGlobeInner canvas {
+  touch-action: none;
+}
+
+/* Strip globe.gl float-tooltip default dark box and lift above CSS2D node pills */
+.topoCanvasHost .float-tooltip-kap {
+  z-index: 26 !important;
+  padding: 0 !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  box-shadow: none !important;
 }
 
 /* 4 Stage Corner Brackets (1px x 14px, opacity 0.35) */
@@ -159,9 +188,10 @@
   padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid var(--noc-border);
-  background: rgba(255, 255, 255, 0.78);
+  background: var(--noc-surface-overlay);
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
+  box-shadow: var(--noc-shadow-card);
   color: var(--noc-text-primary);
   font-size: 11px;
   font-weight: 600;
@@ -174,7 +204,10 @@
 
 :root[data-theme="dark"] .topoNodePill {
   background: rgba(5, 11, 22, 0.76);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
   border-color: rgba(56, 189, 248, 0.24);
+  box-shadow: none;
 }
 
 .topoNodePill:hover,
@@ -214,7 +247,7 @@
 
 .topoFaultBreak svg line,
 .topoFaultSlashLine {
-  stroke: #be123c;
+  stroke: #dc2626;
   stroke-width: 1.5;
   stroke-linecap: round;
 }
@@ -228,21 +261,30 @@
   cursor: pointer;
 }
 
-/* Unified Translucent Overlays */
+/* Unified Translucent Overlays (3-line hover tips + pinned channel card) */
 .topoGlobeTip,
-.topoFlatTooltip {
+.topoFlatTooltip,
+.topoArcCard {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 7px 11px;
+  gap: 3px;
+  padding: 8px 11px;
   border-radius: 8px;
-  border: 1px solid rgba(56, 189, 248, 0.18);
+  border: 1px solid var(--noc-border);
   background: var(--noc-surface-overlay);
+  box-shadow: var(--noc-shadow-card);
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
   color: var(--noc-text-primary);
   font-size: 12px;
   line-height: 1.35;
+}
+
+:root[data-theme="dark"] .topoGlobeTip,
+:root[data-theme="dark"] .topoFlatTooltip,
+:root[data-theme="dark"] .topoArcCard {
+  border-color: rgba(56, 189, 248, 0.18);
+  box-shadow: none;
 }
 
 .topoGlobeTip strong,
@@ -252,11 +294,108 @@
   font-weight: 600;
 }
 
-.topoGlobeTip span,
-.topoFlatTooltip span {
+.topoGlobeTip > span,
+.topoFlatTooltip > span {
   font-family: var(--noc-font-mono);
   font-size: 11px;
   color: var(--noc-text-muted);
+}
+
+.topoArcTipContent {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 176px;
+}
+
+.topoArcTipHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.topoArcTipTitle {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--noc-text-primary);
+  white-space: nowrap;
+}
+
+.topoArcCardClose {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: -2px -4px -2px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--noc-text-muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease;
+}
+
+.topoArcCardClose:hover {
+  color: var(--noc-text-primary);
+  background: var(--noc-surface-subtle);
+}
+
+.topoArcTipRates {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.topoArcRate.is-up {
+  color: var(--noc-up);
+}
+
+.topoArcRate.is-down {
+  color: var(--noc-down);
+}
+
+.topoArcTipStatus {
+  font-size: 11px;
+  color: var(--noc-text-muted);
+  white-space: nowrap;
+}
+
+.topoArcState {
+  font-weight: 500;
+}
+
+.topoArcState.is-normal {
+  color: var(--noc-ok);
+}
+
+.topoArcState.is-degraded {
+  color: var(--noc-warn);
+}
+
+.topoArcState.is-down {
+  color: var(--noc-error);
+}
+
+.topoArcLat {
+  color: var(--noc-text-muted);
+}
+
+.topoArcCardAnchor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 22;
+  pointer-events: auto;
+  transform: translate(-50%, calc(-100% - 12px));
 }
 
 .topoFlatTooltip {
@@ -293,6 +432,8 @@
   display: block;
   width: 100%;
   height: 100%;
+  touch-action: none;
+  overscroll-behavior: none;
   cursor: grab;
 }
 
@@ -316,14 +457,15 @@
 }
 
 .topoFlatLabelBg {
-  fill: rgba(255, 255, 255, 0.8);
-  stroke: rgba(3, 105, 161, 0.22);
-  stroke-width: 0.9;
+  fill: var(--noc-surface-overlay);
+  stroke: var(--noc-border);
+  stroke-width: 1;
 }
 
 :root[data-theme="dark"] .topoFlatLabelBg {
   fill: rgba(5, 11, 22, 0.74);
   stroke: rgba(56, 189, 248, 0.22);
+  stroke-width: 0.9;
 }
 
 .topoFlatNode.is-selected .topoFlatLabelBg {
@@ -353,13 +495,19 @@
   gap: 10px;
   padding: 5px 11px;
   border-radius: 8px;
-  border: 1px solid rgba(56, 189, 248, 0.18);
+  border: 1px solid var(--noc-border);
   background: var(--noc-surface-overlay);
+  box-shadow: var(--noc-shadow-card);
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
   font-size: 11.5px;
   color: var(--noc-text-secondary);
   cursor: help;
+}
+
+:root[data-theme="dark"] .topoLegendRow {
+  border-color: rgba(56, 189, 248, 0.18);
+  box-shadow: none;
 }
 
 .topoLegendItem {
@@ -416,11 +564,17 @@
   width: min(372px, calc(100% - 196px));
   padding: 9px 11px;
   border-radius: 8px;
-  border: 1px solid rgba(56, 189, 248, 0.18);
+  border: 1px solid var(--noc-border);
   background: var(--noc-surface-overlay);
+  box-shadow: var(--noc-shadow-card);
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
   font-size: 11.5px;
+}
+
+:root[data-theme="dark"] .topoTickerCard {
+  border-color: rgba(56, 189, 248, 0.18);
+  box-shadow: none;
 }
 
 .topoTickerHead {
@@ -551,12 +705,18 @@
   width: min(364px, calc(100vw - 32px));
   padding: 12px;
   border-radius: 8px;
-  border: 1px solid rgba(56, 189, 248, 0.18);
+  border: 1px solid var(--noc-border);
   background: var(--noc-surface-overlay);
+  box-shadow: var(--noc-shadow-card);
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
   color: var(--noc-text-primary);
   font-size: 12px;
+}
+
+:root[data-theme="dark"] .topoDetailCard {
+  border-color: rgba(56, 189, 248, 0.18);
+  box-shadow: none;
 }
 
 .topoDetailHead {
@@ -804,10 +964,16 @@
   gap: 3px;
   padding: 3px 5px;
   border-radius: 8px;
-  border: 1px solid rgba(56, 189, 248, 0.18);
+  border: 1px solid var(--noc-border);
   background: var(--noc-surface-overlay);
+  box-shadow: var(--noc-shadow-card);
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
+}
+
+:root[data-theme="dark"] .topoZoomBar {
+  border-color: rgba(56, 189, 248, 0.18);
+  box-shadow: none;
 }
 
 .topoCoordReadout {
@@ -872,26 +1038,559 @@
   font-size: 12.5px;
 }
 
-@media (max-width: 780px) {
+/* Mobile Compact Top-Right Controls (< 780px) */
+.topoMobileControls {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 36px;
+  max-height: 36px;
+  padding: 2px 3px;
+  border-radius: 8px;
+  border: 1px solid var(--noc-border);
+  background: var(--noc-surface-overlay);
+  box-shadow: var(--noc-shadow-card);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
 
-  .topoTextControls.is-floating {
-    top: 12px;
-    left: 12px;
-    right: 12px;
-    height: 32px;
-    justify-content: flex-start;
-    overflow-x: auto;
-  }
+:root[data-theme="dark"] .topoMobileControls {
+  border-color: rgba(56, 189, 248, 0.2);
+  box-shadow: none;
+}
 
-  .topoTextBtn {
-    padding: 0 8px;
-    font-size: 11.5px;
-  }
+.topoMobileSeg {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px;
+  border-radius: 6px;
+  background: var(--noc-surface-subtle);
+}
 
+.topoMobileSegBtn {
+  height: 28px;
+  min-width: 30px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--noc-text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease;
+}
+
+.topoMobileSegBtn.is-active {
+  background: var(--noc-surface);
+  color: var(--noc-accent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme="dark"] .topoMobileSegBtn.is-active {
+  background: rgba(56, 189, 248, 0.16);
+  box-shadow: none;
+}
+
+.topoMobileSep {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--noc-divider);
+}
+
+.topoMobileIconBtn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--noc-text-muted);
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease;
+}
+
+.topoMobileIconBtn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.topoMobileIconBtn.is-active {
+  color: var(--noc-accent);
+  background: color-mix(in srgb, var(--noc-accent) 13%, transparent);
+}
+
+/* Mobile Top-Left Legend Icon Button + Popover (< 780px) */
+.topoMobileLegendWrap {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 16;
+}
+
+.topoLegendToggleBtn {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--noc-border);
+  background: var(--noc-surface-overlay);
+  box-shadow: var(--noc-shadow-card);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: var(--noc-text-secondary);
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease;
+}
+
+:root[data-theme="dark"] .topoLegendToggleBtn {
+  border-color: rgba(56, 189, 248, 0.2);
+  box-shadow: none;
+}
+
+.topoLegendToggleBtn.is-active {
+  border-color: var(--noc-accent);
+  color: var(--noc-accent);
+}
+
+.topoLegendPopover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 210px;
+  max-width: calc(100vw - 24px);
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--noc-border);
+  background: var(--noc-surface-overlay);
+  box-shadow: var(--noc-shadow-card);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--noc-text-secondary);
+}
+
+:root[data-theme="dark"] .topoLegendPopover {
+  border-color: rgba(56, 189, 248, 0.22);
+  box-shadow: none;
+}
+
+.topoLegendPopoverRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.topoLegendPopoverNote {
+  font-size: 11px;
+  color: var(--noc-text-muted);
+  line-height: 1.4;
+}
+
+/* Mobile Bottom Drawer (< 780px): 2-stop detent (60% half / 90% full) for node detail & pinned arc */
+.topoMobileDrawer {
+  --topo-drawer-bg: rgba(255, 255, 255, 0.94);
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 24;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--noc-border);
+  border-radius: 14px 14px 0 0;
+  background: var(--topo-drawer-bg);
+  box-shadow: 0 -8px 24px rgba(15, 23, 42, 0.14);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: var(--noc-text-primary);
+  font-size: 12px;
+  will-change: height, transform;
+  transition: height 200ms ease, max-height 200ms ease, transform 200ms ease;
+}
+
+.topoMobileDrawer.is-server.is-half {
+  height: 60%;
+  max-height: 60%;
+}
+
+.topoMobileDrawer.is-arc.is-half {
+  height: auto;
+  max-height: 60%;
+}
+
+.topoMobileDrawer.is-full {
+  height: 90%;
+  max-height: calc(100% - 54px);
+}
+
+.topoMobileDrawer.is-dragging {
+  transition: none;
+}
+
+:root[data-theme="dark"] .topoMobileDrawer {
+  --topo-drawer-bg: rgba(10, 21, 38, 0.94);
+  border-top-color: rgba(56, 189, 248, 0.22);
+  box-shadow: 0 -8px 24px rgba(2, 6, 23, 0.55);
+}
+
+.topoDrawerBar {
+  flex: 0 0 auto;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 10px;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.topoDrawerHandle {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--noc-border-hover);
+  opacity: 0.9;
+}
+
+.topoDrawerClose {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--noc-text-muted);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.topoDrawerClose:hover {
+  color: var(--noc-text-primary);
+  background: var(--noc-surface-subtle);
+}
+
+.topoDrawerBodyWrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.topoDrawerBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding: 2px 12px 10px;
+}
+
+.topoDrawerFade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 16px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--topo-drawer-bg));
+}
+
+/* Compact mobile drawer header (dot + flag + name + code on line 1; ellipsized meta on line 2) */
+.topoMobHead {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--noc-divider);
+}
+
+.topoMobHeadLine1 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 20px;
+}
+
+.topoMobHeadLine1 .topoDetailDot {
+  margin-top: 0;
+}
+
+.topoMobFlag {
+  flex: 0 0 auto;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.topoMobFlag.is-offline {
+  opacity: 0.5;
+}
+
+.topoMobHeadLine1 h3 {
+  margin: 0;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.topoMobHeadLine1 .monRegionCode {
+  flex: 0 0 auto;
+}
+
+.topoMobHeadSub {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--noc-text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Compact mobile 2x2 metrics grid: each cell <= 44px, label 11px, value 15px */
+.topoMobMetricGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.topoMobMetricCell {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-height: 36px;
+  max-height: 44px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--noc-divider);
+  background: var(--noc-surface-subtle);
+  min-width: 0;
+}
+
+.topoMobMetricCell.is-rate {
+  gap: 1px;
+}
+
+.topoMobMetricTop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.topoMobMetricLabel {
+  font-size: 11px;
+  line-height: 1.15;
+  color: var(--noc-text-dim);
+  white-space: nowrap;
+}
+
+.topoMobMetricVal {
+  font-family: var(--noc-font-mono);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--noc-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topoMobMetricVal.is-up {
+  color: var(--noc-up);
+}
+
+.topoMobMetricVal.is-down {
+  color: var(--noc-down);
+}
+
+.topoMobMetricCell .topoBarTrack {
+  margin-top: 4px;
+}
+
+/* Compact single-row cycle traffic quota */
+.topoMobQuotaRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 7px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--noc-divider);
+  background: var(--noc-surface-subtle);
+  font-size: 11px;
+}
+
+.topoMobQuotaLabel {
+  flex: 0 0 auto;
+  color: var(--noc-text-dim);
+  white-space: nowrap;
+}
+
+.topoMobQuotaRow .topoBarTrack {
+  flex: 1 1 auto;
+  margin-top: 0;
+  min-width: 36px;
+}
+
+.topoMobQuotaVal {
+  flex: 0 0 auto;
+  font-family: var(--noc-font-mono);
+  font-weight: 600;
+  color: var(--noc-text-primary);
+  white-space: nowrap;
+}
+
+/* Compact related arcs: up to 3 rows (<= 32px each), extra behind "+N 条" button */
+.topoMobArcList {
+  margin-top: 8px;
+}
+
+.topoMobArcList .topoArcListHead {
+  margin-bottom: 4px;
+}
+
+.topoMobArcListBody {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.topoMobArcListBody .topoArcItem {
+  height: 30px;
+  max-height: 32px;
+  padding: 0 8px;
+}
+
+.topoMobArcMoreBtn {
+  width: 100%;
+  height: 26px;
+  margin-top: 2px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px dashed var(--noc-border);
+  background: transparent;
+  color: var(--noc-accent);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+/* Sticky footer inside mobile drawer: always visible above status bar */
+.topoDrawerFooter {
+  flex: 0 0 auto;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--noc-divider);
+  background: var(--topo-drawer-bg);
+}
+
+.topoDrawerHistoryBtn {
+  width: 100%;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--noc-accent) 48%, transparent);
+  background: color-mix(in srgb, var(--noc-accent) 10%, transparent);
+  color: var(--noc-accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.topoDrawerArcWrap {
+  padding: 4px 2px 8px;
+}
+
+.topoDrawerArcWrap .topoArcTipContent {
+  gap: 6px;
+}
+
+.topoDrawerArcWrap .topoArcTipTitle {
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: normal;
+}
+
+.topoDrawerArcWrap .topoArcTipRates {
+  font-size: 12.5px;
+}
+
+.topoDrawerArcWrap .topoArcTipStatus {
+  font-size: 12px;
+}
+
+@media (max-width: 779px) {
+  .topoTextControls.is-floating,
   .topoLegendTop,
   .topoTickerCard,
   .topoCoordReadout,
-  .topoZoomSep {
+  .topoZoomSep,
+  .topoDetailCard {
+    display: none;
+  }
+
+  .topoRightDock {
+    right: 10px;
+    bottom: 10px;
+  }
+
+  .topoRightDock.is-drawer-open {
+    display: none;
+  }
+
+  .topoNodePill {
+    gap: 4px;
+    padding: 2px 6px;
+    font-size: 11px;
+    line-height: 1.15;
+  }
+
+  .topoNodePillDot {
+    width: 5px;
+    height: 5px;
+  }
+}
+
+/* Landscape mobile (e.g. 844x390): hide bottom-left ticker so the compact globe stays unobstructed */
+@media (max-height: 480px) {
+  .topoTickerCard {
     display: none;
   }
 }

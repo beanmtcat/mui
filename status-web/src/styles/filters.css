@@ -1,5 +1,22 @@
 /* NOC-unified filter toolbar: underline group tabs, 1px monospace country pills, transparent 1px search */
 
+/* Full-width filter shell band (bottom row of the upper shell on Cards view, both Light and Dark) */
+.nocFilterBand {
+  position: relative;
+  z-index: 12;
+  width: 100%;
+  flex: 0 0 auto;
+  background: var(--noc-filter-bg);
+  box-shadow: var(--noc-shadow-shell);
+}
+
+.nocFilterInner {
+  max-width: 1760px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 0 16px;
+}
+
 .nocFilterBar {
   display: flex;
   align-items: stretch;
@@ -8,6 +25,11 @@
   min-height: 40px;
   border-bottom: 1px solid var(--noc-divider);
   min-width: 0;
+}
+
+/* Light shell shadow draws the crisp 1px #cad3de bottom edge while keeping exact 40px height parity with Dark */
+:root:not([data-theme="dark"]) .nocFilterBar {
+  border-bottom-color: transparent;
 }
 
 .nocFilterScroll {
@@ -22,6 +44,13 @@
 
 .nocFilterScroll::-webkit-scrollbar {
   display: none;
+}
+
+/* Desktop (>= 780px): transparent wrappers preserve exact single-row flex layout */
+.nocFilterFadeWrap,
+.nocGroupScroll,
+.nocCountryScroll {
+  display: contents;
 }
 
 .nocGroupTabs {
@@ -97,8 +126,8 @@
   padding: 0 8px;
   border-radius: 4px;
   border: 1px solid var(--noc-border);
-  background: transparent;
-  color: var(--noc-text-muted);
+  background: var(--noc-surface-subtle);
+  color: var(--noc-text-secondary);
   font-family: var(--noc-font-mono);
   font-size: 11px;
   font-weight: 500;
@@ -106,7 +135,12 @@
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: border-color 140ms ease, color 140ms ease;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+
+:root[data-theme="dark"] .nocCountryPill {
+  background: transparent;
+  color: var(--noc-text-muted);
 }
 
 .nocCountryPill:hover {
@@ -117,6 +151,11 @@
 .nocCountryPill.is-active {
   border-color: var(--noc-accent);
   color: var(--noc-accent);
+  background: rgba(2, 132, 199, 0.06);
+}
+
+:root[data-theme="dark"] .nocCountryPill.is-active {
+  background: transparent;
 }
 
 .nocCountryCount {
@@ -162,9 +201,14 @@
   padding: 0 8px;
   border-radius: 4px;
   border: 1px solid var(--noc-border);
+  background: var(--noc-surface-subtle);
+  color: var(--noc-text-secondary);
+  transition: border-color 140ms ease;
+}
+
+:root[data-theme="dark"] .nocSearchBox {
   background: transparent;
   color: var(--noc-text-dim);
-  transition: border-color 140ms ease;
 }
 
 .nocSearchBox:focus-within {
@@ -210,10 +254,99 @@
   display: none;
 }
 
-@media (max-width: 680px) {
+@media (max-width: 779px) {
+  .nocFilterInner {
+    padding: 0 12px;
+  }
+
+  /* Two-row mobile filter bar: Row 1 = scrollable group tabs + search icon, Row 2 = scrollable country pills */
   .nocFilterBar {
-    gap: 8px;
-    min-height: 36px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    align-items: center;
+    column-gap: 8px;
+    row-gap: 0;
+    min-height: 0;
+  }
+
+  .nocFilterScroll {
+    display: contents;
+  }
+
+  .nocFilterSep {
+    display: none;
+  }
+
+  .nocFilterFadeWrap {
+    display: block;
+    position: relative;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .nocFilterFadeWrap.is-groups {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .nocFilterFadeWrap.is-countries {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    border-top: 1px solid var(--noc-kpi-sep);
+  }
+
+  .nocGroupScroll,
+  .nocCountryScroll {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .nocGroupScroll::-webkit-scrollbar,
+  .nocCountryScroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .nocCountryScroll {
+    padding: 6px 0;
+  }
+
+  /* 16px edge fade hints on whichever side has more horizontally scrollable items */
+  .nocFilterFadeWrap[data-fade-left="false"][data-fade-right="true"] .nocGroupScroll,
+  .nocFilterFadeWrap[data-fade-left="false"][data-fade-right="true"] .nocCountryScroll {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent 100%);
+  }
+
+  .nocFilterFadeWrap[data-fade-left="true"][data-fade-right="false"] .nocGroupScroll,
+  .nocFilterFadeWrap[data-fade-left="true"][data-fade-right="false"] .nocCountryScroll {
+    -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 16px);
+    mask-image: linear-gradient(to right, transparent 0%, #000 16px);
+  }
+
+  .nocFilterFadeWrap[data-fade-left="true"][data-fade-right="true"] .nocGroupScroll,
+  .nocFilterFadeWrap[data-fade-left="true"][data-fade-right="true"] .nocCountryScroll {
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent 0%,
+      #000 16px,
+      #000 calc(100% - 16px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to right,
+      transparent 0%,
+      #000 16px,
+      #000 calc(100% - 16px),
+      transparent 100%
+    );
   }
 
   .nocGroupTab {
@@ -224,8 +357,14 @@
 
   .nocCountryPill {
     height: 22px;
-    padding: 0 6px;
+    padding: 0 7px;
     font-size: 10.5px;
+  }
+
+  .nocFilterRight {
+    grid-column: 2;
+    grid-row: 1;
+    padding: 3px 0;
   }
 
   .nocSearchTrigger {
@@ -236,12 +375,13 @@
     display: none;
   }
 
-  .nocFilterBar[data-search-open="true"] .nocFilterScroll,
+  .nocFilterBar[data-search-open="true"] .nocFilterFadeWrap.is-groups,
   .nocFilterBar[data-search-open="true"] .nocSearchTrigger {
     display: none;
   }
 
   .nocFilterBar[data-search-open="true"] .nocFilterRight {
+    grid-column: 1 / -1;
     width: 100%;
   }
 
@@ -252,5 +392,11 @@
 
   .nocFilterBar[data-search-open="true"] .nocSearchClear {
     display: inline-grid;
+  }
+}
+
+@media (max-width: 440px) {
+  .nocFilterInner {
+    padding: 0 10px;
   }
 }

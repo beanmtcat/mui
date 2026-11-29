@@ -77,7 +77,7 @@ func TestMonitorPollIntervalBackoffAndClip(t *testing.T) {
 	}
 
 	// Ping result buffer does not grow unboundedly when the panel is unreachable.
-	runner := newMonitorPingRunner(func(context.Context, string) int { return 12 })
+	runner := newMonitorPingRunner(func(context.Context, string) ([]int, int) { return []int{12}, 1 })
 	for i := 0; i < 100; i++ {
 		runner.record(shared.PingResult{TaskID: "t1", At: time.Now(), Ms: i})
 	}
@@ -141,11 +141,11 @@ func TestMonitorTCPPingRejectsInternalMixedAndDNSRebinding(t *testing.T) {
 		}
 	}
 
-	if got := tcpPingMonitor(context.Background(), "169.254.169.254:80"); got != -1 {
-		t.Fatalf("metadata link-local ping returned %d, want -1", got)
+	if okMs, sent := tcpPingMonitor(context.Background(), "169.254.169.254:80"); len(okMs) != 0 || sent != monitorPingBurst {
+		t.Fatalf("metadata link-local ping returned okMs=%v sent=%d, want empty/%d", okMs, sent, monitorPingBurst)
 	}
 
-	// DNS rebinding guard: lookup is invoked once per ping, and Dial receives the
+	// DNS rebinding guard: lookup is invoked once per burst, and Dial receives the
 	// approved literal IP rather than the hostname (so a changed DNS record at
 	// dial time cannot redirect the connection to 127.0.0.1).
 	var lookups atomic.Int32
@@ -162,12 +162,249 @@ func TestMonitorTCPPingRejectsInternalMixedAndDNSRebinding(t *testing.T) {
 		_ = c2.Close()
 		return c1, nil
 	}
-	first := tcpPingMonitorWith(context.Background(), "rebind.example:443", rebindLookup, fakeDial)
-	if first < 0 || !slices.Equal(dialed, []string{"93.184.216.34:443"}) {
-		t.Fatalf("expected literal public IP dial, got ms=%d dialed=%v", first, dialed)
+	firstOK, firstSent := tcpPingMonitorBurstWith(context.Background(), "rebind.example:443", monitorPingBurst, 0, rebindLookup, fakeDial)
+	wantFirstDialed := []string{
+		"93.184.216.34:443",
+		"93.184.216.34:443",
+		"93.184.216.34:443",
+		"93.184.216.34:443",
+		"93.184.216.34:443",
 	}
-	second := tcpPingMonitorWith(context.Background(), "rebind.example:443", rebindLookup, fakeDial)
-	if second != -1 || len(dialed) != 1 {
-		t.Fatalf("expected rebound private answer to be rejected without dialing, got ms=%d dialed=%v", second, dialed)
+	if firstSent != monitorPingBurst || len(firstOK) != monitorPingBurst || lookups.Load() != 1 || !slices.Equal(dialed, wantFirstDialed) {
+		t.Fatalf("expected 5 literal public IP dials with 1 lookup, got ok=%v sent=%d lookups=%d dialed=%v", firstOK, firstSent, lookups.Load(), dialed)
 	}
+	secondOK, secondSent := tcpPingMonitorBurstWith(context.Background(), "rebind.example:443", monitorPingBurst, 0, rebindLookup, fakeDial)
+	if secondSent != monitorPingBurst || len(secondOK) != 0 || len(dialed) != monitorPingBurst {
+		t.Fatalf("expected rebound private answer to be rejected without dialing, got ok=%v sent=%d dialed=%v", secondOK, secondSent, dialed)
+	}
+}
+
+func TestMonitorTCPPingDialTimeoutAndErrors(t *testing.T) {
+	lookup := func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("1.1.1.1")}, nil
+	}
+
+	t.Run("first SYN succeeds in 150ms", func(t *testing.T) {
+		dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+			timer := time.NewTimer(150 * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+				c1, c2 := net.Pipe()
+				_ = c2.Close()
+				return c1, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		okMs, sent := tcpPingMonitorBurstWith(context.Background(), "1.1.1.1:443", 1, 0, lookup, dial)
+		ms, lost := summarizePingBurst(okMs, sent)
+		if sent != 1 || lost != 0 || ms < 120 || ms > 500 {
+			t.Fatalf("expected ~150ms latency with 0 loss, got ms=%d sent=%d lost=%d", ms, sent, lost)
+		}
+	})
+
+	t.Run("dial blocking 1.2s for SYN retransmit counts as loss", func(t *testing.T) {
+		var observedDeadline time.Duration
+		dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+			if dl, ok := ctx.Deadline(); ok {
+				observedDeadline = time.Until(dl)
+			}
+			timer := time.NewTimer(1200 * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+				c1, c2 := net.Pipe()
+				_ = c2.Close()
+				return c1, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		start := time.Now()
+		okMs, sent := tcpPingMonitorBurstWith(context.Background(), "1.1.1.1:443", 1, 0, lookup, dial)
+		elapsed := time.Since(start)
+		ms, lost := summarizePingBurst(okMs, sent)
+		if ms != -1 || sent != 1 || lost != 1 {
+			t.Fatalf("expected -1/1/1 on 1.2s delayed dial, got ms=%d sent=%d lost=%d", ms, sent, lost)
+		}
+		if observedDeadline <= 0 || observedDeadline > 1100*time.Millisecond {
+			t.Fatalf("expected per-dial deadline around 1000ms, got %v", observedDeadline)
+		}
+		if elapsed > 1500*time.Millisecond {
+			t.Fatalf("expected timeout around 1000ms, took %v", elapsed)
+		}
+	})
+
+	t.Run("immediate dial error counts as loss", func(t *testing.T) {
+		dial := func(_ context.Context, _, _ string) (net.Conn, error) {
+			return nil, errors.New("connection refused")
+		}
+		okMs, sent := tcpPingMonitorBurstWith(context.Background(), "1.1.1.1:443", 1, 0, lookup, dial)
+		ms, lost := summarizePingBurst(okMs, sent)
+		if ms != -1 || sent != 1 || lost != 1 {
+			t.Fatalf("expected -1/1/1 on dial error, got ms=%d sent=%d lost=%d", ms, sent, lost)
+		}
+	})
+}
+
+func TestMonitorTCPPingBurst(t *testing.T) {
+	t.Run("5 probes all succeed with averaged latency", func(t *testing.T) {
+		delays := []time.Duration{
+			100 * time.Millisecond,
+			110 * time.Millisecond,
+			120 * time.Millisecond,
+			130 * time.Millisecond,
+			140 * time.Millisecond,
+		}
+		var idx atomic.Int32
+		var lookups atomic.Int32
+		lookup := func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+			lookups.Add(1)
+			return []netip.Addr{netip.MustParseAddr("1.1.1.1")}, nil
+		}
+		dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+			i := int(idx.Add(1) - 1)
+			timer := time.NewTimer(delays[i])
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+				c1, c2 := net.Pipe()
+				_ = c2.Close()
+				return c1, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		okMs, sent := tcpPingMonitorBurstWith(context.Background(), "burst.example:443", monitorPingBurst, 5*time.Millisecond, lookup, dial)
+		ms, lost := summarizePingBurst(okMs, sent)
+		if sent != 5 || lost != 0 || len(okMs) != 5 {
+			t.Fatalf("expected sent=5 lost=0, got sent=%d lost=%d okMs=%v", sent, lost, okMs)
+		}
+		if ms < 110 || ms > 165 {
+			t.Fatalf("expected avg around 120ms, got %d (okMs=%v)", ms, okMs)
+		}
+		if lookups.Load() != 1 {
+			t.Fatalf("expected exactly 1 DNS lookup per burst, got %d", lookups.Load())
+		}
+		// Verify exact rounding helper on deterministic latencies [100,110,120,130,140] -> 120.
+		if exactMs, exactLost := summarizePingBurst([]int{100, 110, 120, 130, 140}, 5); exactMs != 120 || exactLost != 0 {
+			t.Fatalf("summarizePingBurst exact = (%d, %d), want (120, 0)", exactMs, exactLost)
+		}
+	})
+
+	t.Run("2nd and 4th probes block 1.2s and count as loss", func(t *testing.T) {
+		var idx atomic.Int32
+		lookup := func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("1.1.1.1")}, nil
+		}
+		dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+			n := int(idx.Add(1))
+			d := 40 * time.Millisecond
+			if n == 2 || n == 4 {
+				d = 1200 * time.Millisecond
+			}
+			timer := time.NewTimer(d)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+				c1, c2 := net.Pipe()
+				_ = c2.Close()
+				return c1, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		okMs, sent := tcpPingMonitorBurstWith(context.Background(), "1.1.1.1:443", monitorPingBurst, 10*time.Millisecond, lookup, dial)
+		ms, lost := summarizePingBurst(okMs, sent)
+		if sent != 5 || lost != 2 || len(okMs) != 3 {
+			t.Fatalf("expected sent=5 lost=2 len(okMs)=3, got sent=%d lost=%d okMs=%v", sent, lost, okMs)
+		}
+		wantAvg := int(math.Round(float64(okMs[0]+okMs[1]+okMs[2]) / 3.0))
+		if ms != wantAvg {
+			t.Fatalf("expected avg %d of surviving probes %v, got %d", wantAvg, okMs, ms)
+		}
+	})
+
+	t.Run("all 5 probes fail immediately", func(t *testing.T) {
+		var calls atomic.Int32
+		lookup := func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("1.1.1.1")}, nil
+		}
+		dial := func(_ context.Context, _, _ string) (net.Conn, error) {
+			calls.Add(1)
+			return nil, errors.New("connection refused")
+		}
+		okMs, sent := tcpPingMonitorBurstWith(context.Background(), "1.1.1.1:443", monitorPingBurst, 5*time.Millisecond, lookup, dial)
+		ms, lost := summarizePingBurst(okMs, sent)
+		if sent != 5 || lost != 5 || ms != -1 || calls.Load() != 5 {
+			t.Fatalf("expected sent=5 lost=5 ms=-1 calls=5, got sent=%d lost=%d ms=%d calls=%d", sent, lost, ms, calls.Load())
+		}
+	})
+
+	t.Run("DNS failure reports sent=5 lost=5 ms=-1 with single lookup", func(t *testing.T) {
+		var lookups atomic.Int32
+		var dials atomic.Int32
+		lookup := func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+			lookups.Add(1)
+			return nil, errors.New("no such host")
+		}
+		dial := func(_ context.Context, _, _ string) (net.Conn, error) {
+			dials.Add(1)
+			return nil, errors.New("should not dial")
+		}
+		okMs, sent := tcpPingMonitorWith(context.Background(), "nxdomain.example:443", lookup, dial)
+		ms, lost := summarizePingBurst(okMs, sent)
+		if sent != 5 || lost != 5 || ms != -1 || lookups.Load() != 1 || dials.Load() != 0 {
+			t.Fatalf("expected sent=5 lost=5 ms=-1 lookups=1 dials=0, got sent=%d lost=%d ms=%d lookups=%d dials=%d", sent, lost, ms, lookups.Load(), dials.Load())
+		}
+	})
+
+	t.Run("context cancelled on 3rd probe produces no result", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		var calls atomic.Int32
+		lookup := func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("1.1.1.1")}, nil
+		}
+		dial := func(_ context.Context, _, _ string) (net.Conn, error) {
+			if calls.Add(1) == 3 {
+				cancel()
+				return nil, context.Canceled
+			}
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		}
+		runner := newMonitorPingRunner(func(c context.Context, target string) ([]int, int) {
+			return tcpPingMonitorBurstWith(c, target, monitorPingBurst, 5*time.Millisecond, lookup, dial)
+		})
+		done := make(chan struct{})
+		go func() {
+			runner.loopTask(ctx, shared.PingTask{ID: "t-cancel", Target: "1.1.1.1:443", IntervalSeconds: 30})
+			close(done)
+		}()
+		<-done
+		if got := runner.drain(); len(got) != 0 {
+			t.Fatalf("expected no partial result when cancelled mid-burst, got %+v", got)
+		}
+	})
+
+	t.Run("hostname resolved once across all 5 probes", func(t *testing.T) {
+		var lookups atomic.Int32
+		var dials atomic.Int32
+		lookup := func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+			lookups.Add(1)
+			return []netip.Addr{netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("1.0.0.1")}, nil
+		}
+		dial := func(_ context.Context, _, _ string) (net.Conn, error) {
+			dials.Add(1)
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		}
+		okMs, sent := tcpPingMonitorBurstWith(context.Background(), "one-dns.example:443", monitorPingBurst, 5*time.Millisecond, lookup, dial)
+		if sent != 5 || len(okMs) != 5 || lookups.Load() != 1 || dials.Load() != 5 {
+			t.Fatalf("expected 1 lookup and 5 dials, got sent=%d ok=%d lookups=%d dials=%d", sent, len(okMs), lookups.Load(), dials.Load())
+		}
+	})
 }

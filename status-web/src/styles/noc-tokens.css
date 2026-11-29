@@ -1,30 +1,40 @@
 /* Shared NOC telemetry design tokens (unified across Status Cards & Topology Big Screen) */
 
 :root {
-  --noc-page-bg: #eef4fb;
-  --noc-surface: rgba(255, 255, 255, 0.75);
-  --noc-surface-solid: #ffffff;
-  --noc-surface-elev: rgba(255, 255, 255, 0.88);
-  --noc-surface-overlay: rgba(255, 255, 255, 0.6);
-  --noc-surface-subtle: rgba(3, 105, 161, 0.045);
+  --noc-page-bg: #dde3eb;
+  --noc-shell-bg: #ecf0f5;
+  --noc-top-bg: #e6eaf0;
+  --noc-kpi-bg: #ffffff;
+  --noc-res-bg: #f3f5f8;
+  --noc-filter-bg: #eef1f5;
+  --noc-kpi-sep: #e3e8ee;
+  --noc-surface: #f2f5f8;
+  --noc-surface-solid: #f2f5f8;
+  --noc-surface-elev: #f2f5f8;
+  --noc-surface-overlay: rgba(240, 243, 247, 0.9);
+  --noc-surface-subtle: #e5eaf0;
 
-  --noc-border: rgba(3, 105, 161, 0.16);
-  --noc-border-hover: rgba(3, 105, 161, 0.38);
-  --noc-divider: rgba(3, 105, 161, 0.14);
+  --noc-border: #cad3de;
+  --noc-border-hover: #aebcca;
+  --noc-divider: #d3dbe4;
 
-  --noc-text-primary: #0f172a;
-  --noc-text-secondary: #334155;
-  --noc-text-muted: #5f7d9e;
-  --noc-text-dim: #6b86a6;
+  --noc-text-primary: #1c2533;
+  --noc-text-secondary: #3c4757;
+  --noc-text-muted: #505c6e;
+  --noc-text-dim: #657284;
 
-  --noc-accent: #0369a1;
-  --noc-up: #0369a1;
+  --noc-accent: #0284c7;
+  --noc-up: #0284c7;
   --noc-down: #059669;
   --noc-ok: #059669;
   --noc-warn: #d97706;
   --noc-error: #dc2626;
-  --noc-offline: #94a3b8;
-  --noc-track: rgba(3, 105, 161, 0.1);
+  --noc-offline: #8c98a8;
+  --noc-track: #d4dce5;
+
+  --noc-shadow-card: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --noc-shadow-shell: 0 1px 0 #cad3de, 0 6px 14px -10px rgba(15, 23, 42, 0.22);
+  --noc-ping-ok: #bdd0e2;
 
   --noc-font-mono:
     ui-monospace,
@@ -38,6 +48,12 @@
 
 :root[data-theme="dark"] {
   --noc-page-bg: #050b16;
+  --noc-shell-bg: #050b16;
+  --noc-top-bg: #050b16;
+  --noc-kpi-bg: #050b16;
+  --noc-res-bg: #050b16;
+  --noc-filter-bg: #050b16;
+  --noc-kpi-sep: rgba(56, 189, 248, 0.14);
   --noc-surface: #0a1526;
   --noc-surface-solid: #0a1526;
   --noc-surface-elev: #0d1a30;
@@ -61,4 +77,7 @@
   --noc-error: #f43f5e;
   --noc-offline: #64748b;
   --noc-track: rgba(56, 189, 248, 0.1);
+
+  --noc-shadow-card: none;
+  --noc-shadow-shell: none;
 }

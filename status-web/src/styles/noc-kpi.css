@@ -9,8 +9,17 @@
   gap: 12px;
   padding: 0 16px;
   min-height: 54px;
-  border-bottom: 1px solid var(--noc-divider);
-  background: var(--noc-page-bg);
+  border-bottom: 1px solid var(--noc-kpi-sep);
+  background: var(--noc-kpi-bg);
+}
+
+/* On Topology view, NocKpiStrip is the bottom edge of the upper shell */
+.topoStage > .nocKpiStrip {
+  box-shadow: var(--noc-shadow-shell);
+}
+
+:root:not([data-theme="dark"]) .topoStage > .nocKpiStrip {
+  border-bottom-color: transparent;
 }
 
 .nocKpiCells {
@@ -27,7 +36,7 @@
   justify-content: center;
   gap: 2px;
   padding: 6px 16px;
-  border-right: 1px solid var(--noc-divider);
+  border-right: 1px solid var(--noc-kpi-sep);
   min-width: 0;
 }
 
@@ -75,6 +84,10 @@
 .nocKpiStripValue.is-sub {
   font-size: 17px;
   font-weight: 500;
+  color: var(--noc-text-primary);
+}
+
+:root[data-theme="dark"] .nocKpiStripValue.is-sub {
   color: var(--noc-text-secondary);
 }
 
@@ -105,6 +118,12 @@
   font-size: 11px;
   font-weight: 500;
   margin-left: 3px;
+  color: var(--noc-text-dim);
+  opacity: 1;
+}
+
+:root[data-theme="dark"] .nocKpiStripUnit {
+  color: inherit;
   opacity: 0.8;
 }
 
@@ -118,22 +137,38 @@
   }
 }
 
-@media (max-width: 780px) {
+@media (max-width: 779px) {
   .nocKpiStrip {
-    flex-wrap: wrap;
     padding: 0 12px;
     gap: 0;
     min-height: 0;
+    overflow: hidden;
   }
 
   .nocKpiCells {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     width: 100%;
-    overflow-x: auto;
+    overflow: hidden;
   }
 
   .nocKpiStripCell {
-    padding: 5px 10px;
-    flex: 1 0 auto;
+    padding: 6px 8px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .nocKpiStripCell:first-child {
+    padding-left: 0;
+  }
+
+  .nocKpiStripCell:nth-child(3) {
+    border-right: 0;
+    padding-right: 0;
+  }
+
+  .nocKpiStripCell.is-extra {
+    display: none;
   }
 
   .nocKpiStripCell.is-wide {
@@ -147,10 +182,48 @@
   }
 
   .nocKpiStripMetric {
-    min-width: 68px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .nocKpiStripValue {
-    font-size: 15px;
+    font-size: 14.5px;
+  }
+}
+
+@media (max-width: 440px) {
+  .nocKpiStrip {
+    padding: 0 10px;
+  }
+}
+
+/* Landscape mobile (e.g. 844x390): keep total shell chrome <= 110px */
+@media (max-height: 480px) {
+  .nocKpiStrip {
+    min-height: 40px;
+    height: 40px;
+    padding: 0 12px;
+  }
+
+  .nocKpiStripCell {
+    padding: 3px 10px;
+    gap: 1px;
+  }
+
+  .nocKpiStripCell .nocSparkline {
+    display: none;
+  }
+
+  .nocKpiStripLabel {
+    font-size: 10px;
+  }
+
+  .nocKpiStripValue {
+    font-size: 14px;
+    line-height: 1.1;
+  }
+
+  .nocKpiStripDenom {
+    font-size: 12px;
   }
 }

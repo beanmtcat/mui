@@ -47,7 +47,7 @@
   justify-content: space-between;
   gap: 12px;
   border-bottom: 1px solid var(--noc-divider);
-  background: var(--noc-page-bg);
+  background: var(--noc-top-bg);
 }
 
 .nocTopBarLeft {
@@ -98,11 +98,15 @@
   font-family: var(--noc-font-mono);
   font-size: 11px;
   letter-spacing: 0.12em;
-  color: #5f7d9e;
+  color: var(--noc-text-muted);
   white-space: nowrap;
   padding-left: 8px;
   border-left: 1px solid var(--noc-divider);
   flex-shrink: 0;
+}
+
+:root[data-theme="dark"] .nocTopBarSub {
+  color: #5f7d9e;
 }
 
 .nocTopBarRight {
@@ -226,10 +230,12 @@
 }
 
 .nocCardsContainer {
+  position: relative;
+  z-index: 1;
   max-width: 1760px;
   width: 100%;
   margin: 0 auto;
-  padding: 0 16px 24px;
+  padding: 12px 16px 24px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -248,7 +254,7 @@
   justify-content: space-between;
   gap: 12px;
   border-top: 1px solid var(--noc-divider);
-  background: var(--noc-page-bg);
+  background: var(--noc-top-bg);
   font-family: var(--noc-font-mono);
   font-size: 11px;
   color: var(--noc-text-dim);
@@ -363,7 +369,7 @@
   }
 
   .nocCardsContainer {
-    padding: 0 12px 20px;
+    padding: 12px 12px 20px;
   }
 
   .nocStatusBar {
@@ -406,11 +412,40 @@
   }
 
   .nocCardsContainer {
-    padding: 0 10px 18px;
+    padding: 12px 10px 18px;
   }
 
   .nocStatusBar {
     padding: 0 10px;
     font-size: 10.5px;
+  }
+}
+
+/* Landscape mobile (e.g. 844x390): compress top bar + KPI + status bar <= 110px so map >= 260px */
+@media (max-height: 480px) {
+  .nocTopBar {
+    height: 34px;
+    padding: 0 12px;
+  }
+
+  .nocTopBarTitle {
+    font-size: 13px;
+  }
+
+  .nocViewSwitch button {
+    height: 22px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  .nocIconBtn {
+    width: 24px;
+    height: 24px;
+  }
+
+  .nocStatusBar {
+    height: 24px;
+    padding: 0 12px;
+    font-size: 10px;
   }
 }

@@ -697,10 +697,16 @@ type PingTask struct {
 	IntervalSeconds int    `json:"intervalSeconds"`
 }
 
+// PingResult reports one probe cycle for a ping task.
+// Current agents send a 5-packet sequential burst per cycle (200ms gap, 1s per-probe
+// timeout; RTT >= 1s is counted as packet loss). Legacy agents omit Sent/Lost (Sent == 0)
+// and are ingested as a single-packet probe for backwards compatibility.
 type PingResult struct {
 	TaskID string    `json:"taskId"`
 	At     time.Time `json:"at"`
-	Ms     int       `json:"ms"`
+	Ms     int       `json:"ms"`             // average RTT of the successful probes in this burst; -1 when all were lost
+	Sent   int       `json:"sent,omitempty"` // probes sent in this burst; 0/absent = legacy agent, ingested as one probe
+	Lost   int       `json:"lost,omitempty"` // probes lost in this burst
 }
 
 type MonitorRequest struct {

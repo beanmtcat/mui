@@ -66,12 +66,14 @@ export function StatusShell({
   const isTranslucent = isBgActive && clampedOpacity < 100;
   const surfaceAlpha = Math.min(96, clampedOpacity + 8);
   const bgScale = clampedBlur > 0 ? (1 + clampedBlur * 0.006).toFixed(3) : "1";
+  const cardBlur = clampedBlur > 0 ? clampedBlur : 12;
 
   const pageStyle: CSSProperties | undefined = isBgActive
     ? ({
         "--status-card-alpha": `${clampedOpacity}%`,
         "--status-surface-alpha": `${surfaceAlpha}%`,
         "--status-bg-blur": `${clampedBlur}px`,
+        "--status-card-blur": `${cardBlur}px`,
         "--status-bg-scale": bgScale,
       } as CSSProperties)
     : undefined;

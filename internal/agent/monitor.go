@@ -174,10 +174,10 @@ type monitorPingRunner struct {
 	mu      sync.Mutex
 	tasks   map[string]runningPingTask
 	results []shared.PingResult
-	pingFn  func(context.Context, string) int
+	pingFn  func(context.Context, string) ([]int, int)
 }
 
-func newMonitorPingRunner(pingFn func(context.Context, string) int) *monitorPingRunner {
+func newMonitorPingRunner(pingFn func(context.Context, string) ([]int, int)) *monitorPingRunner {
 	if pingFn == nil {
 		pingFn = tcpPingMonitor
 	}
@@ -234,14 +234,17 @@ func (r *monitorPingRunner) update(parent context.Context, list []shared.PingTas
 
 func (r *monitorPingRunner) loopTask(ctx context.Context, spec shared.PingTask) {
 	runOnce := func() {
-		ms := r.pingFn(ctx, spec.Target)
-		if ctx.Err() != nil {
+		okMs, sent := r.pingFn(ctx, spec.Target)
+		if ctx.Err() != nil || sent <= 0 {
 			return
 		}
+		ms, lost := summarizePingBurst(okMs, sent)
 		r.record(shared.PingResult{
 			TaskID: spec.ID,
 			At:     time.Now().UTC(),
 			Ms:     ms,
+			Sent:   sent,
+			Lost:   lost,
 		})
 	}
 	runOnce()
@@ -416,23 +419,60 @@ func resolveMonitorTCPTarget(ctx context.Context, target string, lookup func(con
 	return addresses, nil
 }
 
-func tcpPingMonitorWith(
+const (
+	// Each probe cycle sends 5 sequential TCP probes separated by 200ms (never
+	// concurrent, to avoid looking like a port scan). Each probe times out at 1s
+	// (below Linux's ~1s initial SYN retransmission timeout), so a dropped initial
+	// SYN or genuine RTT >= 1s is recorded as packet loss rather than a ~1s spike.
+	// Worst-case burst duration: 5 * 1s + 4 * 0.2s = 5.8s (plus bounded DNS lookup),
+	// well inside the 30s minimum cycle interval.
+	monitorPingBurst           = 5
+	monitorPingBurstGap        = 200 * time.Millisecond
+	monitorTCPPingDialTimeout  = 1000 * time.Millisecond
+	monitorTCPPingTotalTimeout = 3 * time.Second
+)
+
+func summarizePingBurst(okMs []int, sent int) (ms, lost int) {
+	if sent <= 0 {
+		return -1, 0
+	}
+	okCount := len(okMs)
+	if okCount > sent {
+		okCount = sent
+	}
+	lost = sent - okCount
+	if okCount == 0 {
+		return -1, sent
+	}
+	var sum int64
+	for _, v := range okMs[:okCount] {
+		if v < 0 {
+			v = 0
+		}
+		sum += int64(v)
+	}
+	return int(math.Round(float64(sum) / float64(okCount))), lost
+}
+
+func tcpPingAddressesOnce(
 	ctx context.Context,
-	target string,
-	lookup func(context.Context, string, string) ([]netip.Addr, error),
+	addresses []string,
 	dial func(context.Context, string, string) (net.Conn, error),
 ) int {
-	call, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	addresses, err := resolveMonitorTCPTarget(call, target, lookup)
-	if err != nil {
-		return -1
-	}
+	probeCtx, probeCancel := context.WithTimeout(ctx, monitorTCPPingDialTimeout)
+	defer probeCancel()
 	for _, address := range addresses {
+		if probeCtx.Err() != nil {
+			break
+		}
 		start := time.Now()
-		conn, err := dial(call, "tcp", address)
+		conn, err := dial(probeCtx, "tcp", address)
+		timedOut := probeCtx.Err() != nil
 		if err == nil {
 			_ = conn.Close()
+			if timedOut {
+				continue
+			}
 			ms := int(time.Since(start).Milliseconds())
 			if ms < 0 {
 				ms = 0
@@ -443,6 +483,63 @@ func tcpPingMonitorWith(
 	return -1
 }
 
-func tcpPingMonitor(ctx context.Context, target string) int {
+func tcpPingMonitorBurstWith(
+	ctx context.Context,
+	target string,
+	burst int,
+	gap time.Duration,
+	lookup func(context.Context, string, string) ([]netip.Addr, error),
+	dial func(context.Context, string, string) (net.Conn, error),
+) ([]int, int) {
+	if burst <= 0 {
+		burst = monitorPingBurst
+	}
+	if ctx.Err() != nil {
+		return nil, 0
+	}
+	dnsCtx, dnsCancel := context.WithTimeout(ctx, monitorTCPPingTotalTimeout)
+	addresses, err := resolveMonitorTCPTarget(dnsCtx, target, lookup)
+	dnsCancel()
+	if ctx.Err() != nil {
+		return nil, 0
+	}
+	if err != nil {
+		return nil, burst
+	}
+	okMs := make([]int, 0, burst)
+	for i := 0; i < burst; i++ {
+		if i > 0 && gap > 0 {
+			timer := time.NewTimer(gap)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, 0
+			case <-timer.C:
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, 0
+		}
+		ms := tcpPingAddressesOnce(ctx, addresses, dial)
+		if ctx.Err() != nil {
+			return nil, 0
+		}
+		if ms >= 0 {
+			okMs = append(okMs, ms)
+		}
+	}
+	return okMs, burst
+}
+
+func tcpPingMonitorWith(
+	ctx context.Context,
+	target string,
+	lookup func(context.Context, string, string) ([]netip.Addr, error),
+	dial func(context.Context, string, string) (net.Conn, error),
+) ([]int, int) {
+	return tcpPingMonitorBurstWith(ctx, target, monitorPingBurst, monitorPingBurstGap, lookup, dial)
+}
+
+func tcpPingMonitor(ctx context.Context, target string) ([]int, int) {
 	return tcpPingMonitorWith(ctx, target, net.DefaultResolver.LookupNetIP, (&net.Dialer{}).DialContext)
 }

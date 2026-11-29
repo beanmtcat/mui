@@ -21,7 +21,7 @@
   overflow: hidden;
   border-radius: 8px;
   border: 1px solid var(--noc-border);
-  background: rgba(255, 255, 255, 0.88);
+  background: var(--noc-surface-overlay);
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   color: var(--noc-text-primary);

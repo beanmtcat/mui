@@ -1,16 +1,33 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { latencyHeatColor, lossHeatColor, pingTone } from "../monitor/monitorTone";
 import type { PublicPingBucket, PublicPingLine } from "../monitor/types";
 
-// The reference theme shows 18 bars; the API may send up to 30 minute buckets.
-const PING_SLOT_COUNT = 18;
+const PING_SLOT_COUNT = 30;
+const PING_COMPACT_SLOT_COUNT = 24;
+const MINUTE_MS = 60_000;
+// 2 columns separated by 12px gap; at 30 slots with 1px gap (29px total gaps),
+// per-slot width drops below 3px when each column is narrower than 30*3 + 29 = 119px.
+const COMPACT_STRIP_THRESHOLD_PX = 119 * 2 + 12;
 
-function formatBucketTime(iso: string): string {
-  const date = new Date(iso);
+export type PingTimeSlot = {
+  minuteMs: number;
+  timeLabel: string;
+  bucket: PublicPingBucket | null;
+};
+
+function formatMinuteTime(ms: number): string {
+  const date = new Date(ms);
   if (Number.isNaN(date.getTime())) return "--:--";
   const hh = date.getHours().toString().padStart(2, "0");
   const mm = date.getMinutes().toString().padStart(2, "0");
   return `${hh}:${mm}`;
+}
+
+function floorMinuteMs(iso: string | undefined): number | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  return Math.floor(ms / MINUTE_MS) * MINUTE_MS;
 }
 
 function formatLossPercent(loss: number): string {
@@ -18,6 +35,59 @@ function formatLossPercent(loss: number): string {
   if (loss >= 10) return `${Math.round(loss)}%`;
   const rounded = Math.round(loss * 10) / 10;
   return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}%`;
+}
+
+/**
+ * Align ping buckets onto a fixed minute-by-minute timeline.
+ * Rightmost slot is floor(generatedAt) to the minute (falling back to the latest bucket minute);
+ * missing minutes are preserved as null slots rather than collapsed together.
+ */
+export function buildTimeAlignedSlots(
+  buckets: PublicPingBucket[] | undefined,
+  slotCount: number,
+  generatedAt?: string,
+): PingTimeSlot[] {
+  const byMinute = new Map<number, PublicPingBucket>();
+  let latestBucketMin: number | null = null;
+
+  if (buckets) {
+    for (const bucket of buckets) {
+      const m = floorMinuteMs(bucket.at);
+      if (m === null) continue;
+      byMinute.set(m, bucket);
+      if (latestBucketMin === null || m > latestBucketMin) {
+        latestBucketMin = m;
+      }
+    }
+  }
+
+  const genMin = floorMinuteMs(generatedAt);
+  let anchorMin = genMin ?? latestBucketMin;
+  if (anchorMin !== null && latestBucketMin !== null && latestBucketMin > anchorMin) {
+    anchorMin = latestBucketMin;
+  }
+  if (anchorMin === null) {
+    anchorMin = Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS;
+  }
+
+  const slots: PingTimeSlot[] = new Array(slotCount);
+  for (let i = 0; i < slotCount; i++) {
+    const minuteMs = anchorMin - (slotCount - 1 - i) * MINUTE_MS;
+    slots[i] = {
+      minuteMs,
+      timeLabel: formatMinuteTime(minuteMs),
+      bucket: byMinute.get(minuteMs) ?? null,
+    };
+  }
+  return slots;
+}
+
+function slotTooltipText(slot: PingTimeSlot): string {
+  if (!slot.bucket) {
+    return `${slot.timeLabel} 无数据`;
+  }
+  const { ms, loss } = slot.bucket;
+  return `${slot.timeLabel} · ${ms >= 0 ? `${Math.round(ms)} ms` : "超时"} · 丢包 ${formatLossPercent(loss)}`;
 }
 
 function LatencyClockIcon() {
@@ -63,33 +133,63 @@ function LossUnplugIcon() {
 
 type HoverTarget = {
   side: "latency" | "loss";
+  rowIdx: number;
   slotIndex: number;
 };
 
-function toSlots(buckets: PublicPingBucket[]): (PublicPingBucket | null)[] {
-  const recent = buckets.slice(-PING_SLOT_COUNT);
-  const emptyLead = PING_SLOT_COUNT - recent.length;
-  return Array.from({ length: PING_SLOT_COUNT }, (_, idx) =>
-    idx < emptyLead ? null : recent[idx - emptyLead],
+function useResponsiveSlotCount(stripRef: React.RefObject<HTMLDivElement | null>): number {
+  const [slotCount, setSlotCount] = useState(PING_SLOT_COUNT);
+
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const sync = (width: number) => {
+      if (width <= 0) return;
+      const next = width < COMPACT_STRIP_THRESHOLD_PX ? PING_COMPACT_SLOT_COUNT : PING_SLOT_COUNT;
+      setSlotCount((cur) => (cur === next ? cur : next));
+    };
+    sync(el.clientWidth);
+    const observer = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (typeof w === "number") sync(w);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [stripRef]);
+
+  return slotCount;
+}
+
+/** Several probe tasks: one row per task, latency on the left and loss on the right (both labeled). */
+function MultiPingStrip({
+  lines,
+  generatedAt,
+}: {
+  lines: PublicPingLine[];
+  generatedAt?: string;
+}) {
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const slotCount = useResponsiveSlotCount(stripRef);
+  const [hover, setHover] = useState<HoverTarget | null>(null);
+
+  const rows = useMemo(
+    () =>
+      lines.map((line) => {
+        const slots = buildTimeAlignedSlots(line.buckets, slotCount, generatedAt);
+        const latest = line.buckets.length > 0 ? line.buckets[line.buckets.length - 1] : undefined;
+        return { name: line.name, slots, latest };
+      }),
+    [lines, slotCount, generatedAt],
   );
-}
 
-function bucketTitle(bucket: PublicPingBucket): string {
-  return `${formatBucketTime(bucket.at)} · ${
-    bucket.ms >= 0 ? `${Math.round(bucket.ms)} ms` : "超时"
-  } · 丢包 ${formatLossPercent(bucket.loss)}`;
-}
+  const barsStyle = { "--ping-slots": slotCount } as CSSProperties;
 
-/** Several probe tasks: one row per task, latency on the left and loss on the
- *  right, like the reference theme's multi-carrier layout. */
-function MultiPingStrip({ lines }: { lines: PublicPingLine[] }) {
-  const rows = lines.map((line) => {
-    const slots = toSlots(line.buckets);
-    const latest = line.buckets[line.buckets.length - 1];
-    return { name: line.name, slots, latest };
-  });
   return (
-    <div className="monPingStrip monPingStripMulti">
+    <div
+      ref={stripRef}
+      className="monPingStrip monPingStripMulti"
+      onMouseLeave={() => setHover(null)}
+    >
       {(["latency", "loss"] as const).map((side) => (
         <div className="monPingColumn" key={side} aria-label={side === "latency" ? "延迟" : "丢包"}>
           {rows.map((row, rowIdx) => {
@@ -112,10 +212,27 @@ function MultiPingStrip({ lines }: { lines: PublicPingLine[] }) {
                   ? "var(--mon-latency-critical)"
                   : latencyHeatColor(latest.ms)
                 : lossHeatColor(Math.max(0, Math.min(100, latest.loss)));
+            const activeTipSlot =
+              hover && hover.side === side && hover.rowIdx === rowIdx
+                ? row.slots[hover.slotIndex]
+                : null;
             return (
               <div className="monPingRow" key={`${row.name}-${rowIdx}`} title={row.name}>
+                {activeTipSlot && hover && (
+                  <div
+                    className="monPingTooltip monTabular"
+                    role="status"
+                    style={{
+                      left: `clamp(58px, ${((hover.slotIndex + 0.5) / slotCount) * 100}%, calc(100% - 58px))`,
+                    }}
+                  >
+                    {slotTooltipText(activeTipSlot)}
+                  </div>
+                )}
                 <div className="monPingRowHead" data-side={side}>
-                  {side === "latency" && <span className="monPingName">{row.name}</span>}
+                  <span className="monPingName" title={row.name}>
+                    {row.name}
+                  </span>
                   <strong
                     className="monPingValue monTabular"
                     data-empty={!latest ? "true" : "false"}
@@ -125,25 +242,40 @@ function MultiPingStrip({ lines }: { lines: PublicPingLine[] }) {
                     {side === "latency" && latest && !failed && <small>ms</small>}
                   </strong>
                 </div>
-                <div className="monPingBars">
-                  {row.slots.map((bucket, idx) => {
-                    if (!bucket) {
-                      return <span key={idx} className="monPingBar" data-state="empty" aria-hidden="true" />;
+                <div className="monPingBars" style={barsStyle}>
+                  {row.slots.map((slot, idx) => {
+                    const isHovered = hover?.rowIdx === rowIdx && hover?.slotIndex === idx;
+                    const isDimmed = hover !== null && hover.rowIdx === rowIdx && !isHovered;
+                    if (!slot.bucket) {
+                      return (
+                        <span
+                          key={slot.minuteMs}
+                          className="monPingBar"
+                          data-state="empty"
+                          data-hovered={isHovered ? "true" : "false"}
+                          data-dimmed={isDimmed ? "true" : "false"}
+                          title={slotTooltipText(slot)}
+                          onMouseEnter={() => setHover({ side, rowIdx, slotIndex: idx })}
+                        />
+                      );
                     }
-                    const lost = bucket.ms < 0;
+                    const lost = slot.bucket.ms < 0;
                     const color = lost
                       ? "var(--mon-latency-critical)"
                       : side === "latency"
-                        ? latencyHeatColor(bucket.ms)
-                        : lossHeatColor(bucket.loss);
+                        ? latencyHeatColor(slot.bucket.ms)
+                        : lossHeatColor(slot.bucket.loss);
                     return (
                       <span
-                        key={bucket.at}
+                        key={slot.minuteMs}
                         className="monPingBar"
                         data-state={lost ? "failed" : "ok"}
+                        data-hovered={isHovered ? "true" : "false"}
+                        data-dimmed={isDimmed ? "true" : "false"}
                         data-tone={pingTone(color)}
                         style={{ backgroundColor: color }}
-                        title={bucketTitle(bucket)}
+                        title={slotTooltipText(slot)}
+                        onMouseEnter={() => setHover({ side, rowIdx, slotIndex: idx })}
                       />
                     );
                   })}
@@ -161,89 +293,60 @@ export const PingHealthStrip = memo(function PingHealthStrip({
   buckets,
   lines,
   showPing,
+  generatedAt,
 }: {
   buckets?: PublicPingBucket[];
   lines?: PublicPingLine[];
   showPing?: boolean;
+  generatedAt?: string;
 }) {
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const slotCount = useResponsiveSlotCount(stripRef);
   const [hover, setHover] = useState<HoverTarget | null>(null);
 
   const model = useMemo(() => {
-    if (!buckets || buckets.length === 0) return null;
-    const recent = buckets.slice(-PING_SLOT_COUNT);
-    const emptyLead = PING_SLOT_COUNT - recent.length;
-    const slots: (PublicPingBucket | null)[] = Array.from(
-      { length: PING_SLOT_COUNT },
-      (_, idx) => (idx < emptyLead ? null : recent[idx - emptyLead]),
-    );
-    const latest = recent[recent.length - 1];
-    const latestLoss = Math.max(0, Math.min(100, latest.loss));
+    const slots = buildTimeAlignedSlots(buckets, slotCount, generatedAt);
+    const hasData = Boolean(buckets && buckets.length > 0);
+    const latest = hasData && buckets ? buckets[buckets.length - 1] : undefined;
+    const latestLoss = latest ? Math.max(0, Math.min(100, latest.loss)) : 0;
     return {
       slots,
-      latencyText: latest.ms >= 0 ? `${Math.round(latest.ms)} ms` : "超时",
-      latencyColor:
-        latest.ms >= 0 ? latencyHeatColor(latest.ms) : "var(--mon-latency-critical)",
-      lossText: formatLossPercent(latestLoss),
-      lossColor: lossHeatColor(latestLoss),
+      hasData,
+      latencyText: !latest ? "—" : latest.ms >= 0 ? `${Math.round(latest.ms)} ms` : "超时",
+      latencyColor: !latest
+        ? undefined
+        : latest.ms >= 0
+          ? latencyHeatColor(latest.ms)
+          : "var(--mon-latency-critical)",
+      lossText: !latest ? "—" : formatLossPercent(latestLoss),
+      lossColor: !latest ? undefined : lossHeatColor(latestLoss),
     };
-  }, [buckets]);
+  }, [buckets, slotCount, generatedAt]);
 
   if (!showPing) {
     return null;
   }
 
   if (lines && lines.length > 1) {
-    return <MultiPingStrip lines={lines} />;
+    return <MultiPingStrip lines={lines} generatedAt={generatedAt} />;
   }
 
-  // No probe data yet: keep the row with empty bars so cards stay the same height.
-  if (!model) {
-    const emptyBars = Array.from({ length: PING_SLOT_COUNT }, (_, idx) => (
-      <span key={idx} className="monPingBar" data-state="empty" aria-hidden="true" />
-    ));
-    return (
-      <div className="monPingStrip">
-        <div className="monPingBlock">
-          <div className="monPingHead">
-            <span className="monPingLabel">
-              <LatencyClockIcon />
-              <span>延迟</span>
-            </span>
-            <strong className="monPingValue monTabular" data-empty="true">—</strong>
-          </div>
-          <div className="monPingBars">{emptyBars}</div>
-        </div>
-        <div className="monPingBlock">
-          <div className="monPingHead">
-            <span className="monPingLabel">
-              <LossUnplugIcon />
-              <span>丢包</span>
-            </span>
-            <strong className="monPingValue monTabular" data-empty="true">—</strong>
-          </div>
-          <div className="monPingBars">{emptyBars}</div>
-        </div>
-      </div>
-    );
-  }
+  const barsStyle = { "--ping-slots": slotCount } as CSSProperties;
 
   const renderTooltip = (side: "latency" | "loss") => {
     if (!hover || hover.side !== side) return null;
-    const bucket = model.slots[hover.slotIndex];
-    if (!bucket) return null;
-    const text = `${formatBucketTime(bucket.at)} · ${
-      bucket.ms >= 0 ? `${Math.round(bucket.ms)} ms` : "超时"
-    } · 丢包 ${formatLossPercent(bucket.loss)}`;
-    const left = `clamp(58px, ${((hover.slotIndex + 0.5) / PING_SLOT_COUNT) * 100}%, calc(100% - 58px))`;
+    const slot = model.slots[hover.slotIndex];
+    if (!slot) return null;
+    const left = `clamp(58px, ${((hover.slotIndex + 0.5) / slotCount) * 100}%, calc(100% - 58px))`;
     return (
       <div className="monPingTooltip monTabular" role="status" style={{ left }}>
-        {text}
+        {slotTooltipText(slot)}
       </div>
     );
   };
 
   return (
-    <div className="monPingStrip" onMouseLeave={() => setHover(null)}>
+    <div ref={stripRef} className="monPingStrip" onMouseLeave={() => setHover(null)}>
       <div className="monPingBlock">
         {renderTooltip("latency")}
         <div className="monPingHead">
@@ -251,36 +354,44 @@ export const PingHealthStrip = memo(function PingHealthStrip({
             <LatencyClockIcon />
             <span>延迟</span>
           </span>
-          <strong className="monPingValue monTabular" style={{ color: model.latencyColor }}>
+          <strong
+            className="monPingValue monTabular"
+            data-empty={!model.hasData ? "true" : "false"}
+            style={model.latencyColor ? { color: model.latencyColor } : undefined}
+          >
             {model.latencyText}
           </strong>
         </div>
-        <div className="monPingBars" aria-label="最近 18 分钟延迟">
-          {model.slots.map((bucket, idx) => {
-            if (!bucket) {
+        <div className="monPingBars" style={barsStyle} aria-label={`最近 ${slotCount} 分钟延迟`}>
+          {model.slots.map((slot, idx) => {
+            const isHovered = hover?.slotIndex === idx;
+            const isDimmed = hover !== null && !isHovered;
+            if (!slot.bucket) {
               return (
                 <span
-                  key={`lat-empty-${idx}`}
+                  key={`lat-${slot.minuteMs}`}
                   className="monPingBar"
                   data-state="empty"
-                  aria-hidden="true"
+                  data-hovered={isHovered ? "true" : "false"}
+                  data-dimmed={isDimmed ? "true" : "false"}
+                  title={slotTooltipText(slot)}
+                  onMouseEnter={() => setHover({ side: "latency", rowIdx: 0, slotIndex: idx })}
                 />
               );
             }
-            const failed = bucket.ms < 0;
-            const color = failed ? "var(--mon-latency-critical)" : latencyHeatColor(bucket.ms);
-            const isHovered = hover?.slotIndex === idx;
-            const isDimmed = hover !== null && !isHovered;
+            const failed = slot.bucket.ms < 0;
+            const color = failed ? "var(--mon-latency-critical)" : latencyHeatColor(slot.bucket.ms);
             return (
               <span
-                key={`lat-${bucket.at}`}
+                key={`lat-${slot.minuteMs}`}
                 className="monPingBar"
                 data-state={failed ? "failed" : "ok"}
                 data-hovered={isHovered ? "true" : "false"}
                 data-dimmed={isDimmed ? "true" : "false"}
                 data-tone={pingTone(color)}
                 style={{ backgroundColor: color }}
-                onMouseEnter={() => setHover({ side: "latency", slotIndex: idx })}
+                title={slotTooltipText(slot)}
+                onMouseEnter={() => setHover({ side: "latency", rowIdx: 0, slotIndex: idx })}
               />
             );
           })}
@@ -294,36 +405,44 @@ export const PingHealthStrip = memo(function PingHealthStrip({
             <LossUnplugIcon />
             <span>丢包</span>
           </span>
-          <strong className="monPingValue monTabular" style={{ color: model.lossColor }}>
+          <strong
+            className="monPingValue monTabular"
+            data-empty={!model.hasData ? "true" : "false"}
+            style={model.lossColor ? { color: model.lossColor } : undefined}
+          >
             {model.lossText}
           </strong>
         </div>
-        <div className="monPingBars" aria-label="最近 18 分钟丢包">
-          {model.slots.map((bucket, idx) => {
-            if (!bucket) {
+        <div className="monPingBars" style={barsStyle} aria-label={`最近 ${slotCount} 分钟丢包`}>
+          {model.slots.map((slot, idx) => {
+            const isHovered = hover?.slotIndex === idx;
+            const isDimmed = hover !== null && !isHovered;
+            if (!slot.bucket) {
               return (
                 <span
-                  key={`loss-empty-${idx}`}
+                  key={`loss-${slot.minuteMs}`}
                   className="monPingBar"
                   data-state="empty"
-                  aria-hidden="true"
+                  data-hovered={isHovered ? "true" : "false"}
+                  data-dimmed={isDimmed ? "true" : "false"}
+                  title={slotTooltipText(slot)}
+                  onMouseEnter={() => setHover({ side: "loss", rowIdx: 0, slotIndex: idx })}
                 />
               );
             }
-            const failed = bucket.ms < 0;
-            const color = failed ? "var(--mon-latency-critical)" : lossHeatColor(bucket.loss);
-            const isHovered = hover?.slotIndex === idx;
-            const isDimmed = hover !== null && !isHovered;
+            const failed = slot.bucket.ms < 0;
+            const color = failed ? "var(--mon-latency-critical)" : lossHeatColor(slot.bucket.loss);
             return (
               <span
-                key={`loss-${bucket.at}`}
+                key={`loss-${slot.minuteMs}`}
                 className="monPingBar"
                 data-state={failed ? "failed" : "ok"}
                 data-hovered={isHovered ? "true" : "false"}
                 data-dimmed={isDimmed ? "true" : "false"}
                 data-tone={pingTone(color)}
                 style={{ backgroundColor: color }}
-                onMouseEnter={() => setHover({ side: "loss", slotIndex: idx })}
+                title={slotTooltipText(slot)}
+                onMouseEnter={() => setHover({ side: "loss", rowIdx: 0, slotIndex: idx })}
               />
             );
           })}

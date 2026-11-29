@@ -22,6 +22,8 @@ export type TopologyPalette = {
   // Dot-matrix continents & near-field glow
   dot: string;
   dotRgb: RGBTuple;
+  dot2d: string;
+  dot2dRgb: RGBTuple;
   dotActive: string;
   dotActiveRgb: RGBTuple;
   dotActiveGlowRgb: RGBTuple;
@@ -70,6 +72,8 @@ const DARK_PALETTE: TopologyPalette = {
 
   dot: "rgba(125, 211, 252, 0.44)",
   dotRgb: [125, 211, 252],
+  dot2d: "rgba(125, 211, 252, 0.44)",
+  dot2dRgb: [125, 211, 252],
   dotActive: "#7dd3fc",
   dotActiveRgb: [125, 211, 252],
   dotActiveGlowRgb: [56, 189, 248],
@@ -104,44 +108,46 @@ const LIGHT_PALETTE: TopologyPalette = {
   theme: "light",
   useAdditive: false,
 
-  oceanStops: ["#cee0f4", "#e3eefa", "#cee0f4"],
-  canvasOcean: "#e3eefa",
-  oceanEmissive: "#dbe7f5",
-  oceanSpecular: "#94a3b8",
-  atmosphere: "#0284c7",
-  grid: "rgba(15, 23, 42, 0.032)",
-  equator: "rgba(2, 132, 199, 0.07)",
+  oceanStops: ["#d0d8e2", "#d3dbe5", "#d0d8e2"],
+  canvasOcean: "#dde3eb",
+  oceanEmissive: "#d3dbe5",
+  oceanSpecular: "#000000",
+  atmosphere: "#94a3b8",
+  grid: "rgba(15, 23, 42, 0.055)",
+  equator: "rgba(15, 23, 42, 0.085)",
 
-  dot: "rgba(124, 147, 181, 0.72)",
-  dotRgb: [124, 147, 181],
-  dotActive: "#0369a1",
-  dotActiveRgb: [3, 105, 161],
-  dotActiveGlowRgb: [3, 105, 161],
+  dot: "#7d8ca1",
+  dotRgb: [125, 140, 161],
+  dot2d: "#a3b1c2",
+  dot2dRgb: [163, 177, 194],
+  dotActive: "#0284c7",
+  dotActiveRgb: [2, 132, 199],
+  dotActiveGlowRgb: [2, 132, 199],
 
-  rail: "rgba(3, 105, 161, 0.40)",
-  railDim: "rgba(3, 105, 161, 0.10)",
-  railRgb: [3, 105, 161],
-  railDegraded: "rgba(180, 83, 9, 0.44)",
-  railDegradedDim: "rgba(180, 83, 9, 0.10)",
-  railDegradedRgb: [180, 83, 9],
+  rail: "rgba(2, 132, 199, 0.55)",
+  railDim: "rgba(2, 132, 199, 0.14)",
+  railRgb: [2, 132, 199],
+  railDegraded: "rgba(217, 119, 6, 0.55)",
+  railDegradedDim: "rgba(217, 119, 6, 0.14)",
+  railDegradedRgb: [217, 119, 6],
 
-  particleUp: "#0891b2",
-  particleUpRgb: [8, 145, 178],
+  particleUp: "#0284c7",
+  particleUpRgb: [2, 132, 199],
   particleDown: "#059669",
   particleDownRgb: [5, 150, 105],
   particleDegraded: "#d97706",
   particleDegradedRgb: [217, 119, 6],
 
-  down: "#be123c",
-  downBright: "#e11d48",
-  downRgb: [225, 29, 72],
+  down: "#dc2626",
+  downBright: "#ef4444",
+  downRgb: [220, 38, 38],
 
-  nodeOnline: "#0891b2",
-  nodeSelected: "#0c4a6e",
-  nodeOffline: "#94a3b8",
+  nodeOnline: "#0284c7",
+  nodeSelected: "#0369a1",
+  nodeOffline: "#a3adbb",
   nodeCore: "#ffffff",
-  pillarOnline: "#0891b2",
-  pillarSelected: "#0c4a6e",
+  pillarOnline: "#0284c7",
+  pillarSelected: "#0284c7",
 };
 
 export function getTopologyPalette(theme: StatusTheme): TopologyPalette {

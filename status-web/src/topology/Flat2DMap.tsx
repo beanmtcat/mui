@@ -9,8 +9,9 @@ import {
 } from "react";
 import { geoEquirectangular, geoInterpolate, geoPath } from "d3-geo";
 import type { StatusTheme } from "../theme";
+import { ArcChannelCard } from "./arcCard";
 import type { LocationCluster, Point } from "./geo";
-import type { GeoPoint, TopologyMapHandle } from "./Globe3DCanvas";
+import type { FitPointsOptions, GeoPoint, TopologyMapHandle } from "./Globe3DCanvas";
 import { worldFeatures } from "./landDots";
 import {
   arcPhaseSeed,
@@ -22,7 +23,7 @@ import {
   prefersReducedMotion,
   type RGBTuple,
 } from "./palette";
-import { arcStatusLabel, formatSpeedBps, type ResolvedTopologyArc } from "./types";
+import { formatSpeedBps, type ResolvedTopologyArc } from "./types";
 
 const FLAT_LON = 150; // Pacific-centered flat map matching MUI admin Globe.tsx
 const MIN_ZOOM = 1;
@@ -43,19 +44,31 @@ type Flat2DMapProps = {
   clusters: LocationCluster[];
   arcs: ResolvedTopologyArc[];
   selectedServerId: string;
+  pinnedArcId: string;
   showLatency: boolean;
   theme: StatusTheme;
+  suppressFloatingPinCard?: boolean;
   onSelectCluster: (cluster: LocationCluster) => void;
-  onSelectServer: (serverId: string) => void;
+  onPinArc: (arcId: string) => void;
+  onClearPinnedArc: () => void;
   onClearSelection: () => void;
 };
 
-type HoverTipState = {
-  x: number;
-  y: number;
-  line1: string;
-  line2: string;
-} | null;
+type HoverTipState =
+  | {
+      kind: "arc";
+      x: number;
+      y: number;
+      arc: ResolvedTopologyArc;
+    }
+  | {
+      kind: "node";
+      x: number;
+      y: number;
+      line1: string;
+      line2: string;
+    }
+  | null;
 
 type RectBox = { x: number; y: number; w: number; h: number };
 
@@ -270,11 +283,11 @@ function getThemeSprites(theme: StatusTheme): ThemeSpriteCache {
 
   const pal = getTopologyPalette(theme);
   const isLight = theme === "light";
-  const baseSprite = createDotSprite(pal.dot);
-  const tierAlphas = isLight ? [0.8, 0.9, 0.98] : [0.68, 0.85, 0.98];
+  const baseSprite = createDotSprite(pal.dot2d);
+  const tierAlphas = isLight ? [0.88, 0.94, 1.0] : [0.68, 0.85, 0.98];
   const tierMixes = [0.35, 0.7, 1.0];
   const tierSprites = tierMixes.map((mix, idx) => {
-    const [r, g, b] = lerpRgb(pal.dotRgb, pal.dotActiveRgb, mix);
+    const [r, g, b] = lerpRgb(pal.dot2dRgb, pal.dotActiveRgb, mix);
     return createDotSprite(`rgba(${r}, ${g}, ${b}, ${tierAlphas[idx]})`);
   }) as [HTMLCanvasElement, HTMLCanvasElement, HTMLCanvasElement];
 
@@ -295,10 +308,13 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
     clusters,
     arcs,
     selectedServerId,
+    pinnedArcId,
     showLatency,
     theme,
+    suppressFloatingPinCard = false,
     onSelectCluster,
-    onSelectServer,
+    onPinArc,
+    onClearPinnedArc,
     onClearSelection,
   },
   ref,
@@ -313,6 +329,7 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
   const bakedLandRef = useRef<BakedLandCache | null>(null);
   const interactingRef = useRef(false);
   const wheelSettleTimerRef = useRef<number | null>(null);
+  const hoveredArcIdRef = useRef("");
 
   const [size, setSize] = useState({ width: 960, height: 560 });
   const [zoom, setZoom] = useState(1.08);
@@ -362,7 +379,7 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
     return () => observer.disconnect();
   }, []);
 
-  // Measure HUD overlays (.topoDetailCard, .topoLegendTop, .topoTickerCard, .topoZoomBar) as obstacles
+  // Measure HUD overlays as obstacles (desktop + mobile)
   useEffect(() => {
     const measure = () => {
       const host = wrapRef.current;
@@ -370,7 +387,16 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
       if (!host || !viewport) return;
       const hostRect = host.getBoundingClientRect();
       const boxes: RectBox[] = [];
-      for (const sel of [".topoDetailCard", ".topoLegendTop", ".topoTickerCard", ".topoZoomBar"]) {
+      for (const sel of [
+        ".topoDetailCard",
+        ".topoLegendTop",
+        ".topoTickerCard",
+        ".topoZoomBar",
+        ".topoMobileDrawer",
+        ".topoMobileControls",
+        ".topoLegendToggleBtn",
+        ".topoLegendPopover",
+      ]) {
         const node = viewport.querySelector(sel);
         if (!node) continue;
         const r = node.getBoundingClientRect();
@@ -387,7 +413,7 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
     measure();
     const raf = window.requestAnimationFrame(measure);
     return () => window.cancelAnimationFrame(raf);
-  }, [selectedServerId, size]);
+  }, [selectedServerId, pinnedArcId, size]);
 
   const baseScale = useMemo(() => Math.min(size.width / (2 * Math.PI), size.height / Math.PI) * 1.04, [size]);
 
@@ -397,7 +423,8 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
       const halfSpanLon = Math.min(180, size.width / 2 / (scale * DEG));
       const maxLon = Math.max(0, 180 - halfSpanLon);
       const halfSpanLat = Math.min(85, size.height / 2 / (scale * DEG));
-      const maxLat = Math.max(0, 82 - halfSpanLat);
+      // Allow vertical headroom on narrow screens so mobile safe-viewport fitPoints can place points above bottom drawer
+      const maxLat = Math.max(size.width < 780 ? 50 : 0, 82 - halfSpanLat);
       return [
         Math.max(-maxLon, Math.min(maxLon, nextCenter[0])),
         Math.max(-maxLat, Math.min(maxLat, nextCenter[1])),
@@ -440,9 +467,12 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
       setCenter(clampCenter([relLon, clampLat(lat)], nextZoom));
       triggerRebake();
     },
-    fitPoints(points: GeoPoint[]) {
+    fitPoints(points: GeoPoint[], opts?: FitPointsOptions) {
       if (points.length === 0) return;
       const curSize = viewRef.current.size;
+      const isMobileView = curSize.width < 780;
+      const drawerOpen = Boolean(opts?.drawerOpen);
+
       const relLons = points.map((p) => wrapLon(p.lng - FLAT_LON));
       const lats = points.map((p) => clampLat(p.lat));
       const minLon = Math.min(...relLons);
@@ -450,12 +480,27 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
       const minLat = Math.min(...lats);
       const maxLat = Math.max(...lats);
 
-      const padLeft = Math.min(72, curSize.width * 0.08);
-      const padRight = curSize.width >= 900 ? 410 : 32;
-      const padTop = 76;
-      const padBottom = curSize.height >= 560 ? 156 : 56;
-      const usableW = Math.max(200, curSize.width - padLeft - padRight);
-      const usableH = Math.max(160, curSize.height - padTop - padBottom);
+      let padLeft = Math.min(72, curSize.width * 0.08);
+      let padRight = curSize.width >= 900 ? 410 : 32;
+      let padTop = 76;
+      let padBottom = curSize.height >= 560 ? 156 : 56;
+      if (isMobileView) {
+        padLeft = 22;
+        padRight = 22;
+        padTop = 52;
+        if (drawerOpen) {
+          const ratio = Math.min(0.7, Math.max(0.2, opts?.drawerRatio ?? 0.6));
+          const drawerEl = wrapRef.current?.parentElement?.querySelector(".topoMobileDrawer") as HTMLElement | null;
+          const measuredH = drawerEl && drawerEl.offsetHeight > 40 ? drawerEl.offsetHeight : 0;
+          const targetH = Math.round(curSize.height * ratio);
+          const reservedH = measuredH > 0 ? Math.min(targetH, measuredH) : targetH;
+          padBottom = reservedH + 12;
+        } else {
+          padBottom = 42;
+        }
+      }
+      const usableW = Math.max(120, curSize.width - padLeft - padRight);
+      const usableH = Math.max(100, curSize.height - padTop - padBottom);
 
       const dLon = Math.max(12, maxLon - minLon);
       const dLat = Math.max(10, maxLat - minLat);
@@ -593,22 +638,24 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
     ctx.clearRect(0, 0, bakeCssW, bakeCssH);
 
     const [gr, gg, gb] = palette.dotActiveGlowRgb;
-    for (const s of glowHubs) {
-      const gx = originX + overscan + s.relLon * pxPerDeg;
-      const gy = originY + overscan - s.lat * pxPerDeg;
-      const radiusPx = s.radiusDeg * pxPerDeg;
-      if (gx + radiusPx < 0 || gx - radiusPx > bakeCssW || gy + radiusPx < 0 || gy - radiusPx > bakeCssH) {
-        continue;
+    if (theme === "dark") {
+      for (const s of glowHubs) {
+        const gx = originX + overscan + s.relLon * pxPerDeg;
+        const gy = originY + overscan - s.lat * pxPerDeg;
+        const radiusPx = s.radiusDeg * pxPerDeg;
+        if (gx + radiusPx < 0 || gx - radiusPx > bakeCssW || gy + radiusPx < 0 || gy - radiusPx > bakeCssH) {
+          continue;
+        }
+        const grad = ctx.createRadialGradient(gx, gy, 0, gx, gy, radiusPx);
+        const peakA = 0.16 * s.boost;
+        grad.addColorStop(0, `rgba(${gr}, ${gg}, ${gb}, ${peakA.toFixed(3)})`);
+        grad.addColorStop(0.55, `rgba(${gr}, ${gg}, ${gb}, ${(peakA * 0.35).toFixed(3)})`);
+        grad.addColorStop(1, `rgba(${gr}, ${gg}, ${gb}, 0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(gx, gy, radiusPx, 0, TAU);
+        ctx.fill();
       }
-      const grad = ctx.createRadialGradient(gx, gy, 0, gx, gy, radiusPx);
-      const peakA = (theme === "dark" ? 0.16 : 0.1) * s.boost;
-      grad.addColorStop(0, `rgba(${gr}, ${gg}, ${gb}, ${peakA.toFixed(3)})`);
-      grad.addColorStop(0.55, `rgba(${gr}, ${gg}, ${gb}, ${(peakA * 0.35).toFixed(3)})`);
-      grad.addColorStop(1, `rgba(${gr}, ${gg}, ${gb}, 0)`);
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(gx, gy, radiusPx, 0, TAU);
-      ctx.fill();
     }
 
     const sprites = getThemeSprites(theme);
@@ -869,15 +916,25 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
     const ordered = [...raw].sort((a, b) => (b.priority !== a.priority ? b.priority - a.priority : a.y - b.y));
 
     const placed: RectBox[] = [...obstacles];
-    if (selectedServerId && !obstacles.some((b) => b.x > size.width * 0.55 && b.w > 260)) {
+    const isMobileView = size.width < 780;
+    if (selectedServerId && !isMobileView && !obstacles.some((b) => b.x > size.width * 0.55 && b.w > 260)) {
       placed.push({
         x: Math.max(0, size.width - 392),
         y: Math.max(0, size.height - 460),
         w: 392,
         h: 460,
       });
+    } else if (
+      isMobileView &&
+      (selectedServerId || pinnedArcId) &&
+      !obstacles.some((b) => b.y > size.height * 0.3 && b.w > size.width * 0.6)
+    ) {
+      const dh = Math.round(size.height * 0.6);
+      placed.push({ x: 0, y: size.height - dh - 6, w: size.width, h: dh + 6 });
     }
 
+    const maxVisibleLabels = isMobileView ? 6 : Number.POSITIVE_INFINITY;
+    let visibleCount = 0;
     const maxShift = 42;
     const layoutByKey = new Map<
       string,
@@ -885,9 +942,20 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
     >();
 
     for (const item of ordered) {
-      const w = estimateLabelWidth(item.cluster.label);
-      const h = 22;
+      const w = isMobileView ? Math.max(46, estimateLabelWidth(item.cluster.label) - 6) : estimateLabelWidth(item.cluster.label);
+      const h = isMobileView ? 19 : 22;
       const baseLy = item.y - h / 2;
+
+      if (visibleCount >= maxVisibleLabels && !item.isSelected) {
+        layoutByKey.set(item.cluster.key, {
+          lx: item.x + 10,
+          ly: baseLy,
+          lw: w,
+          lh: h,
+          showLabel: false,
+        });
+        continue;
+      }
 
       const xCandidates =
         item.x + 10 + w <= size.width - 8 ? [item.x + 10, item.x - 10 - w] : [item.x - 10 - w, item.x + 10];
@@ -921,6 +989,7 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
 
       if (chosen) {
         placed.push(chosen);
+        visibleCount += 1;
         layoutByKey.set(item.cluster.key, {
           lx: chosen.x,
           ly: chosen.y,
@@ -943,7 +1012,7 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
       const box = layoutByKey.get(item.cluster.key)!;
       return { ...item, ...box };
     });
-  }, [clusters, projParams, size, selectedServerId, connectedToFocus, obstacles]);
+  }, [clusters, projParams, size, selectedServerId, pinnedArcId, connectedToFocus, obstacles]);
 
   const projectedNodeRefs = useMemo<ProjectedNodeRef[]>(
     () =>
@@ -965,6 +1034,7 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
     sampledArcs,
     nodes: projectedNodeRefs,
     selectedServerId,
+    pinnedArcId,
     palette,
     reducedMotion,
   });
@@ -973,6 +1043,7 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
     sampledArcs,
     nodes: projectedNodeRefs,
     selectedServerId,
+    pinnedArcId,
     palette,
     reducedMotion,
   };
@@ -985,8 +1056,10 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
       sampledArcs: curArcs,
       nodes: curNodes,
       selectedServerId: focusId,
+      pinnedArcId: curPinnedId,
       palette: pal,
     } = flowStateRef.current;
+    const curHoverId = hoveredArcIdRef.current;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const cw = Math.max(1, Math.round(curSize.width * dpr));
@@ -1017,15 +1090,18 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
 
     // Pass 1: Always-lit subsea optical fiber rails + static dark-red 12%-gap fault rails
     ctx.globalCompositeOperation = "source-over";
+    const lightWidthMult = isLight ? 1.3 : 1.0;
     for (const item of curArcs) {
       const { arc, pts, sweepPeriodSec, seed } = item;
       const focused = !focusId || arc.from === focusId || arc.to === focusId;
+      const highlighted = arc.id === curHoverId || arc.id === curPinnedId;
 
       if (arc.status === "down") {
         // Static dark-red rail with 12% center gap (no particles, no sweep, no pulsing)
         const isSelectedFocus = Boolean(focusId && focused);
-        const strokeW = isSelectedFocus ? 2.2 : focused ? 1.6 : 1.1;
-        const opacity = isSelectedFocus ? 0.85 : focused ? 0.72 : 0.22;
+        const baseW = (isSelectedFocus ? 2.2 : focused ? 1.6 : 1.1) * lightWidthMult;
+        const strokeW = highlighted ? baseW * 1.5 : baseW;
+        const opacity = highlighted ? 0.9 : isSelectedFocus ? 0.85 : focused ? 0.72 : 0.22;
         const [r, g, b] = pal.downRgb;
         ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${opacity.toFixed(3)})`;
         ctx.lineWidth = strokeW;
@@ -1042,15 +1118,21 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
         continue;
       }
 
-      const railW = (1.0 + arc.intensity * 0.6) * (focused ? 1 : 0.68);
-      ctx.strokeStyle =
-        arc.status === "degraded"
-          ? focused
-            ? pal.railDegraded
-            : pal.railDegradedDim
-          : focused
-            ? pal.rail
-            : pal.railDim;
+      const baseRailW = (1.0 + arc.intensity * 0.6) * (focused ? 1 : 0.68) * lightWidthMult;
+      const railW = highlighted ? baseRailW * 1.5 : baseRailW;
+      if (highlighted) {
+        const [hr, hg, hb] = arc.status === "degraded" ? pal.railDegradedRgb : pal.railRgb;
+        ctx.strokeStyle = `rgba(${hr}, ${hg}, ${hb}, 0.9)`;
+      } else {
+        ctx.strokeStyle =
+          arc.status === "degraded"
+            ? focused
+              ? pal.railDegraded
+              : pal.railDegradedDim
+            : focused
+              ? pal.rail
+              : pal.railDim;
+      }
       ctx.lineWidth = railW;
       ctx.beginPath();
       ctx.moveTo(pts[0][0], pts[0][1]);
@@ -1058,16 +1140,16 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
       ctx.stroke();
 
       // Subtle internal optical fiber sweep (~12% arc width, 4-6s staggered, peak ~1.6x base rail)
-      if (animate) {
+      if (animate && !highlighted) {
         const cycleFrac = ((elapsedSec / sweepPeriodSec) + seed) % 1;
         const sweepCenter = -SWEEP_HALF_WIDTH + cycleFrac * (1 + SWEEP_HALF_WIDTH * 2);
         const segStart = Math.max(0, sweepCenter - SWEEP_HALF_WIDTH);
         const segEnd = Math.min(1, sweepCenter + SWEEP_HALF_WIDTH);
         if (segEnd - segStart > 0.004) {
           const baseRgb = arc.status === "degraded" ? pal.railDegradedRgb : pal.railRgb;
-          const tintRgb: RGBTuple = isLight ? [12, 74, 110] : [224, 242, 254];
+          const tintRgb: RGBTuple = isLight ? [2, 132, 199] : [224, 242, 254];
           const [sr, sg, sb] = lerpRgb(baseRgb, tintRgb, isLight ? 0.12 : 0.22);
-          const peakExtraAlpha = (focused ? 0.24 : 0.06); // 0.40 + 0.24 = 0.64 = 1.6x base rail
+          const peakExtraAlpha = focused ? 0.24 : 0.06; // 0.40 + 0.24 = 0.64 = 1.6x base rail
           ctx.lineWidth = railW;
           let prevPt = samplePolyline(pts, segStart);
           for (let s = 1; s <= SWEEP_SUBSEGMENTS; s++) {
@@ -1095,6 +1177,7 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
     const sprites = getThemeSprites(pal.theme);
     ctx.globalCompositeOperation = pal.useAdditive ? "lighter" : "source-over";
     const sampleBuf: [number, number, number, number] = [0, 0, 0, 0];
+    const particleRadiusMult = isLight ? 1.25 : 1.0;
 
     for (const item of curArcs) {
       const { arc, pts, normals, cumLen, arcLenPx, upCount, downCount, seed } = item;
@@ -1111,7 +1194,7 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
       }
       lanePhaseRef.current.set(arc.id, phase);
 
-      const alpha = focused ? 0.6 : 0.16;
+      const alpha = isLight ? (focused ? 0.95 : 0.24) : focused ? 0.6 : 0.16;
       ctx.globalAlpha = alpha;
 
       // Outbound lane (from -> to): cyan (or amber if degraded), offset +2.5px
@@ -1122,8 +1205,8 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
 
       if (effUpCount > 0) {
         const sprite = isDegraded ? sprites.particleDegraded : sprites.particleUp;
-        // Radius 1.0..1.2 CSS px (core occupies 0.62 of sprite radius -> draw size = r / 0.62 * 2)
-        const radius = 1.0 + arc.upIntensity * 0.2;
+        // Radius 1.0..1.2 CSS px in dark (1.25x in light)
+        const radius = (1.0 + arc.upIntensity * 0.2) * particleRadiusMult;
         const drawSize = (radius / 0.62) * 2;
         const half = drawSize / 2;
         for (let k = 0; k < effUpCount; k++) {
@@ -1138,7 +1221,7 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
       // Return lane (to -> from): green (or amber if degraded), offset -2.5px (only when directional)
       if (effDownCount > 0) {
         const sprite = isDegraded ? sprites.particleDegraded : sprites.particleDown;
-        const radius = 1.0 + arc.downIntensity * 0.2;
+        const radius = (1.0 + arc.downIntensity * 0.2) * particleRadiusMult;
         const drawSize = (radius / 0.62) * 2;
         const half = drawSize / 2;
         const revPhase = (phase + 0.37) % 1;
@@ -1153,19 +1236,21 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
     }
     ctx.globalAlpha = 1;
 
-    // Pass 3: Subtle online node breathing halo (2.4s sine cycle, pre-baked sprite -> zero per-frame gradient alloc)
-    ctx.globalCompositeOperation = pal.useAdditive ? "lighter" : "source-over";
-    for (const node of curNodes) {
-      if (!node.isOnline) continue;
-      if (node.x < -30 || node.x > curSize.width + 30 || node.y < -30 || node.y > curSize.height + 30) {
-        continue;
+    // Pass 3: Subtle online node breathing halo (dark only; light nodes use crisp white-bordered solid dots)
+    if (!isLight) {
+      ctx.globalCompositeOperation = pal.useAdditive ? "lighter" : "source-over";
+      for (const node of curNodes) {
+        if (!node.isOnline) continue;
+        if (node.x < -30 || node.x > curSize.width + 30 || node.y < -30 || node.y > curSize.height + 30) {
+          continue;
+        }
+        const wave = animate ? Math.sin((elapsedSec / 2.4) * TAU + node.seed * TAU) : 0;
+        const baseR = node.isSelected ? 13.5 : 10.0;
+        const r = baseR * (1 + 0.1 * wave);
+        const baseAlpha = 0.22 * (node.isSelected ? 1.25 : 1) * (node.isDimmed ? 0.25 : 1);
+        ctx.globalAlpha = baseAlpha * (1 + 0.16 * wave);
+        ctx.drawImage(sprites.nodeHalo, node.x - r, node.y - r, r * 2, r * 2);
       }
-      const wave = animate ? Math.sin((elapsedSec / 2.4) * TAU + node.seed * TAU) : 0;
-      const baseR = node.isSelected ? 13.5 : 10.0;
-      const r = baseR * (1 + 0.1 * wave);
-      const baseAlpha = (isLight ? 0.15 : 0.22) * (node.isSelected ? 1.25 : 1) * (node.isDimmed ? 0.25 : 1);
-      ctx.globalAlpha = baseAlpha * (1 + 0.16 * wave);
-      ctx.drawImage(sprites.nodeHalo, node.x - r, node.y - r, r * 2, r * 2);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
@@ -1212,11 +1297,22 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
     };
   }, [reducedMotion, drawFlowFrame]);
 
-  // Trigger static redraw under reduced-motion whenever data/view/theme changes
+  // Trigger static redraw under reduced-motion whenever data/view/theme/pin changes
   useEffect(() => {
     if (!reducedMotion) return;
     drawFlowFrame(performance.now(), false);
-  }, [reducedMotion, size, sampledArcs, projectedNodeRefs, selectedServerId, palette, drawFlowFrame]);
+  }, [reducedMotion, size, sampledArcs, projectedNodeRefs, selectedServerId, pinnedArcId, palette, drawFlowFrame]);
+
+  const pinnedSampled = useMemo(
+    () => (pinnedArcId ? sampledArcs.find((s) => s.arc.id === pinnedArcId) ?? null : null),
+    [sampledArcs, pinnedArcId],
+  );
+  const pinnedVisible =
+    pinnedSampled !== null &&
+    pinnedSampled.midPt[0] >= -20 &&
+    pinnedSampled.midPt[0] <= size.width + 20 &&
+    pinnedSampled.midPt[1] >= -20 &&
+    pinnedSampled.midPt[1] <= size.height + 20;
 
   return (
     <div ref={wrapRef} className="topoCanvasHost topoFlatHost" data-theme={theme}>
@@ -1312,20 +1408,28 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
           {sampledArcs.map(({ arc, hitPathD, midPt }) => {
             const focused = !selectedServerId || arc.from === selectedServerId || arc.to === selectedServerId;
             const showTip = (ev: React.PointerEvent<SVGElement>) => {
+              if (ev.pointerType !== "mouse") return;
+              hoveredArcIdRef.current = arc.id;
+              if (reducedMotion) drawFlowFrame(performance.now(), false);
+              if (arc.id === pinnedArcId || suppressFloatingPinCard) {
+                setHoverTip(null);
+                return;
+              }
               const rect = wrapRef.current?.getBoundingClientRect();
               if (!rect) return;
-              const line1 = arc.hasDirectional
-                ? `去程 ${formatSpeedBps(arc.effectiveUpBps)} · 回程 ${formatSpeedBps(arc.effectiveDownBps)}`
-                : `去程 ${formatSpeedBps(arc.effectiveUpBps)}`;
-              const latText =
-                showLatency && typeof arc.latencyMs === "number" ? ` · ${Math.round(arc.latencyMs)} ms` : "";
-              const line2 = `${arcStatusLabel(arc.status)}${latText}`;
               setHoverTip({
+                kind: "arc",
                 x: ev.clientX - rect.left,
                 y: ev.clientY - rect.top,
-                line1,
-                line2,
+                arc,
               });
+            };
+            const hideTip = () => {
+              if (hoveredArcIdRef.current === arc.id) {
+                hoveredArcIdRef.current = "";
+                if (reducedMotion) drawFlowFrame(performance.now(), false);
+              }
+              setHoverTip(null);
             };
             return (
               <g key={arc.id} className={focused ? "" : "is-dimmed"}>
@@ -1334,10 +1438,11 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
                   className="topoFlatArcHit topoFlatInteractive"
                   onPointerEnter={showTip}
                   onPointerMove={showTip}
-                  onPointerLeave={() => setHoverTip(null)}
+                  onPointerLeave={hideTip}
                   onClick={(ev) => {
                     ev.stopPropagation();
-                    onSelectServer(arc.from);
+                    setHoverTip(null);
+                    onPinArc(arc.id);
                   }}
                 />
                 {arc.status === "down" && (
@@ -1347,10 +1452,11 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
                     transform={`translate(${midPt[0]}, ${midPt[1]})`}
                     onPointerEnter={showTip}
                     onPointerMove={showTip}
-                    onPointerLeave={() => setHoverTip(null)}
+                    onPointerLeave={hideTip}
                     onClick={(ev) => {
                       ev.stopPropagation();
-                      onSelectServer(arc.from);
+                      setHoverTip(null);
+                      onPinArc(arc.id);
                     }}
                   >
                     <circle r={7} fill="transparent" />
@@ -1374,19 +1480,23 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
                 ? palette.nodeSelected
                 : palette.nodeOnline;
             const showNodeTip = (ev: React.PointerEvent<SVGGElement>) => {
+              if (ev.pointerType !== "mouse") return;
               const rect = wrapRef.current?.getBoundingClientRect();
               if (!rect) return;
               const names = cluster.items.map((i) => i.name).join(" / ");
               setHoverTip({
+                kind: "node",
                 x: ev.clientX - rect.left,
                 y: ev.clientY - rect.top,
                 line1: names,
                 line2: `${cluster.cityLabel} · 在线 ${cluster.onlineCount}/${cluster.items.length} · ${formatSpeedBps(cluster.totalBps)}`,
               });
             };
+            const isLightUnlabeled = theme === "light" && !showLabel && !isSelected;
             return (
               <g
                 key={cluster.key}
+                data-server-names={cluster.items.map((i) => i.name).join(",")}
                 className={`topoFlatNode topoFlatInteractive${isOnline ? " is-online" : " is-offline"}${isSelected ? " is-selected" : ""}${isDimmed ? " is-dimmed" : ""}`}
                 onPointerEnter={showNodeTip}
                 onPointerMove={showNodeTip}
@@ -1396,12 +1506,26 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
                   onSelectCluster(cluster);
                 }}
               >
-                <circle cx={x} cy={y} r={isSelected ? 6.2 : 4.6} fill={dotFill} />
-                <circle cx={x} cy={y} r={isSelected ? 2.4 : 1.9} fill={palette.nodeCore} />
+                {theme === "light" ? (
+                  <circle
+                    cx={x}
+                    cy={y}
+                    r={isSelected ? 4.4 : isLightUnlabeled ? 2.6 : 3.4}
+                    fill={dotFill}
+                    stroke="#ffffff"
+                    strokeWidth={isLightUnlabeled ? 0.9 : 1}
+                    opacity={isLightUnlabeled ? 0.48 : 1}
+                  />
+                ) : (
+                  <>
+                    <circle cx={x} cy={y} r={isSelected ? 6.2 : 4.6} fill={dotFill} />
+                    <circle cx={x} cy={y} r={isSelected ? 2.4 : 1.9} fill={palette.nodeCore} />
+                  </>
+                )}
                 {showLabel && (
                   <>
                     <rect x={lx} y={ly} width={lw} height={lh} rx={6} className="topoFlatLabelBg" />
-                    <text x={lx + 9} y={ly + lh / 2 + 0.5} className="topoFlatLabelText">
+                    <text x={lx + (size.width < 780 ? 7 : 9)} y={ly + lh / 2 + 0.5} className="topoFlatLabelText">
                       {cluster.label}
                     </text>
                   </>
@@ -1416,12 +1540,41 @@ export const Flat2DMap = forwardRef<TopologyMapHandle, Flat2DMapProps>(function 
         <div
           className="topoFlatTooltip monTabular"
           style={{
-            left: Math.min(size.width - 260, Math.max(12, hoverTip.x + 14)),
+            left: Math.min(size.width - 280, Math.max(12, hoverTip.x + 14)),
             top: Math.max(12, hoverTip.y - 14),
           }}
         >
-          <strong>{hoverTip.line1}</strong>
-          <span>{hoverTip.line2}</span>
+          {hoverTip.kind === "arc" ? (
+            <ArcChannelCard arc={hoverTip.arc} showLatency={showLatency} />
+          ) : (
+            <>
+              <strong>{hoverTip.line1}</strong>
+              <span>{hoverTip.line2}</span>
+            </>
+          )}
+        </div>
+      )}
+
+      {!suppressFloatingPinCard && pinnedSampled && pinnedVisible && (
+        <div
+          className="topoArcCardAnchor"
+          style={{
+            left: `${Math.round(Math.max(120, Math.min(size.width - 120, pinnedSampled.midPt[0])))}px`,
+            top: `${Math.round(
+              pinnedSampled.midPt[1] < 96
+                ? Math.max(12, Math.min(size.height - 96, pinnedSampled.midPt[1] + 14))
+                : Math.max(96, Math.min(size.height - 12, pinnedSampled.midPt[1])),
+            )}px`,
+            transform:
+              pinnedSampled.midPt[1] < 96 ? "translate(-50%, 0)" : "translate(-50%, calc(-100% - 12px))",
+          }}
+        >
+          <ArcChannelCard
+            arc={pinnedSampled.arc}
+            showLatency={showLatency}
+            pinned
+            onClose={onClearPinnedArc}
+          />
         </div>
       )}
     </div>

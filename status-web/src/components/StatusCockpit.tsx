@@ -60,57 +60,59 @@ export const StatusCockpit = memo(function StatusCockpit({
         medianLatencyMs={medianLatencyMs}
         slot={trafficSlot}
       />
-      <div className="nocCardsKpiInner">
-        {/* Row 2: Global resource averages (2px continuous thin bars + monospace readouts) */}
-        <div className="nocCardsKpiRow2 monTabular">
-          <div
-            className="nocResItem"
-            title={summary.cpuCores > 0 ? `${summary.cpuCores} 核在线均值` : "在线节点 CPU 均值"}
-          >
-            <span className="nocResLabel">CPU</span>
-            <div className="nocResTrack" aria-hidden="true">
-              <span
-                className="nocResFill"
-                style={{ width: `${cpuPct.toFixed(1)}%`, background: cpuColor }}
-              />
+      <div className="nocCardsKpiResBand">
+        <div className="nocCardsKpiInner">
+          {/* Row 2: Global resource averages (2px continuous thin bars + monospace readouts) */}
+          <div className="nocCardsKpiRow2 monTabular">
+            <div
+              className="nocResItem"
+              title={summary.cpuCores > 0 ? `${summary.cpuCores} 核在线均值` : "在线节点 CPU 均值"}
+            >
+              <span className="nocResLabel">CPU</span>
+              <div className="nocResTrack" aria-hidden="true">
+                <span
+                  className="nocResFill"
+                  style={{ width: `${cpuPct.toFixed(1)}%`, background: cpuColor }}
+                />
+              </div>
+              <strong className="nocResVal">{cpuPct.toFixed(1)}%</strong>
             </div>
-            <strong className="nocResVal">{cpuPct.toFixed(1)}%</strong>
-          </div>
 
-          <div
-            className="nocResItem"
-            title={
-              summary.ramTotal > 0
-                ? `${formatBytes(summary.ramUsed)} / ${formatBytes(summary.ramTotal)}`
-                : "在线节点内存均值"
-            }
-          >
-            <span className="nocResLabel">内存</span>
-            <div className="nocResTrack" aria-hidden="true">
-              <span
-                className="nocResFill"
-                style={{ width: `${ramPct.toFixed(1)}%`, background: ramColor }}
-              />
+            <div
+              className="nocResItem"
+              title={
+                summary.ramTotal > 0
+                  ? `${formatBytes(summary.ramUsed)} / ${formatBytes(summary.ramTotal)}`
+                  : "在线节点内存均值"
+              }
+            >
+              <span className="nocResLabel">内存</span>
+              <div className="nocResTrack" aria-hidden="true">
+                <span
+                  className="nocResFill"
+                  style={{ width: `${ramPct.toFixed(1)}%`, background: ramColor }}
+                />
+              </div>
+              <strong className="nocResVal">{ramPct.toFixed(0)}%</strong>
             </div>
-            <strong className="nocResVal">{ramPct.toFixed(0)}%</strong>
-          </div>
 
-          <div
-            className="nocResItem"
-            title={
-              summary.diskTotal > 0
-                ? `${formatBytes(summary.diskUsed)} / ${formatBytes(summary.diskTotal)}`
-                : "在线节点磁盘均值"
-            }
-          >
-            <span className="nocResLabel">磁盘</span>
-            <div className="nocResTrack" aria-hidden="true">
-              <span
-                className="nocResFill"
-                style={{ width: `${diskPct.toFixed(1)}%`, background: diskColor }}
-              />
+            <div
+              className="nocResItem"
+              title={
+                summary.diskTotal > 0
+                  ? `${formatBytes(summary.diskUsed)} / ${formatBytes(summary.diskTotal)}`
+                  : "在线节点磁盘均值"
+              }
+            >
+              <span className="nocResLabel">磁盘</span>
+              <div className="nocResTrack" aria-hidden="true">
+                <span
+                  className="nocResFill"
+                  style={{ width: `${diskPct.toFixed(1)}%`, background: diskColor }}
+                />
+              </div>
+              <strong className="nocResVal">{diskPct.toFixed(0)}%</strong>
             </div>
-            <strong className="nocResVal">{diskPct.toFixed(0)}%</strong>
           </div>
         </div>
       </div>

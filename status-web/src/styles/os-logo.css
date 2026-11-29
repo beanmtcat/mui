@@ -1,14 +1,14 @@
-/* Monochrome understated OS logo (opacity 0.6, zero color clash) */
+/* Full-color OS logo (the brand color is what makes it recognizable at a glance). */
 .os-logo {
   display: block;
   width: var(--os-logo-size, 15px);
   height: var(--os-logo-size, 15px);
   flex: 0 0 auto;
   object-fit: contain;
-  opacity: 0.6;
-  filter: grayscale(1) contrast(1.05);
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.16));
 }
 
+/* Dark logos (e.g. macOS, black Tux parts) need a faint light rim to stay visible on navy. */
 :root[data-theme="dark"] .os-logo {
-  filter: grayscale(1) contrast(0.85) brightness(2.05);
+  filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.35));
 }

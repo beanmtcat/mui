@@ -13,11 +13,12 @@ import (
 )
 
 const (
-	maxMonitorInt        int64 = 1 << 53
-	maxMonitorCount      int   = 10_000_000
-	maxMonitorCores      int   = 65_536
-	maxMonitorStrBytes   int   = 128
-	maxMonitorPingsBatch int   = 64
+	maxMonitorInt           int64 = 1 << 53
+	maxMonitorCount         int   = 10_000_000
+	maxMonitorCores         int   = 65_536
+	maxMonitorStrBytes      int   = 128
+	maxMonitorPingsBatch    int   = 64
+	maxMonitorPingBurstSent int   = 20
 )
 
 type latestMonitorSample struct {
@@ -115,6 +116,33 @@ func (p *pingMinuteAccum) add(ms int) {
 	p.okSum += int64(ms)
 	if ms > p.msMax {
 		p.msMax = ms
+	}
+}
+
+func (p *pingMinuteAccum) addBatch(ms, sent, lost int) {
+	if sent < 1 {
+		sent = 1
+	} else if sent > maxMonitorPingBurstSent {
+		sent = maxMonitorPingBurstSent
+	}
+	if lost < 0 {
+		lost = 0
+	} else if lost > sent {
+		lost = sent
+	}
+	if ms < 0 {
+		lost = sent
+	} else if ms > 60_000 {
+		ms = 60_000
+	}
+	p.sent += sent
+	p.lost += lost
+	ok := sent - lost
+	if ok > 0 {
+		p.okSum += int64(ms) * int64(ok)
+		if ms > p.msMax {
+			p.msMax = ms
+		}
 	}
 }
 
@@ -432,9 +460,10 @@ func (a *App) agentMonitor(w http.ResponseWriter, r *http.Request) {
 	if a.pingAccums == nil {
 		a.pingAccums = map[string]*pingMinuteAccum{}
 	}
-	for _, p := range pings {
-		if len(p.TaskID) == 0 || len(p.TaskID) > maxMonitorStrBytes || !assignedIDs[p.TaskID] {
-			continue
+	applyPing := func(acc *pingMinuteAccum, p shared.PingResult) {
+		if p.Sent > 0 {
+			acc.addBatch(p.Ms, p.Sent, p.Lost)
+			return
 		}
 		ms := p.Ms
 		if ms < 0 {
@@ -442,19 +471,25 @@ func (a *App) agentMonitor(w http.ResponseWriter, r *http.Request) {
 		} else if ms > 60_000 {
 			ms = 60_000
 		}
+		acc.add(ms)
+	}
+	for _, p := range pings {
+		if len(p.TaskID) == 0 || len(p.TaskID) > maxMonitorStrBytes || !assignedIDs[p.TaskID] {
+			continue
+		}
 		key := p.TaskID + "\x00" + serverID
 		acc := a.pingAccums[key]
 		switch {
 		case acc == nil:
 			next := &pingMinuteAccum{taskID: p.TaskID, serverID: serverID, minuteMs: nowMinuteMs}
-			next.add(ms)
+			applyPing(next, p)
 			a.pingAccums[key] = next
 		case nowMinuteMs == acc.minuteMs:
-			acc.add(ms)
+			applyPing(acc, p)
 		default:
 			flushPings = append(flushPings, *acc)
 			next := &pingMinuteAccum{taskID: p.TaskID, serverID: serverID, minuteMs: nowMinuteMs}
-			next.add(ms)
+			applyPing(next, p)
 			a.pingAccums[key] = next
 		}
 	}

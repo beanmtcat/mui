@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 
 export type GroupFilterOption = {
   value: string;
@@ -49,8 +49,51 @@ export const StatusFilters = memo(function StatusFilters({
   onSearchChange: (next: string) => void;
 }) {
   const [searchOpen, setSearchOpen] = useState(false);
+  const [groupFade, setGroupFade] = useState({ left: false, right: false });
+  const [countryFade, setCountryFade] = useState({ left: false, right: false });
   const inputRef = useRef<HTMLInputElement>(null);
+  const groupScrollRef = useRef<HTMLDivElement>(null);
+  const countryScrollRef = useRef<HTMLDivElement>(null);
   const isSearchExpanded = searchOpen || Boolean(search);
+
+  const syncScrollFades = useCallback(() => {
+    const measure = (el: HTMLDivElement | null) => {
+      if (!el || el.clientWidth <= 0) return { left: false, right: false };
+      const maxScroll = el.scrollWidth - el.clientWidth;
+      if (maxScroll <= 2) return { left: false, right: false };
+      return {
+        left: el.scrollLeft > 2,
+        right: el.scrollLeft < maxScroll - 2,
+      };
+    };
+    const nextGroup = measure(groupScrollRef.current);
+    setGroupFade((prev) =>
+      prev.left === nextGroup.left && prev.right === nextGroup.right ? prev : nextGroup,
+    );
+    const nextCountry = measure(countryScrollRef.current);
+    setCountryFade((prev) =>
+      prev.left === nextCountry.left && prev.right === nextCountry.right ? prev : nextCountry,
+    );
+  }, []);
+
+  useEffect(() => {
+    syncScrollFades();
+    const raf = window.requestAnimationFrame(syncScrollFades);
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", syncScrollFades);
+      return () => {
+        window.cancelAnimationFrame(raf);
+        window.removeEventListener("resize", syncScrollFades);
+      };
+    }
+    const observer = new ResizeObserver(syncScrollFades);
+    if (groupScrollRef.current) observer.observe(groupScrollRef.current);
+    if (countryScrollRef.current) observer.observe(countryScrollRef.current);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
+  }, [groupOptions, regionOptions, isSearchExpanded, syncScrollFades]);
 
   useEffect(() => {
     if (!searchOpen) return;
@@ -63,53 +106,69 @@ export const StatusFilters = memo(function StatusFilters({
   return (
     <div className="nocFilterBar" data-search-open={isSearchExpanded ? "true" : "false"}>
       <div className="nocFilterScroll">
-        <div className="nocGroupTabs" role="tablist" aria-label="服务器分组筛选">
-          <button
-            type="button"
-            role="tab"
-            className={`nocGroupTab${groupFilter === "" ? " is-active" : ""}`}
-            aria-selected={groupFilter === ""}
-            onClick={() => onGroupChange("")}
-          >
-            全部
-          </button>
-          {groupOptions.map((opt) => {
-            const active = groupFilter === opt.value;
-            return (
+        <div
+          className="nocFilterFadeWrap is-groups"
+          data-fade-left={groupFade.left ? "true" : "false"}
+          data-fade-right={groupFade.right ? "true" : "false"}
+        >
+          <div ref={groupScrollRef} className="nocGroupScroll" onScroll={syncScrollFades}>
+            <div className="nocGroupTabs" role="tablist" aria-label="服务器分组筛选">
               <button
-                key={opt.value}
                 type="button"
                 role="tab"
-                className={`nocGroupTab${active ? " is-active" : ""}`}
-                aria-selected={active}
-                onClick={() => onGroupChange(active ? "" : opt.value)}
+                className={`nocGroupTab${groupFilter === "" ? " is-active" : ""}`}
+                aria-selected={groupFilter === ""}
+                onClick={() => onGroupChange("")}
               >
-                {opt.label}
+                全部
               </button>
-            );
-          })}
+              {groupOptions.map((opt) => {
+                const active = groupFilter === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="tab"
+                    className={`nocGroupTab${active ? " is-active" : ""}`}
+                    aria-selected={active}
+                    onClick={() => onGroupChange(active ? "" : opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
         {regionOptions.length > 0 && (
           <>
             <span className="nocFilterSep" aria-hidden="true" />
-            <div className="nocCountryPills monTabular" role="tablist" aria-label="国家与地区筛选">
-              {regionOptions.map((region) => {
-                const active = countryFilter === region.code;
-                return (
-                  <button
-                    key={region.code}
-                    type="button"
-                    role="tab"
-                    className={`nocCountryPill${active ? " is-active" : ""}`}
-                    aria-selected={active}
-                    onClick={() => onCountryChange(active ? "" : region.code)}
-                  >
-                    <span>{region.code}</span>
-                    <span className="nocCountryCount">{region.count}</span>
-                  </button>
-                );
-              })}
+            <div
+              className="nocFilterFadeWrap is-countries"
+              data-fade-left={countryFade.left ? "true" : "false"}
+              data-fade-right={countryFade.right ? "true" : "false"}
+            >
+              <div ref={countryScrollRef} className="nocCountryScroll" onScroll={syncScrollFades}>
+                <div className="nocCountryPills monTabular" role="tablist" aria-label="国家与地区筛选">
+                  {regionOptions.map((region) => {
+                    const active = countryFilter === region.code;
+                    return (
+                      <button
+                        key={region.code}
+                        type="button"
+                        role="tab"
+                        className={`nocCountryPill${active ? " is-active" : ""}`}
+                        aria-selected={active}
+                        onClick={() => onCountryChange(active ? "" : region.code)}
+                      >
+                        <span>{region.code}</span>
+                        <span className="nocCountryCount">{region.count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           </>
         )}

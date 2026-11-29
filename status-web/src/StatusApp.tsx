@@ -379,20 +379,24 @@ export function StatusApp() {
                 downHistory={downHistory}
               />
 
-              <div className="nocCardsContainer">
-                {servers.length > 0 && (
-                  <StatusFilters
-                    groupOptions={groupOptions}
-                    groupFilter={groupFilter}
-                    onGroupChange={setGroupFilter}
-                    regionOptions={regionOptions}
-                    countryFilter={countryFilter}
-                    onCountryChange={setCountryFilter}
-                    search={search}
-                    onSearchChange={setSearch}
-                  />
-                )}
+              {servers.length > 0 && (
+                <div className="nocFilterBand">
+                  <div className="nocFilterInner">
+                    <StatusFilters
+                      groupOptions={groupOptions}
+                      groupFilter={groupFilter}
+                      onGroupChange={setGroupFilter}
+                      regionOptions={regionOptions}
+                      countryFilter={countryFilter}
+                      onCountryChange={setCountryFilter}
+                      search={search}
+                      onSearchChange={setSearch}
+                    />
+                  </div>
+                </div>
+              )}
 
+              <div className="nocCardsContainer">
                 {servers.length === 0 ? (
                   <p className="statusEmpty">暂无公开展示的服务器。</p>
                 ) : filteredServers.length === 0 ? (
@@ -404,6 +408,7 @@ export function StatusApp() {
                         <MonitorServerCard
                           key={srv.id}
                           card={toPublicCardViewModel(srv, data.showTraffic, data.showPing)}
+                          generatedAt={data.generatedAt}
                           active={selectedServer?.id === srv.id}
                           onSelect={setSelectedId}
                         />

@@ -53,7 +53,7 @@
 
 .monScope .monPingBars {
   display: grid;
-  grid-template-columns: repeat(18, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--ping-slots, 30), minmax(0, 1fr));
   align-items: end;
   gap: 1px;
   height: 6px;
@@ -71,11 +71,14 @@
 
 .monScope .monPingBar[data-state="empty"] {
   background: var(--noc-track);
-  opacity: 0.65;
-  pointer-events: none;
+  opacity: 0.5;
 }
 
-/* Healthy slots form a quiet baseline; only degraded / failed slots light up. */
+.monScope .monPingBar[data-state="empty"][data-hovered="true"] {
+  opacity: 0.85;
+}
+
+/* Dark theme: healthy slots form a quiet baseline via opacity; degraded / failed slots light up. */
 .monScope .monPingBar[data-tone="ok"] {
   opacity: 0.3;
 }
@@ -93,6 +96,21 @@
 }
 
 .monScope .monPingBar[data-hovered="true"] {
+  opacity: 1;
+}
+
+/* Light theme: opaque soft tint for healthy slots (--noc-ping-ok) instead of dimmed dark blue */
+:root:not([data-theme="dark"]) .monScope .monPingBar[data-tone="ok"] {
+  background-color: var(--noc-ping-ok) !important;
+  opacity: 1;
+}
+
+:root:not([data-theme="dark"]) .monScope .monPingBar[data-tone="ok"][data-dimmed="true"] {
+  opacity: 0.45;
+}
+
+:root:not([data-theme="dark"]) .monScope .monPingBar[data-tone="ok"][data-hovered="true"] {
+  background-color: var(--noc-accent) !important;
   opacity: 1;
 }
 
@@ -139,6 +157,7 @@
 }
 
 .monScope .monPingRow {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -147,15 +166,12 @@
 
 .monScope .monPingRowHead {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 4px;
+  height: 14px;
   min-width: 0;
   line-height: 1.1;
-}
-
-.monScope .monPingRowHead[data-side="loss"] {
-  justify-content: flex-end;
 }
 
 .monScope .monPingName {
@@ -163,7 +179,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--noc-text-dim);
 }
