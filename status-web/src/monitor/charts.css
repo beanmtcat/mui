@@ -1,4 +1,4 @@
-/* NOC History Charts — unified cyan (outbound/primary) & emerald green (return/secondary) */
+/* NOC History Charts — solid multi-tone NOC series palette */
 
 .monScope .monitorRangeTabs {
   display: inline-flex;
@@ -267,6 +267,22 @@
 .monScope .trafficDot.monSeries-latencyMax {
   fill: var(--noc-down);
 }
+
+.monScope .monitorLegend .monSeries-series3::before { background: var(--noc-series-3); }
+.monScope .trafficLine.monSeries-series3 { stroke: var(--noc-series-3); }
+.monScope .trafficDot.monSeries-series3 { fill: var(--noc-series-3); }
+
+.monScope .monitorLegend .monSeries-series4::before { background: var(--noc-series-4); }
+.monScope .trafficLine.monSeries-series4 { stroke: var(--noc-series-4); }
+.monScope .trafficDot.monSeries-series4 { fill: var(--noc-series-4); }
+
+.monScope .monitorLegend .monSeries-series5::before { background: var(--noc-series-5); }
+.monScope .trafficLine.monSeries-series5 { stroke: var(--noc-series-5); }
+.monScope .trafficDot.monSeries-series5 { fill: var(--noc-series-5); }
+
+.monScope .monitorLegend .monSeries-series6::before { background: var(--noc-series-6); }
+.monScope .trafficLine.monSeries-series6 { stroke: var(--noc-series-6); }
+.monScope .trafficDot.monSeries-series6 { fill: var(--noc-series-6); }
 
 .monScope .trafficLine.is-dashed {
   stroke-dasharray: 5 3.5;

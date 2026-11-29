@@ -25,6 +25,10 @@
   --noc-accent: #0284c7;
   --noc-up: #0284c7;
   --noc-down: #059669;
+  --noc-series-3: #d97706;
+  --noc-series-4: #7c3aed;
+  --noc-series-5: #e11d48;
+  --noc-series-6: #4f46e5;
   --noc-ok: #059669;
   --noc-warn: #d97706;
   --noc-error: #dc2626;
@@ -70,6 +74,10 @@
   --noc-accent: #38bdf8;
   --noc-up: #38bdf8;
   --noc-down: #34d399;
+  --noc-series-3: #f59e0b;
+  --noc-series-4: #a78bfa;
+  --noc-series-5: #fb7185;
+  --noc-series-6: #818cf8;
   --noc-ok: #10b981;
   --noc-warn: #f59e0b;
   --noc-error: #f43f5e;

@@ -414,7 +414,7 @@ export const MonitorMetricsCharts = memo(function MonitorMetricsCharts({
         fixedCeiling={lastRamTotal > 0 ? lastRamTotal : undefined}
         series={[
           { key: "ram", label: "内存已用", tone: "memory", value: (p) => p.ramUsed },
-          { key: "swap", label: "Swap 已用", tone: "swap", dashed: true, value: (p) => p.swapUsed },
+          { key: "swap", label: "Swap 已用", tone: "swap", value: (p) => p.swapUsed },
         ]}
         formatAxis={(v) => formatBytes(v)}
         formatValue={(v) => formatBytes(v)}
@@ -432,7 +432,7 @@ export const MonitorMetricsCharts = memo(function MonitorMetricsCharts({
         range={range}
         series={[
           { key: "up", label: "上行速率", tone: "up", value: (p) => p.netUp },
-          { key: "down", label: "下行速率", tone: "down", dashed: true, value: (p) => p.netDown },
+          { key: "down", label: "下行速率", tone: "down", value: (p) => p.netDown },
         ]}
         formatAxis={(v) => `${formatBytes(v)}/s`}
         formatValue={(v) => `${formatBytes(v)}/s`}
@@ -450,7 +450,7 @@ export const MonitorMetricsCharts = memo(function MonitorMetricsCharts({
         range={range}
         series={[
           { key: "tcp", label: "TCP", tone: "cpu", value: (p) => p.tcp },
-          { key: "udp", label: "UDP", tone: "network", dashed: true, value: (p) => p.udp },
+          { key: "udp", label: "UDP", tone: "network", value: (p) => p.udp },
           { key: "proc", label: "进程", tone: "load", value: (p) => p.process },
         ]}
         formatAxis={(v) => `${Math.round(v)}`}
@@ -545,7 +545,6 @@ export const PingCombinedChart = memo(function PingCombinedChart({
           key: task.id,
           label: task.name,
           tone: PING_SERIES_TONES[taskIndex % PING_SERIES_TONES.length],
-          dashed: taskIndex >= PING_SERIES_TONES.length,
           value: (p: CombinedPingPoint) => p.ms[taskIndex],
         }))}
         formatAxis={(v) => `${Math.round(v)} ms`}

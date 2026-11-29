@@ -16,7 +16,11 @@ type SeriesTone =
   | "network"
   | "load"
   | "latency"
-  | "latencyMax";
+  | "latencyMax"
+  | "series3"
+  | "series4"
+  | "series5"
+  | "series6";
 
 type SeriesDef<T> = {
   key: string;
@@ -412,7 +416,7 @@ export const MonitorMetricsCharts = memo(function MonitorMetricsCharts({
         fixedCeiling={lastRamTotal > 0 ? lastRamTotal : undefined}
         series={[
           { key: "ram", label: "内存已用", tone: "up", value: (p) => p.ramUsed },
-          { key: "swap", label: "Swap 已用", tone: "down", dashed: true, value: (p) => p.swapUsed },
+          { key: "swap", label: "Swap 已用", tone: "down", value: (p) => p.swapUsed },
         ]}
         formatAxis={(v) => formatBytes(v)}
         formatValue={(v) => formatBytes(v)}
@@ -446,8 +450,8 @@ export const MonitorMetricsCharts = memo(function MonitorMetricsCharts({
         range={range}
         series={[
           { key: "tcp", label: "TCP", tone: "up", value: (p) => p.tcp },
-          { key: "udp", label: "UDP", tone: "down", dashed: true, value: (p) => p.udp },
-          { key: "proc", label: "进程", tone: "up", dashed: true, value: (p) => p.process },
+          { key: "udp", label: "UDP", tone: "down", value: (p) => p.udp },
+          { key: "proc", label: "进程", tone: "series3", value: (p) => p.process },
         ]}
         formatAxis={(v) => `${Math.round(v)}`}
         formatValue={(v) => `${Math.round(v)}`}
@@ -456,8 +460,8 @@ export const MonitorMetricsCharts = memo(function MonitorMetricsCharts({
   );
 });
 
-// Unified two-tone NOC palette (cyan / green, solid / dashed)
-const PING_SERIES_TONES: SeriesTone[] = ["up", "down"];
+// Multi-tone solid NOC palette (cyan / emerald / amber / violet / rose / indigo)
+const PING_SERIES_TONES: SeriesTone[] = ["up", "down", "series3", "series4", "series5", "series6"];
 
 type CombinedPingPoint = {
   at: string;
@@ -541,7 +545,6 @@ export const PingCombinedChart = memo(function PingCombinedChart({
           key: task.id,
           label: task.name,
           tone: PING_SERIES_TONES[taskIndex % PING_SERIES_TONES.length],
-          dashed: taskIndex >= PING_SERIES_TONES.length,
           value: (p: CombinedPingPoint) => p.ms[taskIndex],
         }))}
         formatAxis={(v) => `${Math.round(v)} ms`}
