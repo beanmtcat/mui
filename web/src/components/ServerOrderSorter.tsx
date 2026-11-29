@@ -62,7 +62,7 @@ function GripIcon() {
   );
 }
 
-export function ServerOrderSorter({ embedded = false }: { embedded?: boolean }) {
+export function ServerOrderSorter() {
   const { servers, applyServerWeights } = useApp();
   const [scope, setScope] = useState<Scope>("public");
   const [orderedIds, setOrderedIds] = useState<string[]>([]);
@@ -222,10 +222,9 @@ export function ServerOrderSorter({ embedded = false }: { embedded?: boolean }) 
   };
 
   return (
-    <div className={embedded ? "serverOrderSection is-embedded" : "serverOrderSection"}>
+    <div className="serverOrderSection">
       <div className="serverOrderHead">
         <div className="serverOrderTitleWrap">
-          {embedded && <h3>卡片展示顺序</h3>}
           <p className="hint serverOrderHint">
             上下拖拽调整服务器卡片排列顺序（移动端可用右侧 ↑/↓ 按钮），松手即自动保存并实时同步到公开状态页与后台列表。
           </p>

@@ -638,7 +638,7 @@ export default function ServerDialog({ initial }: { initial: ServerForm }) {
                         </datalist>
                       )}
                     </Field>
-                    <Field label="排序权重（-9999–9999）" help="数值大的在前，相同时按名称排序。公开状态页按权重整体排列；后台列表先按分组，组内再按权重。也可在「设置 → 状态页」或「卡片排序」中直接拖拽调整。">
+                    <Field label="排序权重（-9999–9999）" help="数值大的在前，相同时按名称排序。公开状态页按权重整体排列；后台列表先按分组，组内再按权重。也可在服务器列表或监控页点击「卡片排序」直接拖拽调整。">
                       <input
                         inputMode="numeric"
                         placeholder="默认 0（数值大的在前）"
