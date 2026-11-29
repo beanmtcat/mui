@@ -78,9 +78,9 @@
   opacity: 0.85;
 }
 
-/* Dark theme: healthy slots form a quiet baseline via opacity; degraded / failed slots light up. */
+/* Dark theme: healthy slots stay clearly cyan yet quieter than full-strength alerts. */
 .monScope .monPingBar[data-tone="ok"] {
-  opacity: 0.3;
+  opacity: 0.58;
 }
 
 .monScope .monPingBar[data-tone="alert"] {
@@ -88,7 +88,7 @@
 }
 
 .monScope .monPingBar[data-dimmed="true"] {
-  opacity: 0.14;
+  opacity: 0.24;
 }
 
 .monScope .monPingBar[data-tone="alert"][data-dimmed="true"] {

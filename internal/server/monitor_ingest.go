@@ -339,8 +339,17 @@ func resolvePingMinuteMs(serverNow, sentAt, measuredAt time.Time) (minuteMs int6
 // minute precedes now's UTC minute, so servers that stop reporting do not leave
 // their final minute stranded in memory.
 func (a *App) FlushMonitorBuckets(now time.Time) {
-	cutoffMs := now.UTC().Truncate(time.Minute).UnixMilli()
+	a.flushMonitorBuckets(now.UTC().Truncate(time.Minute).UnixMilli(), false)
+}
 
+// FlushAllMonitorBuckets persists every in-memory sample and ping minute bucket,
+// including the current in-progress minute. Call during graceful server shutdown
+// (matching Komari's report batcher drain) so restarts do not drop the active minute.
+func (a *App) FlushAllMonitorBuckets() {
+	a.flushMonitorBuckets(0, true)
+}
+
+func (a *App) flushMonitorBuckets(cutoffMs int64, flushAll bool) {
 	type flushedSample struct {
 		serverID string
 		minuteMs int64
@@ -350,7 +359,7 @@ func (a *App) FlushMonitorBuckets(now time.Time) {
 
 	a.minuteAccumMu.Lock()
 	for serverID, cur := range a.minuteAccums {
-		if cur != nil && cur.minuteMs < cutoffMs {
+		if cur != nil && (flushAll || cur.minuteMs < cutoffMs) {
 			sampleFlushes = append(sampleFlushes, flushedSample{
 				serverID: serverID,
 				minuteMs: cur.minuteMs,
@@ -370,7 +379,7 @@ func (a *App) FlushMonitorBuckets(now time.Time) {
 	var pingFlushes []pingMinuteAccum
 	a.pingAccumMu.Lock()
 	for key, acc := range a.pingAccums {
-		if acc != nil && acc.minuteMs < cutoffMs {
+		if acc != nil && (flushAll || acc.minuteMs < cutoffMs) {
 			pingFlushes = append(pingFlushes, *acc)
 			delete(a.pingAccums, key)
 		}

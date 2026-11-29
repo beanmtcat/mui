@@ -644,3 +644,85 @@ func TestPingSimulationsAlternating502AndJittered60sBurst(t *testing.T) {
 		}
 	})
 }
+
+func TestFlushAllMonitorBucketsOnShutdownAndRestartMerge(t *testing.T) {
+	p := newTestMui(t)
+	sID, _, sHeaders := enrollMonitorTestServer(t, p, "shutdown-flush")
+
+	code, taskOut, _ := p.do("POST", "/api/ping-tasks", map[string]any{
+		"name":            "ZJ-CT",
+		"target":          "1.1.1.1:443",
+		"intervalSeconds": 30,
+	}, nil)
+	if code != 201 {
+		t.Fatalf("create ping task: %d %v", code, taskOut)
+	}
+	taskID := taskOut["id"].(string)
+
+	m := time.Date(2026, 11, 29, 7, 46, 0, 0, time.UTC)
+	t1 := m.Add(10 * time.Second)
+	p.app.monitorNow = func() time.Time { return t1 }
+
+	code, out, _ := p.do("POST", "/agent/monitor", shared.MonitorRequest{
+		SentAt: t1,
+		Sample: shared.MonitorSample{At: t1, CPU: 25, RAMUsed: 200, RAMTotal: 1000},
+		Pings: []shared.PingResult{
+			{TaskID: taskID, At: t1.Add(-2 * time.Second), Ms: 180, Sent: 5, Lost: 1}, // ok=4, sum=720
+		},
+	}, sHeaders)
+	if code != 200 {
+		t.Fatalf("POST /agent/monitor (pre-shutdown): %d %v", code, out)
+	}
+
+	// Regular periodic flush does not persist the in-progress minute.
+	p.app.FlushMonitorBuckets(t1)
+	beforeRows, err := p.app.Store.RecentPingMinuteRows([]string{sID}, m.UnixMilli())
+	if err != nil {
+		t.Fatalf("RecentPingMinuteRows before shutdown flush: %v", err)
+	}
+	if len(beforeRows) != 0 {
+		t.Fatalf("expected 0 DB rows before shutdown flush, got %+v", beforeRows)
+	}
+
+	// Graceful shutdown flush persists BOTH current-minute sample and ping accumulators.
+	p.app.FlushAllMonitorBuckets()
+
+	pingRows, err := p.app.Store.RecentPingMinuteRows([]string{sID}, m.UnixMilli())
+	if err != nil {
+		t.Fatalf("RecentPingMinuteRows after shutdown flush: %v", err)
+	}
+	if len(pingRows) != 1 || pingRows[0].AtMs != m.UnixMilli() || pingRows[0].Sent != 5 || pingRows[0].Lost != 1 || pingRows[0].MsAvg != 180 {
+		t.Fatalf("unexpected flushed ping row: %+v", pingRows)
+	}
+	monRecs, err := p.app.Store.MonitorRecords(sID, "1h", m.Add(time.Minute), 100)
+	if err != nil {
+		t.Fatalf("MonitorRecords after shutdown flush: %v", err)
+	}
+	if len(monRecs) != 1 || !monRecs[0].At.Equal(m) || monRecs[0].CPU != 25 {
+		t.Fatalf("unexpected flushed monitor record: %+v", monRecs)
+	}
+
+	// After restart within the same minute, a second burst merges cleanly via UpsertPingMinute.
+	t2 := m.Add(40 * time.Second)
+	p.app.monitorNow = func() time.Time { return t2 }
+	code, out, _ = p.do("POST", "/agent/monitor", shared.MonitorRequest{
+		SentAt: t2,
+		Sample: shared.MonitorSample{At: t2, CPU: 30, RAMUsed: 250, RAMTotal: 1000},
+		Pings: []shared.PingResult{
+			{TaskID: taskID, At: t2.Add(-2 * time.Second), Ms: 200, Sent: 5, Lost: 0}, // ok=5, sum=1000
+		},
+	}, sHeaders)
+	if code != 200 {
+		t.Fatalf("POST /agent/monitor (post-restart): %d %v", code, out)
+	}
+	p.app.FlushAllMonitorBuckets()
+
+	mergedRows, err := p.app.Store.RecentPingMinuteRows([]string{sID}, m.UnixMilli())
+	if err != nil {
+		t.Fatalf("RecentPingMinuteRows after merge: %v", err)
+	}
+	// SQLite integer division in UpsertPingMinute: (180*4 + 200*5) / 9 = 1720 / 9 = 191.
+	if len(mergedRows) != 1 || mergedRows[0].Sent != 10 || mergedRows[0].Lost != 1 || mergedRows[0].MsAvg != 191 {
+		t.Fatalf("expected merged post-restart row sent=10 lost=1 avg=191, got %+v", mergedRows)
+	}
+}

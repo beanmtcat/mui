@@ -33,7 +33,7 @@
 
   --noc-shadow-card: 0 1px 2px rgba(16, 24, 40, 0.06);
   --noc-shadow-shell: 0 1px 0 #cad3de, 0 6px 14px -10px rgba(15, 23, 42, 0.22);
-  --noc-ping-ok: #bdd0e2;
+  --noc-ping-ok: #62bee8;
 
   --noc-font-mono:
     ui-monospace,

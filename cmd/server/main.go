@@ -1,18 +1,26 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	_ "time/tzdata"
 
 	"mui/internal/server"
 )
+
+// Docker stops a container with SIGTERM and kills it 10s later (compose has no
+// stop_grace_period). Keep HTTP draining well under that so the final
+// FlushAllMonitorBuckets still runs even while agents hold long core downloads.
+const httpShutdownTimeout = 5 * time.Second
 
 func main() {
 	if err := loadDotEnv(".env"); err != nil {
@@ -155,8 +163,18 @@ func main() {
 			time.Sleep(6 * time.Hour)
 		}
 	}()
+	cert, key := os.Getenv("MUI_TLS_CERT"), os.Getenv("MUI_TLS_KEY")
+	if (cert == "") != (key == "") {
+		log.Fatal("MUI_TLS_CERT and MUI_TLS_KEY must be set together")
+	}
+
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
+	errCh := make(chan error, 2)
+	var statusHTTP *http.Server
 	if statusAddr := strings.TrimSpace(os.Getenv("MUI_STATUS_LISTEN")); statusAddr != "" {
-		statusHTTP := &http.Server{
+		statusHTTP = &http.Server{
 			Addr:              statusAddr,
 			Handler:           app.StatusHandler(),
 			ReadHeaderTimeout: 10 * time.Second,
@@ -167,7 +185,7 @@ func main() {
 		go func() {
 			fmt.Println("mui status listening on", statusAddr)
 			if err := statusHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Fatal(err)
+				errCh <- fmt.Errorf("status server: %w", err)
 			}
 		}()
 	}
@@ -175,14 +193,40 @@ func main() {
 		// Request bodies are small JSON documents. There is deliberately no write
 		// timeout: agents download a 100 MB core over whatever link they have.
 		ReadTimeout: time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 1 << 20}
-	cert, key := os.Getenv("MUI_TLS_CERT"), os.Getenv("MUI_TLS_KEY")
-	if (cert == "") != (key == "") {
-		log.Fatal("MUI_TLS_CERT and MUI_TLS_KEY must be set together")
+	go func() {
+		var err error
+		if cert != "" {
+			fmt.Println("mui listening with TLS on", address)
+			err = serverHTTP.ListenAndServeTLS(cert, key)
+		} else {
+			fmt.Println("mui listening on", address, "(plain HTTP; put a TLS-terminating proxy in front)")
+			err = serverHTTP.ListenAndServe()
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	var fatalErr error
+	select {
+	case fatalErr = <-errCh:
+	case <-sigCtx.Done():
+		log.Println("mui shutting down...")
 	}
-	if cert != "" {
-		fmt.Println("mui listening with TLS on", address)
-		log.Fatal(serverHTTP.ListenAndServeTLS(cert, key))
+
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), httpShutdownTimeout)
+	defer cancelShutdown()
+	if err := serverHTTP.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Println("http shutdown:", err)
 	}
-	fmt.Println("mui listening on", address, "(plain HTTP; put a TLS-terminating proxy in front)")
-	log.Fatal(serverHTTP.ListenAndServe())
+	if statusHTTP != nil {
+		if err := statusHTTP.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Println("status http shutdown:", err)
+		}
+	}
+	app.FlushAllMonitorBuckets()
+	app.FlushRelayDownstream()
+	if fatalErr != nil {
+		log.Fatal(fatalErr)
+	}
 }

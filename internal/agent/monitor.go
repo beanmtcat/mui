@@ -463,6 +463,68 @@ func runMonitorLoop(ctx context.Context, c Config) {
 	}
 }
 
+var (
+	preferMonitorIPv4Once sync.Once
+	monitorHostHasIPv4    bool
+)
+
+// preferMonitorIPv4First mirrors komari-agent/dnsresolver's interface check so
+// dual-stack hostnames dial IPv4 first when the host has a non-loopback IPv4
+// address, and IPv6 first on IPv6-only hosts.
+func preferMonitorIPv4First() bool {
+	preferMonitorIPv4Once.Do(func() {
+		ifaces, err := net.Interfaces()
+		if err != nil {
+			monitorHostHasIPv4 = true
+			return
+		}
+		for _, iface := range ifaces {
+			if (iface.Flags&net.FlagUp) == 0 || (iface.Flags&net.FlagLoopback) != 0 {
+				continue
+			}
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
+			}
+			for _, a := range addrs {
+				var ip net.IP
+				switch v := a.(type) {
+				case *net.IPNet:
+					ip = v.IP
+				case *net.IPAddr:
+					ip = v.IP
+				}
+				if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+					continue
+				}
+				if ip.To4() != nil {
+					monitorHostHasIPv4 = true
+					return
+				}
+			}
+		}
+		monitorHostHasIPv4 = false
+	})
+	return monitorHostHasIPv4
+}
+
+func sortMonitorPingIPs(ips []netip.Addr, preferV4 bool) []netip.Addr {
+	if len(ips) <= 1 {
+		return ips
+	}
+	preferred := make([]netip.Addr, 0, len(ips))
+	others := make([]netip.Addr, 0, len(ips))
+	for _, ip := range ips {
+		isV4 := ip.Unmap().Is4()
+		if (preferV4 && isV4) || (!preferV4 && !isV4) {
+			preferred = append(preferred, ip)
+		} else {
+			others = append(others, ip)
+		}
+	}
+	return append(preferred, others...)
+}
+
 // Resolve once, inspect every answer, then dial only the approved literal IP.
 // Rejecting a mixed public/private answer prevents a panel-controlled name
 // from selecting an internal address or changing DNS between check and dial.
@@ -496,6 +558,7 @@ func resolveMonitorTCPTarget(ctx context.Context, target string, lookup func(con
 		if err != nil || len(ips) == 0 {
 			return nil, errors.New("DNS lookup failed")
 		}
+		ips = sortMonitorPingIPs(ips, preferMonitorIPv4First())
 	}
 	addresses := make([]string, 0, len(ips))
 	for _, ip := range ips {
@@ -546,10 +609,10 @@ func tcpPingAddressesOnce(
 	ctx context.Context,
 	addresses []string,
 	dial func(context.Context, string, string) (net.Conn, error),
-) int {
+) (int, int) {
 	probeCtx, probeCancel := context.WithTimeout(ctx, monitorTCPPingDialTimeout)
 	defer probeCancel()
-	for _, address := range addresses {
+	for idx, address := range addresses {
 		if probeCtx.Err() != nil {
 			break
 		}
@@ -565,10 +628,10 @@ func tcpPingAddressesOnce(
 			if ms < 0 {
 				ms = 0
 			}
-			return ms
+			return ms, idx
 		}
 	}
-	return -1
+	return -1, -1
 }
 
 func tcpPingMonitorBurstWith(
@@ -608,12 +671,18 @@ func tcpPingMonitorBurstWith(
 		if ctx.Err() != nil {
 			return nil, 0
 		}
-		ms := tcpPingAddressesOnce(ctx, addresses, dial)
+		ms, hitIdx := tcpPingAddressesOnce(ctx, addresses, dial)
 		if ctx.Err() != nil {
 			return nil, 0
 		}
 		if ms >= 0 {
 			okMs = append(okMs, ms)
+			if hitIdx > 0 {
+				// Pin the first reachable address to the front for the remaining probes in this burst.
+				winner := addresses[hitIdx]
+				copy(addresses[1:hitIdx+1], addresses[0:hitIdx])
+				addresses[0] = winner
+			}
 		}
 	}
 	return okMs, burst

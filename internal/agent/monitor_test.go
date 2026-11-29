@@ -415,6 +415,53 @@ func TestMonitorTCPPingBurst(t *testing.T) {
 			t.Fatalf("expected 1 lookup and 5 dials, got sent=%d ok=%d lookups=%d dials=%d", sent, len(okMs), lookups.Load(), dials.Load())
 		}
 	})
+
+	t.Run("dual-stack IP sorting and reachable address pinning across burst", func(t *testing.T) {
+		v6a := netip.MustParseAddr("2606:4700:4700::1111")
+		v4a := netip.MustParseAddr("1.1.1.1")
+		v6b := netip.MustParseAddr("2606:4700:4700::1001")
+		v4b := netip.MustParseAddr("1.0.0.1")
+		input := []netip.Addr{v6a, v4a, v6b, v4b}
+
+		gotV4 := sortMonitorPingIPs(input, true)
+		wantV4 := []netip.Addr{v4a, v4b, v6a, v6b}
+		if !slices.Equal(gotV4, wantV4) {
+			t.Fatalf("sortMonitorPingIPs(preferV4=true) = %v, want %v", gotV4, wantV4)
+		}
+		gotV6 := sortMonitorPingIPs(input, false)
+		wantV6 := []netip.Addr{v6a, v6b, v4a, v4b}
+		if !slices.Equal(gotV6, wantV6) {
+			t.Fatalf("sortMonitorPingIPs(preferV4=false) = %v, want %v", gotV6, wantV6)
+		}
+
+		// When the first resolved address fails immediately and the second succeeds,
+		// subsequent probes in the same burst should dial the reachable address directly.
+		lookup := func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("1.0.0.1")}, nil
+		}
+		var dialed []string
+		dial := func(_ context.Context, _, addr string) (net.Conn, error) {
+			dialed = append(dialed, addr)
+			if addr == "1.1.1.1:443" {
+				return nil, errors.New("connection refused")
+			}
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		}
+		okMs, sent := tcpPingMonitorBurstWith(context.Background(), "dual.example:443", monitorPingBurst, 0, lookup, dial)
+		wantDialed := []string{
+			"1.1.1.1:443",
+			"1.0.0.1:443",
+			"1.0.0.1:443",
+			"1.0.0.1:443",
+			"1.0.0.1:443",
+			"1.0.0.1:443",
+		}
+		if sent != 5 || len(okMs) != 5 || !slices.Equal(dialed, wantDialed) {
+			t.Fatalf("expected reachable address pinned after probe 1: sent=%d ok=%d dialed=%v want=%v", sent, len(okMs), dialed, wantDialed)
+		}
+	})
 }
 
 func TestMonitorPingRequeueOrderOverflowAndGone(t *testing.T) {

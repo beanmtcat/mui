@@ -37,15 +37,49 @@ function formatLossPercent(loss: number): string {
   return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}%`;
 }
 
+function latestBucketMinuteMs(buckets: PublicPingBucket[] | undefined): number | null {
+  let latest: number | null = null;
+  if (!buckets) return null;
+  for (const bucket of buckets) {
+    const m = floorMinuteMs(bucket.at);
+    if (m !== null && (latest === null || m > latest)) {
+      latest = m;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Resolve the rightmost minute of a ping strip.
+ * Mirrors Komari's boundary trimming: if the in-progress minute (floor(generatedAt))
+ * has not landed any bucket yet, anchor to the last completed minute (genMin - 1m) so
+ * active nodes do not show a permanent grey empty slot on the right edge while still
+ * preserving genuine trailing gaps when a node stops reporting.
+ */
+function resolvePingAnchorMinute(
+  latestBucketMin: number | null,
+  generatedAt?: string,
+): number {
+  const genMin = floorMinuteMs(generatedAt);
+  if (genMin === null) {
+    return latestBucketMin ?? Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS;
+  }
+  if (latestBucketMin !== null && latestBucketMin >= genMin) {
+    return latestBucketMin;
+  }
+  return genMin - MINUTE_MS;
+}
+
 /**
  * Align ping buckets onto a fixed minute-by-minute timeline.
- * Rightmost slot is floor(generatedAt) to the minute (falling back to the latest bucket minute);
+ * Rightmost slot is the latest completed minute (or current minute once data lands);
  * missing minutes are preserved as null slots rather than collapsed together.
  */
 export function buildTimeAlignedSlots(
   buckets: PublicPingBucket[] | undefined,
   slotCount: number,
   generatedAt?: string,
+  anchorOverride?: number,
 ): PingTimeSlot[] {
   const byMinute = new Map<number, PublicPingBucket>();
   let latestBucketMin: number | null = null;
@@ -61,14 +95,7 @@ export function buildTimeAlignedSlots(
     }
   }
 
-  const genMin = floorMinuteMs(generatedAt);
-  let anchorMin = genMin ?? latestBucketMin;
-  if (anchorMin !== null && latestBucketMin !== null && latestBucketMin > anchorMin) {
-    anchorMin = latestBucketMin;
-  }
-  if (anchorMin === null) {
-    anchorMin = Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS;
-  }
+  const anchorMin = anchorOverride ?? resolvePingAnchorMinute(latestBucketMin, generatedAt);
 
   const slots: PingTimeSlot[] = new Array(slotCount);
   for (let i = 0; i < slotCount; i++) {
@@ -177,16 +204,22 @@ function MultiPingStrip({
   const slotCount = useResponsiveSlotCount(stripRef);
   const [hover, setHover] = useState<HoverTarget | null>(null);
 
-  const rows = useMemo(
-    () =>
-      lines.map((line) => {
-        const slots = buildTimeAlignedSlots(line.buckets, slotCount, generatedAt);
-        const latest = line.buckets.length > 0 ? line.buckets[line.buckets.length - 1] : undefined;
-        const baseline = computeLatencyBaseline(line.buckets);
-        return { name: line.name, slots, latest, baseline };
-      }),
-    [lines, slotCount, generatedAt],
-  );
+  const rows = useMemo(() => {
+    let cardLatestMin: number | null = null;
+    for (const line of lines) {
+      const m = latestBucketMinuteMs(line.buckets);
+      if (m !== null && (cardLatestMin === null || m > cardLatestMin)) {
+        cardLatestMin = m;
+      }
+    }
+    const sharedAnchor = resolvePingAnchorMinute(cardLatestMin, generatedAt);
+    return lines.map((line) => {
+      const slots = buildTimeAlignedSlots(line.buckets, slotCount, generatedAt, sharedAnchor);
+      const latest = line.buckets.length > 0 ? line.buckets[line.buckets.length - 1] : undefined;
+      const baseline = computeLatencyBaseline(line.buckets);
+      return { name: line.name, slots, latest, baseline };
+    });
+  }, [lines, slotCount, generatedAt]);
 
   const barsStyle = { "--ping-slots": slotCount } as CSSProperties;
 

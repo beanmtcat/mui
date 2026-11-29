@@ -75,7 +75,7 @@ export function computeLatencyBaseline(
  *     <= baseline * 1.3 -> smooth cyan (--noc-accent)
  *     <= baseline * 2   -> degraded amber (--noc-warn)
  *     >  baseline * 2   -> fault red (--noc-error)
- * - Fallback (< 5 samples or 0ms baseline): absolute thresholds (<=100 cyan, <=200 amber, >200 red)
+ * - Fallback (< 5 samples or 0ms baseline): Komari absolute thresholds (<=100 cyan, <=280 amber, >280 red)
  */
 export function latencyHeatColor(
   ms: number | null | undefined,
@@ -94,17 +94,22 @@ export function latencyHeatColor(
     if (ms > baselineMs * 1.3) return "var(--noc-warn)";
     return "var(--noc-accent)";
   }
-  if (ms > 200) return "var(--noc-error)";
+  if (ms > 280) return "var(--noc-error)";
   if (ms > 100) return "var(--noc-warn)";
   return "var(--noc-accent)";
 }
 
-/** 3-tier NOC status colors for packet loss bars: 0% cyan, <=5% amber, >5% red */
+/**
+ * 3-tier NOC status colors for packet loss bars (calibrated for 5-probe bursts = 20% step):
+ * - 0%               -> smooth cyan (--noc-accent)
+ * - 0% < loss <= 20% -> degraded amber (--noc-warn, 1/5 lost on 60s or 1-2/10 on 30s)
+ * - > 20%            -> fault red (--noc-error, 2+/5 = 40%+ on 60s or 3+/10 = 30%+ on 30s)
+ */
 export function lossHeatColor(lossPct: number | null | undefined): string {
   if (lossPct == null || !Number.isFinite(lossPct) || lossPct < 0) {
     return "var(--noc-text-dim)";
   }
-  if (lossPct > 5) return "var(--noc-error)";
+  if (lossPct > 20) return "var(--noc-error)";
   if (lossPct > 0) return "var(--noc-warn)";
   return "var(--noc-accent)";
 }
