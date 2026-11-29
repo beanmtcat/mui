@@ -1,13 +1,18 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { computeLatencyBaseline, latencyHeatColor, lossHeatColor, pingTone } from "../monitor/monitorTone";
 import type { PublicPingBucket, PublicPingLine } from "../monitor/types";
 
 const PING_SLOT_COUNT = 30;
 const PING_COMPACT_SLOT_COUNT = 24;
 const MINUTE_MS = 60_000;
+const BAR_HEIGHT_PX = 6;
+const BAR_MIN_GAP_CSS = 0.75;
+const BAR_RADIUS_PX = 1;
+const DEFAULT_COLUMN_WIDTH_PX = 180;
+const STRIP_COLUMN_GAP_PX = 12;
 // 2 columns separated by 12px gap; at 30 slots with 1px gap (29px total gaps),
 // per-slot width drops below 3px when each column is narrower than 30*3 + 29 = 119px.
-const COMPACT_STRIP_THRESHOLD_PX = 119 * 2 + 12;
+const COMPACT_STRIP_THRESHOLD_PX = 119 * 2 + STRIP_COLUMN_GAP_PX;
 
 export type PingTimeSlot = {
   minuteMs: number;
@@ -169,27 +174,187 @@ type HoverTarget = {
   slotIndex: number;
 };
 
-function useResponsiveSlotCount(stripRef: React.RefObject<HTMLDivElement | null>): number {
-  const [slotCount, setSlotCount] = useState(PING_SLOT_COUNT);
+type PingBarLayout = {
+  slotCount: number;
+  columnWidth: number;
+  dpr: number;
+};
 
-  useEffect(() => {
+function currentDpr(): number {
+  if (typeof window === "undefined") return 1;
+  const dpr = window.devicePixelRatio;
+  return Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+}
+
+function computePingBarLayout(stripWidth: number, columnWidth: number, dpr: number): PingBarLayout {
+  if (stripWidth <= 0 || columnWidth <= 0) {
+    return { slotCount: PING_SLOT_COUNT, columnWidth: DEFAULT_COLUMN_WIDTH_PX, dpr };
+  }
+  const slotCount =
+    stripWidth < COMPACT_STRIP_THRESHOLD_PX ? PING_COMPACT_SLOT_COUNT : PING_SLOT_COUNT;
+  return { slotCount, columnWidth: Math.max(slotCount * 2, columnWidth), dpr };
+}
+
+function useResponsivePingLayout(
+  stripRef: React.RefObject<HTMLDivElement | null>,
+  active = true,
+): PingBarLayout {
+  const [layout, setLayout] = useState<PingBarLayout>(() => ({
+    slotCount: PING_SLOT_COUNT,
+    columnWidth: DEFAULT_COLUMN_WIDTH_PX,
+    dpr: currentDpr(),
+  }));
+
+  useLayoutEffect(() => {
+    if (!active) return;
     const el = stripRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const sync = (width: number) => {
-      if (width <= 0) return;
-      const next = width < COMPACT_STRIP_THRESHOLD_PX ? PING_COMPACT_SLOT_COUNT : PING_SLOT_COUNT;
-      setSlotCount((cur) => (cur === next ? cur : next));
+    if (!el) return;
+    const sync = (stripWidth?: number) => {
+      const sw = stripWidth && stripWidth > 0 ? stripWidth : el.getBoundingClientRect().width;
+      if (sw <= 0) return;
+      const colEl =
+        el.querySelector<HTMLElement>(".monPingRow") ?? el.querySelector<HTMLElement>(".monPingBlock");
+      const measuredCol = colEl ? colEl.getBoundingClientRect().width : 0;
+      const colWidth = measuredCol > 0 ? measuredCol : (sw - STRIP_COLUMN_GAP_PX) / 2;
+      const next = computePingBarLayout(sw, colWidth, currentDpr());
+      setLayout((cur) =>
+        cur.slotCount === next.slotCount &&
+        Math.abs(cur.columnWidth - next.columnWidth) < 0.05 &&
+        cur.dpr === next.dpr
+          ? cur
+          : next,
+      );
     };
-    sync(el.clientWidth);
-    const observer = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width;
-      if (typeof w === "number") sync(w);
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [stripRef]);
+    sync();
+    const observer =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver((entries) => {
+            const w = entries[0]?.contentRect.width;
+            sync(typeof w === "number" && w > 0 ? w : undefined);
+          })
+        : null;
+    observer?.observe(el);
+    const onResize = () => sync();
+    window.addEventListener("resize", onResize);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", onResize);
+    };
+  }, [stripRef, active]);
 
-  return slotCount;
+  return layout;
+}
+
+function pingBarLevel(color: string): "ok" | "warn" | "error" {
+  if (color === "var(--noc-accent)") return "ok";
+  if (color === "var(--noc-warn)") return "warn";
+  return "error";
+}
+
+/**
+ * Render the 24/30 ping slots as device-pixel-snapped SVG rects inside an exact
+ * integer-width 1:1 SVG viewport so every bar has strictly identical physical pixel
+ * width, height, and corner radius with crisp edges across all DPRs.
+ */
+function PingBarRowSvg({
+  slots,
+  columnWidth,
+  dpr,
+  side,
+  rowIdx,
+  baseline,
+  hover,
+  onHover,
+  ariaLabel,
+}: {
+  slots: PingTimeSlot[];
+  columnWidth: number;
+  dpr: number;
+  side: "latency" | "loss";
+  rowIdx: number;
+  baseline: number | null;
+  hover: HoverTarget | null;
+  onHover: (target: HoverTarget) => void;
+  ariaLabel?: string;
+}) {
+  const count = slots.length;
+  const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  // Exact integer CSS width gives SVG a 1:1 identity transform (zero scale drift across bars).
+  const width = Math.max(count * 2, Math.floor(columnWidth));
+  const spanPhys = Math.round(width * safeDpr);
+  // Keep physical gap tight (~0.75-1.15 CSS px) without letting bars touch (>= 1 physical px).
+  const minGapPhys = Math.max(1, BAR_MIN_GAP_CSS * safeDpr);
+  const barWPhys = Math.max(2, Math.floor((spanPhys - (count - 1) * minGapPhys) / count));
+  const barHPhys = Math.max(1, Math.round(BAR_HEIGHT_PX * safeDpr));
+  const rxPhys = Math.round(BAR_RADIUS_PX * safeDpr);
+  const stepPhys = count > 1 ? (spanPhys - barWPhys) / (count - 1) : 0;
+
+  const barWidth = barWPhys / safeDpr;
+  const barHeight = barHPhys / safeDpr;
+  const rxCss = rxPhys / safeDpr;
+
+  return (
+    <svg
+      className="monPingBars"
+      width={width}
+      height={BAR_HEIGHT_PX}
+      viewBox={`0 0 ${width} ${BAR_HEIGHT_PX}`}
+      role={ariaLabel ? "img" : undefined}
+      aria-label={ariaLabel}
+    >
+      {slots.map((slot, idx) => {
+        const isHovered = hover?.rowIdx === rowIdx && hover?.slotIndex === idx;
+        const isDimmed = hover !== null && hover.rowIdx === rowIdx && !isHovered;
+        const x = Math.round(idx * stepPhys) / safeDpr;
+        if (!slot.bucket) {
+          return (
+            <rect
+              key={slot.minuteMs}
+              className="monPingBar"
+              x={x}
+              y={0}
+              width={barWidth}
+              height={barHeight}
+              rx={rxCss}
+              ry={rxCss}
+              data-state="empty"
+              data-hovered={isHovered ? "true" : "false"}
+              data-dimmed={isDimmed ? "true" : "false"}
+              onMouseEnter={() => onHover({ side, rowIdx, slotIndex: idx })}
+            >
+              <title>{slotTooltipTitle(slot, baseline)}</title>
+            </rect>
+          );
+        }
+        const failed = slot.bucket.ms < 0;
+        const color = failed
+          ? "var(--mon-latency-critical)"
+          : side === "latency"
+            ? latencyHeatColor(slot.bucket.ms, baseline, slot.bucket.loss)
+            : lossHeatColor(slot.bucket.loss);
+        return (
+          <rect
+            key={slot.minuteMs}
+            className="monPingBar"
+            x={x}
+            y={0}
+            width={barWidth}
+            height={barHeight}
+            rx={rxCss}
+            ry={rxCss}
+            data-state={failed ? "failed" : "ok"}
+            data-hovered={isHovered ? "true" : "false"}
+            data-dimmed={isDimmed ? "true" : "false"}
+            data-tone={pingTone(color)}
+            data-level={pingBarLevel(color)}
+            onMouseEnter={() => onHover({ side, rowIdx, slotIndex: idx })}
+          >
+            <title>{slotTooltipTitle(slot, baseline)}</title>
+          </rect>
+        );
+      })}
+    </svg>
+  );
 }
 
 /** Several probe tasks: one row per task, latency on the left and loss on the right (both labeled). */
@@ -201,7 +366,7 @@ function MultiPingStrip({
   generatedAt?: string;
 }) {
   const stripRef = useRef<HTMLDivElement | null>(null);
-  const slotCount = useResponsiveSlotCount(stripRef);
+  const { slotCount, columnWidth, dpr } = useResponsivePingLayout(stripRef);
   const [hover, setHover] = useState<HoverTarget | null>(null);
 
   const rows = useMemo(() => {
@@ -220,8 +385,6 @@ function MultiPingStrip({
       return { name: line.name, slots, latest, baseline };
     });
   }, [lines, slotCount, generatedAt]);
-
-  const barsStyle = { "--ping-slots": slotCount } as CSSProperties;
 
   return (
     <div
@@ -286,44 +449,16 @@ function MultiPingStrip({
                     {side === "latency" && latest && !failed && <small>ms</small>}
                   </strong>
                 </div>
-                <div className="monPingBars" style={barsStyle}>
-                  {row.slots.map((slot, idx) => {
-                    const isHovered = hover?.rowIdx === rowIdx && hover?.slotIndex === idx;
-                    const isDimmed = hover !== null && hover.rowIdx === rowIdx && !isHovered;
-                    if (!slot.bucket) {
-                      return (
-                        <span
-                          key={slot.minuteMs}
-                          className="monPingBar"
-                          data-state="empty"
-                          data-hovered={isHovered ? "true" : "false"}
-                          data-dimmed={isDimmed ? "true" : "false"}
-                          title={slotTooltipTitle(slot, row.baseline)}
-                          onMouseEnter={() => setHover({ side, rowIdx, slotIndex: idx })}
-                        />
-                      );
-                    }
-                    const lost = slot.bucket.ms < 0;
-                    const color = lost
-                      ? "var(--mon-latency-critical)"
-                      : side === "latency"
-                        ? latencyHeatColor(slot.bucket.ms, row.baseline, slot.bucket.loss)
-                        : lossHeatColor(slot.bucket.loss);
-                    return (
-                      <span
-                        key={slot.minuteMs}
-                        className="monPingBar"
-                        data-state={lost ? "failed" : "ok"}
-                        data-hovered={isHovered ? "true" : "false"}
-                        data-dimmed={isDimmed ? "true" : "false"}
-                        data-tone={pingTone(color)}
-                        style={{ backgroundColor: color }}
-                        title={slotTooltipTitle(slot, row.baseline)}
-                        onMouseEnter={() => setHover({ side, rowIdx, slotIndex: idx })}
-                      />
-                    );
-                  })}
-                </div>
+                <PingBarRowSvg
+                  slots={row.slots}
+                  columnWidth={columnWidth}
+                  dpr={dpr}
+                  side={side}
+                  rowIdx={rowIdx}
+                  baseline={row.baseline}
+                  hover={hover}
+                  onHover={setHover}
+                />
               </div>
             );
           })}
@@ -345,7 +480,8 @@ export const PingHealthStrip = memo(function PingHealthStrip({
   generatedAt?: string;
 }) {
   const stripRef = useRef<HTMLDivElement | null>(null);
-  const slotCount = useResponsiveSlotCount(stripRef);
+  const isSingleStrip = Boolean(showPing && !(lines && lines.length > 1));
+  const { slotCount, columnWidth, dpr } = useResponsivePingLayout(stripRef, isSingleStrip);
   const [hover, setHover] = useState<HoverTarget | null>(null);
 
   const model = useMemo(() => {
@@ -376,8 +512,6 @@ export const PingHealthStrip = memo(function PingHealthStrip({
   if (lines && lines.length > 1) {
     return <MultiPingStrip lines={lines} generatedAt={generatedAt} />;
   }
-
-  const barsStyle = { "--ping-slots": slotCount } as CSSProperties;
 
   const renderTooltip = (side: "latency" | "loss") => {
     if (!hover || hover.side !== side) return null;
@@ -413,42 +547,17 @@ export const PingHealthStrip = memo(function PingHealthStrip({
             {model.latencyText}
           </strong>
         </div>
-        <div className="monPingBars" style={barsStyle} aria-label={`最近 ${slotCount} 分钟延迟`}>
-          {model.slots.map((slot, idx) => {
-            const isHovered = hover?.slotIndex === idx;
-            const isDimmed = hover !== null && !isHovered;
-            if (!slot.bucket) {
-              return (
-                <span
-                  key={`lat-${slot.minuteMs}`}
-                  className="monPingBar"
-                  data-state="empty"
-                  data-hovered={isHovered ? "true" : "false"}
-                  data-dimmed={isDimmed ? "true" : "false"}
-                  title={slotTooltipTitle(slot, model.baseline)}
-                  onMouseEnter={() => setHover({ side: "latency", rowIdx: 0, slotIndex: idx })}
-                />
-              );
-            }
-            const failed = slot.bucket.ms < 0;
-            const color = failed
-              ? "var(--mon-latency-critical)"
-              : latencyHeatColor(slot.bucket.ms, model.baseline, slot.bucket.loss);
-            return (
-              <span
-                key={`lat-${slot.minuteMs}`}
-                className="monPingBar"
-                data-state={failed ? "failed" : "ok"}
-                data-hovered={isHovered ? "true" : "false"}
-                data-dimmed={isDimmed ? "true" : "false"}
-                data-tone={pingTone(color)}
-                style={{ backgroundColor: color }}
-                title={slotTooltipTitle(slot, model.baseline)}
-                onMouseEnter={() => setHover({ side: "latency", rowIdx: 0, slotIndex: idx })}
-              />
-            );
-          })}
-        </div>
+        <PingBarRowSvg
+          slots={model.slots}
+          columnWidth={columnWidth}
+          dpr={dpr}
+          side="latency"
+          rowIdx={0}
+          baseline={model.baseline}
+          hover={hover}
+          onHover={setHover}
+          ariaLabel={`最近 ${slotCount} 分钟延迟`}
+        />
       </div>
 
       <div className="monPingBlock">
@@ -466,40 +575,17 @@ export const PingHealthStrip = memo(function PingHealthStrip({
             {model.lossText}
           </strong>
         </div>
-        <div className="monPingBars" style={barsStyle} aria-label={`最近 ${slotCount} 分钟丢包`}>
-          {model.slots.map((slot, idx) => {
-            const isHovered = hover?.slotIndex === idx;
-            const isDimmed = hover !== null && !isHovered;
-            if (!slot.bucket) {
-              return (
-                <span
-                  key={`loss-${slot.minuteMs}`}
-                  className="monPingBar"
-                  data-state="empty"
-                  data-hovered={isHovered ? "true" : "false"}
-                  data-dimmed={isDimmed ? "true" : "false"}
-                  title={slotTooltipTitle(slot, model.baseline)}
-                  onMouseEnter={() => setHover({ side: "loss", rowIdx: 0, slotIndex: idx })}
-                />
-              );
-            }
-            const failed = slot.bucket.ms < 0;
-            const color = failed ? "var(--mon-latency-critical)" : lossHeatColor(slot.bucket.loss);
-            return (
-              <span
-                key={`loss-${slot.minuteMs}`}
-                className="monPingBar"
-                data-state={failed ? "failed" : "ok"}
-                data-hovered={isHovered ? "true" : "false"}
-                data-dimmed={isDimmed ? "true" : "false"}
-                data-tone={pingTone(color)}
-                style={{ backgroundColor: color }}
-                title={slotTooltipTitle(slot, model.baseline)}
-                onMouseEnter={() => setHover({ side: "loss", rowIdx: 0, slotIndex: idx })}
-              />
-            );
-          })}
-        </div>
+        <PingBarRowSvg
+          slots={model.slots}
+          columnWidth={columnWidth}
+          dpr={dpr}
+          side="loss"
+          rowIdx={0}
+          baseline={model.baseline}
+          hover={hover}
+          onHover={setHover}
+          ariaLabel={`最近 ${slotCount} 分钟丢包`}
+        />
       </div>
     </div>
   );
