@@ -3,6 +3,7 @@
 .statusPage {
   position: relative;
   height: 100vh;
+  height: 100dvh;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -38,7 +39,7 @@
 /* Shared 44px HUD Top Bar (never flickers or shifts across Cards <-> Topology switch) */
 .nocTopBar {
   position: relative;
-  z-index: 16;
+  z-index: 30;
   flex: 0 0 auto;
   height: 44px;
   padding: 0 16px;
@@ -245,7 +246,7 @@
 /* Shared 28px Bottom Telemetry Status Bar */
 .nocStatusBar {
   position: relative;
-  z-index: 16;
+  z-index: 30;
   flex: 0 0 auto;
   height: 28px;
   padding: 0 16px;
@@ -339,7 +340,8 @@
 }
 
 .statusCentered {
-  height: 100vh;
+  min-height: 100vh;
+  min-height: 100dvh;
   display: grid;
   place-items: center;
   position: relative;
@@ -366,6 +368,38 @@
   font-size: 16px;
   font-weight: 500;
   color: var(--noc-text-secondary);
+}
+
+@media (max-width: 1024px), (hover: none), (pointer: coarse) {
+  .statusPage:not([data-view="topology"]) {
+    height: auto;
+    min-height: 100vh;
+    min-height: 100dvh;
+    overflow-x: clip;
+    overflow-y: visible;
+  }
+
+  .statusPage:not([data-view="topology"]) .statusShell {
+    flex: 1 0 auto;
+    min-height: 100vh;
+    min-height: 100dvh;
+  }
+
+  .statusPage:not([data-view="topology"]) .nocTopBar {
+    position: sticky;
+    top: 0;
+  }
+
+  .statusPage:not([data-view="topology"]) .nocMain {
+    flex: 1 0 auto;
+    overflow: visible;
+    scrollbar-gutter: auto;
+  }
+
+  .statusPage:not([data-view="topology"]) .nocStatusBar {
+    position: sticky;
+    bottom: 0;
+  }
 }
 
 @media (max-width: 1080px) {

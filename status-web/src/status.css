@@ -34,6 +34,19 @@ body {
   color: var(--noc-text-primary);
 }
 
+/* Mobile & touch devices: use native document scrolling on Cards view so browser
+   pull-to-refresh and dynamic toolbar collapse work normally. Topology keeps a
+   viewport-locked stage so map/globe pan & zoom gestures don't scroll the page. */
+@media (max-width: 1024px), (hover: none), (pointer: coarse) {
+  html:not([data-view="topology"]),
+  html:not([data-view="topology"]) body {
+    height: auto;
+    min-height: 100%;
+    overflow: visible;
+    overscroll-behavior-y: auto;
+  }
+}
+
 :root {
   color-scheme: light;
 }

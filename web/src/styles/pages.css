@@ -609,6 +609,224 @@ form.totpBox {
   border: 0;
   background: transparent;
 }
+
+/* Server card drag-and-drop order sorter */
+.serverOrderSection {
+  display: grid;
+  gap: 12px;
+}
+.serverOrderSection.is-embedded {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.serverOrderModalBody {
+  padding: 16px 20px 20px;
+  max-height: min(72vh, 620px);
+  overflow-y: auto;
+}
+.serverOrderHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.serverOrderTitleWrap {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.serverOrderTitleWrap h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.serverOrderHint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.serverOrderControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.serverOrderStatus {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.serverOrderStatus.is-saved {
+  color: var(--good);
+  font-weight: 500;
+}
+.serverOrderResetBtn {
+  font-size: 12px;
+  padding: 4px 10px;
+}
+.serverOrderScopeBar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  width: fit-content;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+}
+.serverOrderScopeBar button {
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.serverOrderScopeBar button.active {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: var(--shadow-sm);
+}
+.serverOrderEmpty {
+  margin: 4px 0;
+}
+.serverOrderList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.serverOrderRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  cursor: grab;
+  user-select: none;
+  transition: border-color 120ms ease, background 120ms ease, opacity 120ms ease;
+}
+.serverOrderRow:hover {
+  border-color: var(--accent-border);
+  background: var(--surface-subtle);
+}
+.serverOrderRow:active {
+  cursor: grabbing;
+}
+.serverOrderRow.is-dragging {
+  opacity: 0.42;
+  border-style: dashed;
+}
+.serverOrderRow.is-drop-before {
+  box-shadow: inset 0 2px 0 0 var(--accent);
+  border-top-color: var(--accent);
+}
+.serverOrderRow.is-drop-after {
+  box-shadow: inset 0 -2px 0 0 var(--accent);
+  border-bottom-color: var(--accent);
+}
+.serverOrderHandle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.serverOrderIndex {
+  min-width: 22px;
+  text-align: right;
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.serverOrderDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--muted);
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+.serverOrderDot.is-online {
+  background: var(--good);
+  opacity: 1;
+}
+.serverOrderFlag {
+  font-size: 15px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.serverOrderNameWrap {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.serverOrderName {
+  font-size: 13.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.serverOrderSub {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.serverOrderTags {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.serverOrderTag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--code-bg);
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.serverOrderTag.is-hidden {
+  border-style: dashed;
+}
+.serverOrderMoveBtns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.serverOrderMoveBtn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 1;
+}
+@media (max-width: 560px) {
+  .serverOrderTags {
+    display: none;
+  }
+}
 @media (max-width: 560px) {
   .telegramFieldsGrid {
     grid-template-columns: 1fr;

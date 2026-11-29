@@ -572,11 +572,11 @@ export default function TopologyBigScreen({
 
         <div className="topoMobMetricGrid monTabular">
           <div className="topoMobMetricCell is-rate">
-            <span className="topoMobMetricLabel">去程 ↑</span>
+            <span className="topoMobMetricLabel">上传 ↑</span>
             <strong className="topoMobMetricVal is-up">{formatSpeedBps(srv.sample?.netUp)}</strong>
           </div>
           <div className="topoMobMetricCell is-rate">
-            <span className="topoMobMetricLabel">回程 ↓</span>
+            <span className="topoMobMetricLabel">下载 ↓</span>
             <strong className="topoMobMetricVal is-down">{formatSpeedBps(srv.sample?.netDown)}</strong>
           </div>
           <div className="topoMobMetricCell">
@@ -718,11 +718,11 @@ export default function TopologyBigScreen({
 
       <div className="topoDetailGrid monTabular">
         <div className="topoMetricBox">
-          <span>去程 ↑</span>
+          <span>上传 ↑</span>
           <strong className="is-up">{formatSpeedBps(srv.sample?.netUp)}</strong>
         </div>
         <div className="topoMetricBox">
-          <span>回程 ↓</span>
+          <span>下载 ↓</span>
           <strong className="is-down">{formatSpeedBps(srv.sample?.netDown)}</strong>
         </div>
         <div className="topoMetricBox">

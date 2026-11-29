@@ -20,6 +20,7 @@ import {
 } from "../app/helpers";
 import { ModalShell } from "../app/ui";
 import { useUrlParam } from "../app/url";
+import { ServerOrderModal } from "../components/ServerOrderSorter";
 import {
   MonitorMetricsCharts,
   PingCombinedChart,
@@ -72,6 +73,7 @@ export default function Monitor() {
   const [loadingOverview, setLoadingOverview] = useState(true);
   const [pingTasks, setPingTasks] = useState<PingTask[]>([]);
   const [pingDialog, setPingDialog] = useState<PingTaskDraft | null>(null);
+  const [orderModalOpen, setOrderModalOpen] = useState(false);
 
   const [records, setRecords] = useState<MonitorRecord[]>([]);
   const [loadingRecords, setLoadingRecords] = useState(false);
@@ -433,6 +435,11 @@ export default function Monitor() {
                     清空分组
                   </button>
                 )}
+                {servers.length > 1 && (
+                  <button type="button" className="ghost" onClick={() => setOrderModalOpen(true)}>
+                    卡片排序
+                  </button>
+                )}
               </>
             ) : (
               <button
@@ -713,6 +720,8 @@ export default function Monitor() {
           }}
         />
       )}
+
+      {orderModalOpen && <ServerOrderModal onClose={() => setOrderModalOpen(false)} />}
     </div>,
   );
 }

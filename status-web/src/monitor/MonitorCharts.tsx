@@ -424,12 +424,12 @@ export const MonitorMetricsCharts = memo(function MonitorMetricsCharts({
       />
       <MonitorSeriesChart
         title="网络速率"
-        subtitle="去程 / 回程均值与峰值"
+        subtitle="上传 / 下载均值与峰值"
         points={records}
         range={range}
         series={[
-          { key: "up", label: "去程 ↑", tone: "up", value: (p) => p.netUp },
-          { key: "down", label: "回程 ↓", tone: "down", value: (p) => p.netDown },
+          { key: "up", label: "上传 ↑", tone: "up", value: (p) => p.netUp },
+          { key: "down", label: "下载 ↓", tone: "down", value: (p) => p.netDown },
         ]}
         formatAxis={(v) => `${formatBytes(v)}/s`}
         formatValue={(v) => `${formatBytes(v)}/s`}

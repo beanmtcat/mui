@@ -1,6 +1,7 @@
-import { Fragment, useCallback, useEffect, useMemo } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { bytes, canHostNodes, mutation, type InstallGuide, type Server } from "../api";
 import { useApp } from "../app/context";
+import { ServerOrderModal } from "../components/ServerOrderSorter";
 import {
   countryFlag,
   cycleTrafficTone,
@@ -26,6 +27,7 @@ export default function Servers() {
   const [q, setQ] = useUrlParam("q"), [groupFilter, setGroupFilter] = useUrlParam("group"),
     [country, setCountry] = useUrlParam("country"), [provider, setProvider] = useUrlParam("provider"),
     [region, setRegion] = useUrlParam("region"), [city, setCity] = useUrlParam("city"), [status, setStatus] = useUrlParam("status"), [sortValue, setSort] = useUrlParam("sort");
+  const [orderModalOpen, setOrderModalOpen] = useState(false);
   const sort = parseSort(sortValue, setSort, "");
   const filters = [
     ["国家代码", "country", country, setCountry], ["服务商", "provider", provider, setProvider],
@@ -97,6 +99,9 @@ export default function Servers() {
                 <p>管理服务器档案、Agent 与 UFW 状态</p>
               </div>
               <div className="headerActions">
+                {servers.length > 1 && (
+                  <button type="button" className="ghost" onClick={() => setOrderModalOpen(true)}>卡片排序</button>
+                )}
                 <button className="ghost" onClick={() => setAgentDownloads({ arch: "amd64" })}>下载 Agent</button>
                 <button className="primary" onClick={() => openServer()}>新建服务器</button>
               </div>
@@ -398,6 +403,7 @@ if [ "$(id -u)" -eq 0 ]; then sh "$mui_uninstall"; else sudo sh "$mui_uninstall"
               </table>
               {!visibleServers.length && <Empty text={servers.length ? "没有符合筛选条件的服务器" : "还没有服务器，点击右上角添加"} />}
             </TableWrap>
+            {orderModalOpen && <ServerOrderModal onClose={() => setOrderModalOpen(false)} />}
           </section>,
   );
 }

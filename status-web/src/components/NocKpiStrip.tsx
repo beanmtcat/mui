@@ -51,7 +51,7 @@ export const NocKpiStrip = memo(function NocKpiStrip({
 
         <div className="nocKpiStripCell is-wide">
           <div className="nocKpiStripMetric">
-            <span className="nocKpiStripLabel">去程 ↑</span>
+            <span className="nocKpiStripLabel">上传 ↑</span>
             <strong className="nocKpiStripValue is-up">
               {up.value}
               <span className="nocKpiStripUnit">{up.unit}</span>
@@ -62,7 +62,7 @@ export const NocKpiStrip = memo(function NocKpiStrip({
 
         <div className="nocKpiStripCell is-wide">
           <div className="nocKpiStripMetric">
-            <span className="nocKpiStripLabel">回程 ↓</span>
+            <span className="nocKpiStripLabel">下载 ↓</span>
             <strong className="nocKpiStripValue is-down">
               {down.value}
               <span className="nocKpiStripUnit">{down.unit}</span>

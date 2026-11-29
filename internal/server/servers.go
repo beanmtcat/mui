@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"slices"
@@ -170,6 +171,96 @@ func (a *App) servers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 201, map[string]any{"server": srv, "enrollToken": token, "installCommand": a.installCommandAt(publicURL, srv.ID, token, srv), "offlineInstall": a.offlineInstallAt(publicURL, srv.ID, token, srv), "standaloneInstall": a.standaloneInstallAt(publicURL)})
+}
+
+func (a *App) reorderServers(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ServerIDs []string `json:"serverIds"`
+		Reset     bool     `json:"reset"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if len(in.ServerIDs) == 0 {
+		errorJSON(w, 400, "服务器排序列表不能为空")
+		return
+	}
+	if len(in.ServerIDs) > 2000 {
+		errorJSON(w, 400, "单次最多排序 2000 台服务器")
+		return
+	}
+	seen := make(map[string]bool, len(in.ServerIDs))
+	cleanIDs := make([]string, 0, len(in.ServerIDs))
+	for _, raw := range in.ServerIDs {
+		id := strings.TrimSpace(raw)
+		if !validServerID(id) {
+			errorJSON(w, 400, "服务器 ID 无效")
+			return
+		}
+		if seen[id] {
+			errorJSON(w, 400, "服务器排序列表包含重复项")
+			return
+		}
+		seen[id] = true
+		cleanIDs = append(cleanIDs, id)
+	}
+	existing, err := a.Store.Servers()
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	existsSet := make(map[string]bool, len(existing))
+	for _, s := range existing {
+		existsSet[s.ID] = true
+	}
+	for _, id := range cleanIDs {
+		if !existsSet[id] {
+			errorJSON(w, 404, "服务器不存在")
+			return
+		}
+	}
+
+	step := 10
+	if len(cleanIDs) > 900 {
+		step = 1
+	}
+	a.serverReorderMu.Lock()
+	defer a.serverReorderMu.Unlock()
+	weights := make(map[string]int, len(cleanIDs))
+	for i, id := range cleanIDs {
+		weight := 0
+		if !in.Reset {
+			weight = (len(cleanIDs) - i) * step
+		}
+		unlock := a.lockServer(id)
+		srv, err := a.Store.Server(id)
+		if err != nil {
+			unlock()
+			if errors.Is(err, sql.ErrNoRows) {
+				errorJSON(w, 404, "服务器不存在")
+				return
+			}
+			errorJSON(w, 500, err.Error())
+			return
+		}
+		if srv.SortWeight != weight {
+			srv.SortWeight = weight
+			if err := a.Store.PutServer(srv); err != nil {
+				unlock()
+				errorJSON(w, 500, err.Error())
+				return
+			}
+		}
+		unlock()
+		weights[id] = weight
+	}
+	a.invalidatePublicStatusSnapshot()
+	detail := fmt.Sprintf("%d 台服务器", len(cleanIDs))
+	if in.Reset {
+		detail = fmt.Sprintf("重置 %d 台服务器默认排序", len(cleanIDs))
+	}
+	a.auditRequest(r, "server.reorder", "", detail)
+	writeJSON(w, 200, map[string]any{"ok": true, "weights": weights})
 }
 
 // serverStatus derives what the stored status cannot express: a server that

@@ -117,6 +117,11 @@ type App struct {
 	statusBuildHook           func(key string)
 	forwardRateMu             sync.Mutex
 	forwardRates              map[string]forwardRateState
+
+	// serverReorderMu serializes whole reorder requests: lockServer only guards one
+	// server, so two overlapping drags could otherwise interleave per-server
+	// writes and leave a mix of both orders.
+	serverReorderMu sync.Mutex
 }
 
 func NewApp(s *Store, publicURL string) (*App, error) {
@@ -284,6 +289,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/relay-overrides", a.require(a.relayOverrideAPI))
 	mux.HandleFunc("GET /api/servers", a.require(a.servers))
 	mux.HandleFunc("POST /api/servers", a.require(a.servers))
+	mux.HandleFunc("PUT /api/servers/reorder", a.require(a.reorderServers))
 	mux.HandleFunc("PATCH /api/servers/{id}", a.require(a.serverByID))
 	mux.HandleFunc("DELETE /api/servers/{id}", a.require(a.serverByID))
 	mux.HandleFunc("POST /api/servers/{id}/renew", a.require(a.renewServer))

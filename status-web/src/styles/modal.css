@@ -1,5 +1,13 @@
 /* Translucent NOC Detail Modal */
 
+/* Mobile cards view scrolls the document, so freeze it while the modal is open:
+   swipes on the backdrop must not scroll (or pull-to-refresh) the page behind. */
+:root:has(.statusModalBackdrop),
+:root:has(.statusModalBackdrop) body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 .statusModalBackdrop {
   position: fixed;
   inset: 0;
@@ -8,6 +16,7 @@
   align-items: center;
   justify-content: center;
   padding: 20px 16px;
+  overscroll-behavior: contain;
   background: rgba(5, 11, 22, 0.58);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
@@ -136,6 +145,7 @@
 .statusModalBody {
   flex: 1 1 auto;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px 18px 20px;
   min-width: 0;
 }

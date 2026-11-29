@@ -254,6 +254,9 @@ export function StatusApp() {
   useEffect(() => {
     const nextView = showingTopology ? "topology" : "cards";
     document.documentElement.dataset.view = nextView;
+    if (showingTopology && window.scrollY > 0) {
+      window.scrollTo(0, 0);
+    }
     return () => {
       document.documentElement.dataset.view = "cards";
     };

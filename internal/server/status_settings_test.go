@@ -141,3 +141,96 @@ func TestPublicStatusDisabledUnconfiguredAndVisibilityFilter(t *testing.T) {
 		t.Fatalf("expected 404 for revoked server records, got %d", r.Code)
 	}
 }
+
+func TestReorderServersUpdatesSortWeightAndPublicOrder(t *testing.T) {
+	t.Setenv("MUI_STATUS_LISTEN", "127.0.0.1:0")
+	p := newTestMui(t)
+	statusMux := p.app.StatusHandler()
+
+	create := func(name string) string {
+		t.Helper()
+		code, out, _ := p.do("POST", "/api/servers", map[string]any{
+			"name":          name,
+			"country":       "JP",
+			"ipv4":          "203.0.113.10",
+			"roles":         []string{"exit"},
+			"publicVisible": true,
+		}, nil)
+		if code != 201 {
+			t.Fatalf("create %s: %d %v", name, code, out)
+		}
+		return out["server"].(map[string]any)["id"].(string)
+	}
+
+	idA := create("Alpha")
+	idB := create("Beta")
+	idC := create("Gamma")
+
+	if code, _, _ := p.do("PUT", "/api/settings/status-page", map[string]any{
+		"enabled":     true,
+		"title":       "排序测试",
+		"showTraffic": true,
+		"showPing":    true,
+	}, nil); code != 200 {
+		t.Fatalf("enable status page: %d", code)
+	}
+
+	// Validation errors.
+	if code, _, _ := p.do("PUT", "/api/servers/reorder", map[string]any{"serverIds": []string{}}, nil); code != 400 {
+		t.Fatalf("expected 400 for empty serverIds, got %d", code)
+	}
+	if code, _, _ := p.do("PUT", "/api/servers/reorder", map[string]any{"serverIds": []string{idA, idA}}, nil); code != 400 {
+		t.Fatalf("expected 400 for duplicate serverIds, got %d", code)
+	}
+	if code, _, _ := p.do("PUT", "/api/servers/reorder", map[string]any{"serverIds": []string{idA, "nonexistent-id"}}, nil); code != 404 {
+		t.Fatalf("expected 404 for unknown server ID, got %d", code)
+	}
+
+	// Prime status snapshot cache with default alphabetical order: Alpha, Beta, Gamma.
+	publicNames := func() []string {
+		t.Helper()
+		rec := statusServe(statusMux, "GET", "/api/public/status", nil, "198.51.100.20:12345")
+		if rec.Code != 200 {
+			t.Fatalf("GET /api/public/status: %d %s", rec.Code, rec.Body.String())
+		}
+		var resp PublicStatusResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal status: %v", err)
+		}
+		names := make([]string, len(resp.Servers))
+		for i, s := range resp.Servers {
+			names[i] = s.Name
+		}
+		return names
+	}
+	if got := publicNames(); len(got) != 3 || got[0] != "Alpha" || got[1] != "Beta" || got[2] != "Gamma" {
+		t.Fatalf("initial order = %v, want [Alpha Beta Gamma]", got)
+	}
+
+	// Drag reorder to: Gamma, Alpha, Beta -> weights 30, 20, 10 and cache invalidated immediately.
+	code, out, _ := p.do("PUT", "/api/servers/reorder", map[string]any{
+		"serverIds": []string{idC, idA, idB},
+	}, nil)
+	if code != 200 {
+		t.Fatalf("reorder failed: %d %v", code, out)
+	}
+	weights := out["weights"].(map[string]any)
+	if weights[idC] != float64(30) || weights[idA] != float64(20) || weights[idB] != float64(10) {
+		t.Fatalf("unexpected weights: %v", weights)
+	}
+	if got := publicNames(); len(got) != 3 || got[0] != "Gamma" || got[1] != "Alpha" || got[2] != "Beta" {
+		t.Fatalf("reordered public status = %v, want [Gamma Alpha Beta]", got)
+	}
+
+	// Reset restores all weights to 0 -> back to Alpha, Beta, Gamma.
+	code, out, _ = p.do("PUT", "/api/servers/reorder", map[string]any{
+		"serverIds": []string{idC, idA, idB},
+		"reset":     true,
+	}, nil)
+	if code != 200 {
+		t.Fatalf("reset reorder failed: %d %v", code, out)
+	}
+	if got := publicNames(); len(got) != 3 || got[0] != "Alpha" || got[1] != "Beta" || got[2] != "Gamma" {
+		t.Fatalf("reset public status = %v, want [Alpha Beta Gamma]", got)
+	}
+}

@@ -165,14 +165,8 @@ export const MonitorServerCard = memo(function MonitorServerCard({
   const downRate = formatByteRate(sample?.netDown);
   const flag = countryFlag(card.country);
   const location = formatCardLocation(card.locationText, card.city, card.country);
-  const regionMetaText =
-    online && uptimeText ? `${card.regionCode} · ${uptimeText}` : card.regionCode;
-  const regionMetaTitle = [
-    location.full,
-    online && uptimeText ? `持续在线 ${uptimeText}` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const uptimeDisplay = online && uptimeText ? uptimeText : "";
+  const uptimeTitle = uptimeDisplay ? `持续在线 ${uptimeDisplay}` : undefined;
   const subtitleTitle = [
     card.ipv4 ? "V4" : "",
     card.ipv6 ? "V6" : "",
@@ -216,9 +210,11 @@ export const MonitorServerCard = memo(function MonitorServerCard({
           </div>
 
           <div className="monitorBadges">
-            <span className="monRegionCode monTabular" title={regionMetaTitle || undefined}>
-              {regionMetaText}
-            </span>
+            {uptimeDisplay && (
+              <span className="monRegionCode monTabular" title={uptimeTitle}>
+                {uptimeDisplay}
+              </span>
+            )}
             <OsLogo value={card.os} size={15} />
           </div>
         </div>
@@ -283,14 +279,14 @@ export const MonitorServerCard = memo(function MonitorServerCard({
             />
           </div>
 
-          {/* Network Section: ↑ 去程 cyan / ↓ 回程 green + 2-column secondary key/value pairs */}
+          {/* Network Section: ↑ 上传 cyan / ↓ 下载 green + 2-column secondary key/value pairs */}
           <div className="monNetSection">
             <div className="monNetRates monTabular">
               <div
                 className="monNetRateItem"
-                title={`实时去程上行 ${upRate.value} ${upRate.unit}`}
+                title={`实时上传 ${upRate.value} ${upRate.unit}`}
               >
-                <span className="monNetDir is-up">↑ 去程</span>
+                <span className="monNetDir is-up">↑ 上传</span>
                 <strong className="monNetSpeed is-up">
                   {upRate.value}
                   <small>{upRate.unit}</small>
@@ -298,9 +294,9 @@ export const MonitorServerCard = memo(function MonitorServerCard({
               </div>
               <div
                 className="monNetRateItem"
-                title={`实时回程下行 ${downRate.value} ${downRate.unit}`}
+                title={`实时下载 ${downRate.value} ${downRate.unit}`}
               >
-                <span className="monNetDir is-down">↓ 回程</span>
+                <span className="monNetDir is-down">↓ 下载</span>
                 <strong className="monNetSpeed is-down">
                   {downRate.value}
                   <small>{downRate.unit}</small>

@@ -3,6 +3,7 @@ import { api, mutation, type StatusPageSettings } from "../api";
 import { useApp } from "../app/context";
 import { setError } from "../app/feedback";
 import { useBusy } from "../app/ui";
+import { ServerOrderSorter } from "./ServerOrderSorter";
 
 const MAX_BG_BYTES = 3 * 1024 * 1024;
 const ALLOWED_BG_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -406,6 +407,8 @@ export default function StatusPageSettingsCard() {
           </button>
         </div>
       </form>
+
+      <ServerOrderSorter embedded />
     </div>
   );
 }
