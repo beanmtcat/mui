@@ -20,6 +20,21 @@ function hostCenter(index: number, count: number, height: number) {
   return height / 2 + (index - (count - 1) / 2) * (hostHeight + hostGap);
 }
 
+function routeDisplayStatus(r: Route): string {
+  const base = r.status || "pending";
+  if (base === "active") {
+    if (r.healthLabel === "fault") return "health_fault";
+    if (r.healthLabel === "partial") return "health_partial";
+  }
+  return base;
+}
+
+function routeDisplayStatusMeta(code: string): [string, "good" | "bad" | "warn" | "idle"] {
+  if (code === "health_fault") return ["故障", "bad"];
+  if (code === "health_partial") return ["部分故障", "warn"];
+  return statusLabels[code] || [code || "未知", "idle"];
+}
+
 function RouteLine({ route, node, onServer, onNode }: {
   route: Route;
   node?: Node;
@@ -98,17 +113,22 @@ export default function Routes() {
   const exitOptions = useMemo(() => [...new Set([...routes.map((r) => exitByNode.get(r.nodeId) || ""), exit].filter(Boolean))]
     .sort((a, b) => serverName(a).localeCompare(serverName(b))), [routes, exit, exitByNode, serverName]);
   const matching = useMemo(() => sortRows(routes.filter((r) =>
-    (!status || (r.status || "pending") === status) && (!entry || r.entryServerId === entry) &&
+    (!status || routeDisplayStatus(r) === status) && (!entry || r.entryServerId === entry) &&
     (!exit || exitByNode.get(r.nodeId) === exit) &&
     matches(q, r.name, r.notes, String(r.port), routePath(r), routeClientAddress(r, servers.find((s) => s.id === r.entryServerId))),
   ), sort, {
-    name: (r) => r.name, port: (r) => r.port, status: (r) => r.status || "pending", node: (r) => nodes.find((n) => n.id === r.nodeId)?.name || "",
+    name: (r) => r.name, port: (r) => r.port, status: (r) => routeDisplayStatus(r), node: (r) => nodes.find((n) => n.id === r.nodeId)?.name || "",
   }), [routes, nodes, servers, q, status, entry, exit, exitByNode, sort.key, sort.descending, matches, routePath]);
   const visible = useMemo(() => focus ? matching.filter((r) => routeKeys(r).flat().includes(focus)) : matching, [matching, focus]);
   const focusName = focus.startsWith("n:") ? nodes.find((n) => n.id === focus.slice(2))?.name : focus && serverName(focus.slice(2));
   const tally = useMemo(() => {
-    const count = { good: 0, bad: 0, warn: 0, idle: 0 };
-    for (const r of routes) count[statusLabels[r.status || "pending"]?.[1] || "idle"]++;
+    const count = { good: 0, fault: 0, partialFault: 0, bad: 0, warn: 0, idle: 0 };
+    for (const r of routes) {
+      const code = routeDisplayStatus(r);
+      if (code === "health_fault") count.fault++;
+      else if (code === "health_partial") count.partialFault++;
+      else count[routeDisplayStatusMeta(code)[1]]++;
+    }
     return count;
   }, [routes]);
   return protect(<section className="panel routePage">
@@ -118,6 +138,8 @@ export default function Routes() {
         <p className="routeTally">
           <span>{routes.length} 条</span>
           {tally.good > 0 && <span className="good">{tally.good} 正常</span>}
+          {tally.partialFault > 0 && <span className="warn">{tally.partialFault} 部分故障</span>}
+          {tally.fault > 0 && <span className="bad">{tally.fault} 故障</span>}
           {tally.bad > 0 && <span className="bad">{tally.bad} 异常</span>}
           {tally.warn > 0 && <span className="warn">{tally.warn} 待应用</span>}
           {tally.idle > 0 && <span>{tally.idle} 未运行</span>}
@@ -141,7 +163,7 @@ export default function Routes() {
       </select>
       <select aria-label="按状态筛选链路" value={status} onChange={(e) => setStatus(e.target.value)}>
         <option value="">全部状态</option>
-        {[...new Set(routes.map((item) => item.status || "pending"))].sort().map((value) => <option key={value} value={value}>{statusLabels[value]?.[0] || value}</option>)}
+        {[...new Set(routes.map((item) => routeDisplayStatus(item)))].sort().map((value) => <option key={value} value={value}>{routeDisplayStatusMeta(value)[0]}</option>)}
       </select>
       <select aria-label="链路排序" value={sortValue} onChange={(e) => setSort(e.target.value)}>
         <option value="">默认排序</option>
@@ -164,16 +186,25 @@ export default function Routes() {
         const hasSpeed = (r.upSpeedLimitMbps || 0) > 0 || (r.downSpeedLimitMbps || 0) > 0;
         const pct = hasQuota && ct ? Math.min(100, (ct.used / (r.trafficLimit || 1)) * 100) : 0;
         const dirLabel = r.trafficLimitType === "up" ? "仅上传" : r.trafficLimitType === "down" ? "仅下载" : "双向";
+        const displayStatus = routeDisplayStatus(r);
         return <article className={`routeRow${r.enabled ? "" : " disabled"}`} key={r.id}>
           <div className="routeRowIdentity">
             <div className="routeRowTitle">
               <h3>{r.name}</h3>
-              <Status value={r.status || "pending"} />
-              {r.healthLabel === "fault" && (
-                <span className="pill bad" title={r.healthReasons?.join("\n")}>故障</span>
-              )}
-              {r.healthLabel === "partial" && (
-                <span className="pill warn" title={r.healthReasons?.join("\n")}>部分故障</span>
+              {displayStatus === "health_fault" ? (
+                <span className="status bad" title={r.healthReasons?.join("\n")}>故障</span>
+              ) : displayStatus === "health_partial" ? (
+                <span className="status warn" title={r.healthReasons?.join("\n")}>部分故障</span>
+              ) : (
+                <>
+                  <Status value={r.status || "pending"} />
+                  {r.enabled && r.healthLabel === "fault" && (
+                    <span className="pill bad" title={r.healthReasons?.join("\n")}>故障</span>
+                  )}
+                  {r.enabled && r.healthLabel === "partial" && (
+                    <span className="pill warn" title={r.healthReasons?.join("\n")}>部分故障</span>
+                  )}
+                </>
               )}
             </div>
             <div className="routeRowMeta"><span className="mono">:{r.port}</span><span>{r.hops.length ? `${r.hops.length} 跳中转` : "直连落地"}</span></div>
