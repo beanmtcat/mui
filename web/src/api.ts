@@ -132,6 +132,12 @@ export type Server = {
   sshPorts?: number[] | null;
   firewallConflict?: string;
   ufwRules?: string[] | null;
+  faultMark?: ServerFaultMark;
+};
+export type ServerFaultMark = {
+  note?: string;
+  since: string;
+  until?: string;
 };
 export const canHostNodes = (server: Partial<Server>) =>
   (server.managementMode === "external" && !!server.roles?.includes("exit") ||
@@ -277,10 +283,13 @@ export type RelayEdge = {
   availability?: "offline" | "upgrade";
   downstreamFlapping?: boolean;
 };
+export type RouteClientAddressMode = "" | "domain" | "ipv4" | "ipv6" | "custom";
 export type Route = {
   id: string;
   name: string;
   entryServerId: string;
+  clientAddressMode?: RouteClientAddressMode;
+  clientAddress?: string;
   entryFirewallPolicy?: "all" | "restricted";
   entryFirewallSources?: string;
   hops: RouteHop[];
@@ -304,6 +313,8 @@ export type Route = {
   enforcementNote?: string;
   relayEdges?: RelayEdge[];
   edgeLatencies?: { fromServerId: string; toServerId: string; tcpMs: number; ok: boolean; at: string }[];
+  healthLabel?: "" | "partial" | "fault";
+  healthReasons?: string[];
 };
 export type AuditEntry = { id: string; at: string; action: string; target: string; detail: string; ip: string };
 export type TelegramEvents = {

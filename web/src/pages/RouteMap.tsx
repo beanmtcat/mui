@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Node, Route, RouteHop, Server } from "../api";
 import { useApp } from "../app/context";
+import { routeClientAddress } from "../app/helpers";
 
 export type RoutePoint = NonNullable<Route["edgeLatencies"]>[number];
 export type LinkTone = "good" | "bad" | "pending" | "off";
@@ -87,10 +88,13 @@ function layout(routes: Route[], nodes: Node[], servers: Server[], serverName: (
     const serverId = node ? node.serverId : key.slice(2);
     const server = servers.find((s) => s.id === serverId);
     // One box per server, but routes may reach it at different addresses.
-    const reached = node
-      ? known.filter((route) => route.nodeId === node.id).map((route) => route.nodeInternal)
-      : known.flatMap((route) => route.hops).filter((hop) => hop.serverIds.includes(serverId)).map((hop) => hopUsesInternal(hop, serverId));
-    const address = [...new Set((reached.length ? reached : [false]).map((internal) => routeAddress(server, !!internal)))].filter(Boolean).join(" / ");
+    const addresses = node
+      ? known.filter((route) => route.nodeId === node.id).map((route) => routeAddress(server, !!route.nodeInternal))
+      : [
+          ...known.filter((route) => route.entryServerId === serverId).map((route) => routeClientAddress(route, server)),
+          ...known.flatMap((route) => route.hops).filter((hop) => hop.serverIds.includes(serverId)).map((hop) => routeAddress(server, hopUsesInternal(hop, serverId))),
+        ];
+    const address = [...new Set((addresses.length ? addresses : [routeAddress(server, false)]).filter(Boolean))].join(" / ");
     placed.set(key, {
       key, col: c, entry: entries.has(key), label: node ? node.name : serverName(key.slice(2)),
       meta: node ? `${address} · ${serverName(node.serverId)}` : address,

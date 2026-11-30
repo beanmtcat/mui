@@ -8,6 +8,7 @@ import RelayOverrideDialog from "./RelayOverrideDialog";
 import RouteDialog from "./RouteDialog";
 import RuleDialog from "./RuleDialog";
 import ServerDialog from "./ServerDialog";
+import ServerFaultDialog from "./ServerFaultDialog";
 import SubscriptionDialog from "./SubscriptionDialog";
 import TemplateDialog from "./TemplateDialog";
 
@@ -18,6 +19,7 @@ function EditDialog() {
   if (!modal) return null;
   switch (modal.kind) {
     case "relay": return <RelayOverrideDialog key={`${modal.from || ""}:${modal.to}`} from={modal.from} to={modal.to} routeId={modal.routeId} />;
+    case "serverFault": return <ServerFaultDialog key={modal.serverId} serverId={modal.serverId} />;
     case "server": return <ServerDialog key={modal.form.id || "new"} initial={modal.form} />;
     case "node": return <NodeDialog key={modal.form.id || "new"} initial={modal.form} templateId={modal.templateId} />;
     case "template": return <TemplateDialog initial={modal.form} />;

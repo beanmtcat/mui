@@ -1,6 +1,6 @@
 import {
   type BillingCycle, type Certificate, type FirewallRule, type ForwardRule, type Node, type NodeTemplate,
-  type Role, type Route, type Server, type TrafficLimitType, roleLabels,
+  type Role, type Route, type RouteClientAddressMode, type Server, type TrafficLimitType, roleLabels,
 } from "../api";
 
 export type Tab =
@@ -240,7 +240,52 @@ export const emptyForward: Partial<ForwardRule> = {
   serverId: "", name: "", network: "tcp", listen: "0.0.0.0", port: 50000,
   targets: [{ host: "", port: 443 }], balance: "failover", firewallPolicy: "restricted", firewallSources: "", enabled: true,
 };
-export const emptyRoute: Partial<Route> = { name: "", entryServerId: "", hops: [], nodeId: "", nodeInternal: false, nodeSourceFamily: "ipv4", port: 0, enabled: true, notes: "" };
+export const emptyRoute: Partial<Route> = { name: "", entryServerId: "", clientAddressMode: "", clientAddress: "", hops: [], nodeId: "", nodeInternal: false, nodeSourceFamily: "ipv4", port: 0, enabled: true, notes: "" };
+
+export function routeClientAddress(
+  route: Pick<Route, "clientAddressMode" | "clientAddress">,
+  entry?: Server,
+): string {
+  switch (route.clientAddressMode || "") {
+    case "domain":
+      return entry?.domain || "";
+    case "ipv4":
+      return entry?.ipv4 || "";
+    case "ipv6":
+      return entry?.ipv6 || "";
+    case "custom":
+      return route.clientAddress?.trim() || "";
+    default:
+      return entry?.domain || entry?.ipv4 || entry?.ipv6 || "";
+  }
+}
+
+export function routeClientAddressTag(mode?: RouteClientAddressMode): string {
+  switch (mode) {
+    case "domain":
+      return "域名";
+    case "ipv4":
+      return "IPv4";
+    case "ipv6":
+      return "IPv6";
+    case "custom":
+      return "自定义";
+    default:
+      return "";
+  }
+}
+
+export function serverFaultActive(server?: Server): boolean {
+  const mark = server?.faultMark;
+  if (!mark) return false;
+  if (!mark.until) return true;
+  const ts = Date.parse(mark.until);
+  return Number.isFinite(ts) && ts > Date.now();
+}
+
+export function canMarkServerFault(server: Server, hasNodes: boolean): boolean {
+  return !!server.roles?.some((r) => r === "entry" || r === "line" || r === "exit") || hasNodes;
+}
 export const roleOrder: Role[] = ["entry", "line", "transit", "exit", "other"];
 export const rolesText = (roles: Role[] | undefined) => roleOrder.filter((r) => roles?.includes(r)).map((r) => roleLabels[r]).join(" / ") || "未设置";
 export const supportsGitHubUpgrade = (version: string) => {

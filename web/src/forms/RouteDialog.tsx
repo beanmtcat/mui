@@ -1,11 +1,48 @@
 import { useMemo, useState } from "react";
-import { bytes, mutation, type Route, type RouteHop, type RouteSourceFamily, type RouteSourceMode, type RouteTrafficLimitType, type Server } from "../api";
+import { bytes, mutation, type Route, type RouteClientAddressMode, type RouteHop, type RouteSourceFamily, type RouteSourceMode, type RouteTrafficLimitType, type Server } from "../api";
 import { useApp } from "../app/context";
 import { setError } from "../app/feedback";
 import { manualFirewall, rolesText } from "../app/helpers";
 import { Field, SubmitButton, useBusy } from "../app/ui";
 import { Dialog } from "./Dialog";
 import { ItemPicker } from "./ItemPicker";
+
+function effectiveClientFamily(mode?: RouteClientAddressMode, customAddr?: string): "ipv4" | "ipv6" | "" {
+  if (mode === "ipv6") return "ipv6";
+  if (mode === "ipv4") return "ipv4";
+  if (mode === "custom") {
+    const v = (customAddr || "").trim();
+    if (!v) return "";
+    if (/^[0-9a-fA-F:]+$/.test(v) && v.includes(":")) return "ipv6";
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(v)) return "ipv4";
+  }
+  return "";
+}
+
+function entryFirewallMismatchWarning(
+  mode: RouteClientAddressMode | undefined,
+  customAddr: string | undefined,
+  policy: Route["entryFirewallPolicy"],
+  sources: string | undefined,
+): string {
+  if (policy !== "restricted") return "";
+  const family = effectiveClientFamily(mode, customAddr);
+  if (!family) return "";
+  const tokens = (sources || "")
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (tokens.length === 0) return "";
+  const hasV6 = tokens.some((t) => t.includes(":"));
+  const hasV4 = tokens.some((t) => !t.includes(":") && /^\d/.test(t));
+  if (family === "ipv6" && !hasV6 && hasV4) {
+    return "当前只放行了 IPv4 来源，客户端通过 IPv6 连接会被拦截";
+  }
+  if (family === "ipv4" && !hasV4 && hasV6) {
+    return "当前只放行了 IPv6 来源，客户端通过 IPv4 连接会被拦截";
+  }
+  return "";
+}
 
 const GB_BYTES = 1024 ** 3;
 const TB_BYTES = 1024 ** 4;
@@ -66,6 +103,7 @@ export default function RouteDialog({ initial }: { initial: Partial<Route> }) {
   const initialLimitDraft = useMemo(() => routeLimitDraft(initial), [initial]);
   const [routeForm, setRouteForm] = useState(displayInitial);
   const [limitDraft, setLimitDraft] = useState(initialLimitDraft);
+  const [clientAddrResetNote, setClientAddrResetNote] = useState("");
   const { busy, run } = useBusy();
   const submitRoute = (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,8 +154,11 @@ export default function RouteDialog({ initial }: { initial: Partial<Route> }) {
     const downSpeedLimitMbps = parseSpeed(limitDraft.downSpeedLimitMbps, "下载限速");
     if (downSpeedLimitMbps === null) return;
 
+    const clientAddressMode = (routeForm.clientAddressMode || "") as RouteClientAddressMode;
     const payload: Partial<Route> = {
       ...routeForm,
+      clientAddressMode,
+      clientAddress: clientAddressMode === "custom" ? (routeForm.clientAddress || "").trim() : "",
       trafficLimit,
       trafficLimitType: (routeForm.trafficLimitType || "sum") as RouteTrafficLimitType,
       trafficResetDay,
@@ -126,6 +167,8 @@ export default function RouteDialog({ initial }: { initial: Partial<Route> }) {
       cycleTraffic: undefined,
       enforcementCapability: undefined,
       enforcementNote: undefined,
+      healthLabel: undefined,
+      healthReasons: undefined,
     };
     const path = "/api/routes" + (routeForm.id ? "/" + routeForm.id : "");
     void run(async () => {
@@ -205,6 +248,42 @@ export default function RouteDialog({ initial }: { initial: Partial<Route> }) {
                 );
               };
   const entryServer = servers.find((s) => s.id === routeForm.entryServerId);
+  const clientAddressMode = (routeForm.clientAddressMode || "") as RouteClientAddressMode;
+  const entryFirewallWarning = entryFirewallMismatchWarning(
+    clientAddressMode,
+    routeForm.clientAddress,
+    routeForm.entryFirewallPolicy,
+    routeForm.entryFirewallSources,
+  );
+  const handleEntryServerChange = (nextServerId: string) => {
+    const nextServer = servers.find((s) => s.id === nextServerId);
+    const curMode = (routeForm.clientAddressMode || "") as RouteClientAddressMode;
+    let nextMode: RouteClientAddressMode = curMode;
+    let nextClientAddress = routeForm.clientAddress || "";
+    let resetNote = "";
+    if (nextServer) {
+      if (curMode === "domain" && !nextServer.domain) {
+        nextMode = "";
+        nextClientAddress = "";
+        resetNote = `新首跳服务器 ${nextServer.name} 未填写域名，客户端连接地址已重置为「自动」。`;
+      } else if (curMode === "ipv4" && !nextServer.ipv4) {
+        nextMode = "";
+        nextClientAddress = "";
+        resetNote = `新首跳服务器 ${nextServer.name} 未填写 IPv4，客户端连接地址已重置为「自动」。`;
+      } else if (curMode === "ipv6" && !nextServer.ipv6) {
+        nextMode = "";
+        nextClientAddress = "";
+        resetNote = `新首跳服务器 ${nextServer.name} 未填写 IPv6，客户端连接地址已重置为「自动」。`;
+      }
+    }
+    setClientAddrResetNote(resetNote);
+    setRouteForm({
+      ...routeForm,
+      entryServerId: nextServerId,
+      clientAddressMode: nextMode,
+      clientAddress: nextClientAddress,
+    });
+  };
   const resetDayPreview = Number.parseInt(limitDraft.trafficResetDay.trim() || "1", 10) || 1;
   const cyclePreview = previewCycleWindow(resetDayPreview);
   const entryCapabilityHint = !entryServer
@@ -223,10 +302,53 @@ export default function RouteDialog({ initial }: { initial: Partial<Route> }) {
                   <div className="formGrid">
                     <Field label="名称 *"><input required maxLength={100} value={routeForm.name || ""} onChange={(e) => setRouteForm({ ...routeForm, name: e.target.value })} /></Field>
                     <Field label="首跳（入口 / 线路） *">
-                      <select required value={routeForm.entryServerId || ""} onChange={(e) => setRouteForm({ ...routeForm, entryServerId: e.target.value })}>
+                      <select required value={routeForm.entryServerId || ""} onChange={(e) => handleEntryServerChange(e.target.value)}>
                         <option value="">选择服务器</option>
                         {servers.filter((s) => s.roles?.some((r) => r === "entry" || r === "line")).map((s) => <option key={s.id} value={s.id}>{s.name}（{rolesText(s.roles)}）</option>)}
                       </select>
+                    </Field>
+                    <Field
+                      label="客户端连接地址"
+                      help="客户端订阅里连接入口用的地址。选 IPv6 时客户端只通过 IPv6 连接入口，入口机需要有可用的公网 IPv6，并且云厂商安全组和主机防火墙要放行 IPv6。"
+                    >
+                      <select
+                        aria-label="客户端连接地址"
+                        value={clientAddressMode}
+                        onChange={(e) => {
+                          const nextMode = e.target.value as RouteClientAddressMode;
+                          setClientAddrResetNote("");
+                          setRouteForm({
+                            ...routeForm,
+                            clientAddressMode: nextMode,
+                            clientAddress: nextMode === "custom" ? routeForm.clientAddress || "" : "",
+                          });
+                        }}
+                      >
+                        <option value="">自动（域名 → IPv4 → IPv6）</option>
+                        <option value="domain" disabled={!entryServer?.domain}>
+                          {entryServer?.domain ? `域名：${entryServer.domain}` : "域名（未填写）"}
+                        </option>
+                        <option value="ipv4" disabled={!entryServer?.ipv4}>
+                          {entryServer?.ipv4 ? `IPv4：${entryServer.ipv4}` : "IPv4（未填写）"}
+                        </option>
+                        <option value="ipv6" disabled={!entryServer?.ipv6}>
+                          {entryServer?.ipv6 ? `IPv6：${entryServer.ipv6}` : "IPv6（未填写）"}
+                        </option>
+                        <option value="custom">自定义</option>
+                      </select>
+                      {clientAddressMode === "custom" && (
+                        <>
+                          <input
+                            required
+                            maxLength={253}
+                            placeholder="域名或 IP，例如 v6.example.com 或 2001:db8::1"
+                            value={routeForm.clientAddress || ""}
+                            onChange={(e) => setRouteForm({ ...routeForm, clientAddress: e.target.value })}
+                          />
+                          <small className="hint">直接填写域名或 IP，不要带端口或方括号。</small>
+                        </>
+                      )}
+                      {clientAddrResetNote && <small className="hint warnText" role="status">{clientAddrResetNote}</small>}
                     </Field>
                     <Field label="入口放行来源" help="限制客户端能从哪些 IP 连接首跳端口；不影响中转之间的放行规则。指定来源后，其他来源即使有主机的宽泛放行规则，也会被链路优先规则拦住。UFW 默认入站策略必须是 deny 或 reject，否则配置应用会失败。">
                       <select value={routeForm.entryFirewallPolicy || "all"} onChange={(e) => setRouteForm({ ...routeForm, entryFirewallPolicy: e.target.value as "all" | "restricted", entryFirewallSources: e.target.value === "restricted" ? routeForm.entryFirewallSources : "" })}>
@@ -234,6 +356,7 @@ export default function RouteDialog({ initial }: { initial: Partial<Route> }) {
                         <option value="restricted">只允许指定 IP / 网段</option>
                       </select>
                       {routeForm.entryFirewallPolicy === "restricted" && <textarea required rows={3} placeholder="每行一个 IP 或 CIDR，例如 183.129.141.26/32" value={routeForm.entryFirewallSources || ""} onChange={(e) => setRouteForm({ ...routeForm, entryFirewallSources: e.target.value })} />}
+                      {entryFirewallWarning && <small className="hint warnText" role="status">{entryFirewallWarning}</small>}
                       {manualFirewall(servers.find((s) => s.id === routeForm.entryServerId)) && <small className="hint">入口防火墙为手动管理，面板不会写入 UFW；请在主机防火墙中自行限制来源。</small>}
                     </Field>
                     <Field label="落地节点 *">

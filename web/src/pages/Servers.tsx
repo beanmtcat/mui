@@ -3,6 +3,7 @@ import { bytes, canHostNodes, mutation, type InstallGuide, type Server } from ".
 import { useApp } from "../app/context";
 import { ServerOrderModal } from "../components/ServerOrderSorter";
 import {
+  canMarkServerFault,
   countryFlag,
   cycleTrafficTone,
   formatBillingCycle,
@@ -11,6 +12,7 @@ import {
   manualFirewall,
   matchesServerGroupFilter,
   rolesText,
+  serverFaultActive,
   serverFilterValues,
   serverGroupFilterOptions,
   supportsGitHubUpgrade,
@@ -181,12 +183,26 @@ export default function Servers() {
                         const protActive = !!s.trafficProtectionEnabled && !!protState?.active;
                         const billingHelp = expiry ? `到期：${expiry.fullText}${s.autoRenew && s.billingCycle ? "（自动续期）" : ""}` : "";
                         const mutedHelp = s.alertMuted ? "告警：已静音离线与资源高占用告警" : "";
+                        const hasServerNodes = nodes.some((n) => n.serverId === s.id && !n.deleting);
+                        const faultEligible = canMarkServerFault(s, hasServerNodes);
+                        const faultActive = serverFaultActive(s);
+                        const faultHelp = faultActive
+                          ? [
+                              s.faultMark?.note ? `备注：${s.faultMark.note}` : "已手动标记故障",
+                              s.faultMark?.until ? `到期：${new Date(s.faultMark.until).toLocaleString()}` : "不到期",
+                            ].join("\n")
+                          : "";
                         return (
                     <tr key={s.id}>
                       <td className="selectCell"><input type="checkbox" aria-label={`选择 ${s.name}`} checked={selection.has(s.id)} onChange={() => selection.toggle(s.id)} /></td>
                       <td>
                         <span className="serverNameLine">
                           <strong title={s.name}>{s.name}</strong>
+                          {faultActive && (
+                            <span className="pill bad" title={faultHelp}>
+                              故障
+                            </span>
+                          )}
                           {expiry && expiry.tone !== "neutral" && (
                             <span className={`pill ${expiry.tone}`} title={expiry.fullText}>
                               {expiry.remainText}
@@ -287,6 +303,20 @@ export default function Servers() {
                           {s.managementMode === "offline" && <button onClick={() => setOfflineServer(s)}>离线配置</button>}
                           <ActionMenu>
                           <button type="button" onClick={() => openModal({ kind: "relay", to: s.id })}>作为中转</button>
+                          {(faultEligible || faultActive) && (
+                            faultActive ? (
+                              <button
+                                type="button"
+                                onClick={() => void act(() => mutation("/api/servers/" + s.id + "/fault", "DELETE"), "已解除服务器故障标记")}
+                              >
+                                解除故障
+                              </button>
+                            ) : (
+                              <button type="button" onClick={() => openModal({ kind: "serverFault", serverId: s.id })}>
+                                标记故障…
+                              </button>
+                            )
+                          )}
                           {!!s.billingCycle && (
                             <button
                               disabled={!s.expiresAt || s.status === "revoked"}

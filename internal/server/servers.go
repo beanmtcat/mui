@@ -82,6 +82,9 @@ func (a *App) servers(w http.ResponseWriter, r *http.Request) {
 			list[i].Status = serverStatus(list[i])
 			list[i].RelayStates = nil
 			list[i].RelayDownstream, list[i].RelayDownstreamPending = nil, nil
+			if list[i].FaultMark != nil && !shared.ServerFaultActive(list[i], now) {
+				list[i].FaultMark = nil
+			}
 			ct := cycleMap[list[i].ID]
 			list[i].CycleTraffic = &ct
 			reconcileServerEntryProtection(&list[i], allRoutes, ct, nil, now, loc)

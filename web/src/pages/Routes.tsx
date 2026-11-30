@@ -1,7 +1,7 @@
 import { Fragment, useMemo, useState } from "react";
 import { bytes, mutation, type Node, type RelayEdge, type Route } from "../api";
 import { useApp } from "../app/context";
-import { manualFirewall } from "../app/helpers";
+import { manualFirewall, routeClientAddress, routeClientAddressTag } from "../app/helpers";
 import { ActionMenu, Empty, HelpTip, ModalShell, parseSort, sortRows, Status, statusLabels } from "../app/ui";
 import { useUrlParam } from "../app/url";
 import { hopUsesInternal, linkTone, routeAddress, RouteMap, routeKeys, type RoutePoint } from "./RouteMap";
@@ -66,11 +66,16 @@ function RouteLine({ route, node, onServer, onNode }: {
             <span className="routeHostName">{node.name}</span>
             <span className="routeHostAddress">{address(node.serverId, route.nodeInternal)} · {serverName(node.serverId)}</span>
           </button> : <span className="routeStopMissing">节点已删除</span> : stage.members.map((id) => {
+            const isEntry = stage.kind === "entry";
             const hop = stage.kind === "transit" ? route.hops[i - 1] : undefined;
             const internal = !!hop && hopUsesInternal(hop, id);
-            return <button key={id} type="button" className="routeHost" onClick={() => onServer(id)} title={`${serverName(id)} ${address(id, internal)}`}>
-              <span className="routeHostName"><span>{serverName(id)}</span>{internal && <small>内网</small>}</span>
-              <span className="routeHostAddress">{address(id, internal)}</span>
+            const displayAddress = isEntry
+              ? routeClientAddress(route, servers.find((s) => s.id === id))
+              : address(id, internal);
+            const clientTag = isEntry ? routeClientAddressTag(route.clientAddressMode) : "";
+            return <button key={id} type="button" className="routeHost" onClick={() => onServer(id)} title={`${serverName(id)} ${displayAddress}`}>
+              <span className="routeHostName"><span>{serverName(id)}</span>{internal && <small>内网</small>}{clientTag && <small>{clientTag}</small>}</span>
+              <span className="routeHostAddress">{displayAddress || "未填写地址"}</span>
             </button>;
           })}
           {stage.tag && <span className="routeStageTag" style={{ top: `calc(50% + ${(stage.members.length * hostHeight + (stage.members.length - 1) * hostGap) / 2}px)` }}>{stage.tag}</span>}
@@ -94,10 +99,11 @@ export default function Routes() {
     .sort((a, b) => serverName(a).localeCompare(serverName(b))), [routes, exit, exitByNode, serverName]);
   const matching = useMemo(() => sortRows(routes.filter((r) =>
     (!status || (r.status || "pending") === status) && (!entry || r.entryServerId === entry) &&
-    (!exit || exitByNode.get(r.nodeId) === exit) && matches(q, r.name, r.notes, String(r.port), routePath(r)),
+    (!exit || exitByNode.get(r.nodeId) === exit) &&
+    matches(q, r.name, r.notes, String(r.port), routePath(r), routeClientAddress(r, servers.find((s) => s.id === r.entryServerId))),
   ), sort, {
     name: (r) => r.name, port: (r) => r.port, status: (r) => r.status || "pending", node: (r) => nodes.find((n) => n.id === r.nodeId)?.name || "",
-  }), [routes, nodes, q, status, entry, exit, exitByNode, sort.key, sort.descending, matches, routePath]);
+  }), [routes, nodes, servers, q, status, entry, exit, exitByNode, sort.key, sort.descending, matches, routePath]);
   const visible = useMemo(() => focus ? matching.filter((r) => routeKeys(r).flat().includes(focus)) : matching, [matching, focus]);
   const focusName = focus.startsWith("n:") ? nodes.find((n) => n.id === focus.slice(2))?.name : focus && serverName(focus.slice(2));
   const tally = useMemo(() => {
@@ -160,7 +166,16 @@ export default function Routes() {
         const dirLabel = r.trafficLimitType === "up" ? "仅上传" : r.trafficLimitType === "down" ? "仅下载" : "双向";
         return <article className={`routeRow${r.enabled ? "" : " disabled"}`} key={r.id}>
           <div className="routeRowIdentity">
-            <div className="routeRowTitle"><h3>{r.name}</h3><Status value={r.status || "pending"} /></div>
+            <div className="routeRowTitle">
+              <h3>{r.name}</h3>
+              <Status value={r.status || "pending"} />
+              {r.healthLabel === "fault" && (
+                <span className="pill bad" title={r.healthReasons?.join("\n")}>故障</span>
+              )}
+              {r.healthLabel === "partial" && (
+                <span className="pill warn" title={r.healthReasons?.join("\n")}>部分故障</span>
+              )}
+            </div>
             <div className="routeRowMeta"><span className="mono">:{r.port}</span><span>{r.hops.length ? `${r.hops.length} 跳中转` : "直连落地"}</span></div>
             {entryRestricted && <span className="routeEntryAccess" title={entryManual ? undefined : r.entryFirewallSources}>{entryManual ? "入口限制需手动配置" : `入口限制 ${entrySourceCount} 个来源`}</span>}
             {(hasQuota || hasSpeed || (ct && (ct.uplink > 0 || ct.downlink > 0))) && (

@@ -292,6 +292,8 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/servers/reorder", a.require(a.reorderServers))
 	mux.HandleFunc("PATCH /api/servers/{id}", a.require(a.serverByID))
 	mux.HandleFunc("DELETE /api/servers/{id}", a.require(a.serverByID))
+	mux.HandleFunc("PUT /api/servers/{id}/fault", a.require(a.serverFault))
+	mux.HandleFunc("DELETE /api/servers/{id}/fault", a.require(a.serverFault))
 	mux.HandleFunc("POST /api/servers/{id}/renew", a.require(a.renewServer))
 	mux.HandleFunc("POST /api/servers/{id}/offline/export", a.require(a.offlineExport))
 	mux.HandleFunc("POST /api/servers/{id}/enrollment", a.require(a.enrollment))

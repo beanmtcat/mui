@@ -105,6 +105,20 @@ type Server struct {
 	SSHPorts               []int                            `json:"sshPorts"`
 	FirewallConflict       string                           `json:"firewallConflict"`
 	UFWRules               []string                         `json:"ufwRules"`
+	// FaultMark is an operator's manual "this server is broken" flag. It never
+	// changes forwarding; subscriptions append a fault suffix to affected names.
+	FaultMark *ServerFaultMark `json:"faultMark,omitempty"`
+}
+
+type ServerFaultMark struct {
+	Note  string     `json:"note,omitempty"`
+	Since time.Time  `json:"since"`
+	Until *time.Time `json:"until,omitempty"`
+}
+
+// ServerFaultActive reports whether s carries an unexpired manual fault mark at now.
+func ServerFaultActive(s Server, now time.Time) bool {
+	return s.FaultMark != nil && (s.FaultMark.Until == nil || now.Before(*s.FaultMark.Until))
 }
 
 type Node struct {
@@ -325,6 +339,11 @@ type Route struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	EntryServerID string `json:"entryServerId"`
+	// ClientAddressMode selects which entry address subscriptions hand to
+	// clients: "" (auto: domain → IPv4 → IPv6), "domain", "ipv4", "ipv6" or "custom".
+	ClientAddressMode string `json:"clientAddressMode,omitempty"`
+	// ClientAddress is the literal host published when ClientAddressMode is "custom".
+	ClientAddress string `json:"clientAddress,omitempty"`
 	// EntryFirewallPolicy controls which clients may reach the first hop.
 	// Empty preserves the unrestricted behavior of existing routes.
 	EntryFirewallPolicy  string     `json:"entryFirewallPolicy,omitempty"`
@@ -359,6 +378,8 @@ type Route struct {
 	EnforcementNote       string                    `json:"enforcementNote,omitempty"`
 	EdgeLatencies         []RouteEdgeLatency        `json:"edgeLatencies,omitempty"`
 	RelayEdges            []RelayEdge               `json:"relayEdges,omitempty"`
+	HealthLabel           string                    `json:"healthLabel,omitempty"`
+	HealthReasons         []string                  `json:"healthReasons,omitempty"`
 }
 
 type RouteLatency struct {

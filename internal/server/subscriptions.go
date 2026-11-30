@@ -669,6 +669,12 @@ func (c *livenessCache) subscriptionPending(sub shared.Subscription) (pendingNod
 // caller resolving many subscriptions loads it once and passes it in.
 func (a *App) subscriptionItems(sub shared.Subscription, world *routeWorld) (items []shared.SubscriptionItem, skipped []string, pending []string, err error) {
 	items, skipped, pending = []shared.SubscriptionItem{}, []string{}, []string{}
+	now := time.Now()
+	type rankedItem struct {
+		item shared.SubscriptionItem
+		rank int
+	}
+	ranked := make([]rankedItem, 0, len(sub.NodeIDs)+len(sub.RouteIDs))
 	for _, id := range sub.NodeIDs {
 		n, e := a.Store.Node(id)
 		if e != nil {
@@ -703,54 +709,70 @@ func (a *App) subscriptionItems(sub shared.Subscription, world *routeWorld) (ite
 		// Liveness was just established from what the server runs; the stored
 		// status only says whether the latest edit has been confirmed.
 		item.Node.Status = "active"
-		items = append(items, item)
+		label := ""
+		if shared.ServerFaultActive(server, now) {
+			label = RouteHealthFault
+			item.Node.Name = applySubscriptionHealthSuffix(item.Node.Name, label)
+		}
+		ranked = append(ranked, rankedItem{item: item, rank: healthLabelRank(label)})
 	}
-	if len(sub.RouteIDs) == 0 {
-		return items, skipped, pending, nil
-	}
-	if world == nil {
-		loaded, err := a.loadRouteWorld()
+	if len(sub.RouteIDs) > 0 {
+		if world == nil {
+			loaded, err := a.loadRouteWorld()
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			world = &loaded
+		}
+		overrides, err := a.Store.relayOverrides()
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		world = &loaded
+		downstream := world.downstreamHints(now, true)
+		for _, rt := range world.routes {
+			if !slices.Contains(sub.RouteIDs, rt.ID) {
+				continue
+			}
+			n, ok := world.nodes[rt.NodeID]
+			if !ok {
+				continue
+			}
+			if !rt.Enabled || !n.Enabled || n.Deleting {
+				skipped = append(skipped, rt.Name+": 链路或落地节点已停用")
+				continue
+			}
+			if e := validateSubscriptionNode(sub.Format, n); e != nil {
+				skipped = append(skipped, rt.Name+": "+e.Error())
+				continue
+			}
+			live, e := a.routeLive(rt, *world, sub.ID)
+			if e != nil {
+				return nil, nil, nil, e
+			}
+			if !live {
+				skipped = append(skipped, rt.Name+": 链路配置尚未全部生效")
+				pending = append(pending, rt.ID)
+				continue
+			}
+			item, e := a.subscriptionItem(sub, n, world.servers[n.ServerID])
+			if e != nil {
+				skipped = append(skipped, rt.Name+": "+e.Error())
+				continue
+			}
+			label, _ := routeHealthLabel(rt, *world, overrides, now, downstream)
+			// Clients dial the entry on the route's port; protocol, logins and
+			// TLS names stay the exit node's, carried through by the forwards.
+			item.Node.ID, item.Node.Name, item.Node.Port = rt.ID, applySubscriptionHealthSuffix(rt.Name, label), rt.Port
+			item.Node.PublishAddress = routeClientAddress(rt, world.servers[rt.EntryServerID])
+			item.Node.Status = "active"
+			ranked = append(ranked, rankedItem{item: item, rank: healthLabelRank(label)})
+		}
 	}
-	for _, rt := range world.routes {
-		if !slices.Contains(sub.RouteIDs, rt.ID) {
-			continue
-		}
-		n, ok := world.nodes[rt.NodeID]
-		if !ok {
-			continue
-		}
-		if !rt.Enabled || !n.Enabled || n.Deleting {
-			skipped = append(skipped, rt.Name+": 链路或落地节点已停用")
-			continue
-		}
-		if e := validateSubscriptionNode(sub.Format, n); e != nil {
-			skipped = append(skipped, rt.Name+": "+e.Error())
-			continue
-		}
-		live, e := a.routeLive(rt, *world, sub.ID)
-		if e != nil {
-			return nil, nil, nil, e
-		}
-		if !live {
-			skipped = append(skipped, rt.Name+": 链路配置尚未全部生效")
-			pending = append(pending, rt.ID)
-			continue
-		}
-		item, e := a.subscriptionItem(sub, n, world.servers[n.ServerID])
-		if e != nil {
-			skipped = append(skipped, rt.Name+": "+e.Error())
-			continue
-		}
-		// Clients dial the entry on the route's port; protocol, logins and
-		// TLS names stay the exit node's, carried through by the forwards.
-		item.Node.ID, item.Node.Name, item.Node.Port = rt.ID, rt.Name, rt.Port
-		item.Node.PublishAddress = clientAddress(world.servers[rt.EntryServerID])
-		item.Node.Status = "active"
-		items = append(items, item)
+	slices.SortStableFunc(ranked, func(a, b rankedItem) int {
+		return a.rank - b.rank
+	})
+	for _, r := range ranked {
+		items = append(items, r.item)
 	}
 	return items, skipped, pending, nil
 }

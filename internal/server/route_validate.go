@@ -53,6 +53,63 @@ func clientAddress(s shared.Server) string {
 	return ""
 }
 
+func validRouteClientAddressMode(mode string) bool {
+	return mode == "" || mode == "domain" || mode == "ipv4" || mode == "ipv6" || mode == "custom"
+}
+
+// routeClientAddress resolves the entry host a route publishes to clients.
+// Empty mode preserves the legacy clientAddress(entry) behavior unchanged.
+func routeClientAddress(rt shared.Route, entry shared.Server) string {
+	switch rt.ClientAddressMode {
+	case "":
+		return clientAddress(entry)
+	case "domain":
+		return entry.Domain
+	case "ipv4":
+		return entry.IPv4
+	case "ipv6":
+		return entry.IPv6
+	case "custom":
+		return strings.TrimSpace(rt.ClientAddress)
+	default:
+		return ""
+	}
+}
+
+func normalizeRouteClientAddress(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", errors.New("请填写自定义客户端连接地址")
+	}
+	if len(v) > 253 {
+		return "", errors.New("自定义客户端连接地址不能超过 253 字符")
+	}
+	if strings.Contains(v, "://") || strings.ContainsAny(v, "/?# \t\r\n") {
+		return "", errors.New("自定义客户端连接地址只能填写域名或 IP，不能包含协议或路径")
+	}
+	if strings.ContainsAny(v, "[]") {
+		if strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]") {
+			if addr, err := netip.ParseAddr(v[1 : len(v)-1]); err == nil && addr.Is6() && !addr.Is4In6() && addr.Zone() == "" {
+				return "", fmt.Errorf("直接填写 %s，不要加方括号", addr.String())
+			}
+		}
+		return "", errors.New("自定义客户端连接地址不要加方括号或端口，请直接填写域名或 IP")
+	}
+	if addr, err := netip.ParseAddr(v); err == nil {
+		if addr.Zone() != "" {
+			return "", errors.New("自定义客户端连接地址不能包含 IPv6 区域标识")
+		}
+		return addr.String(), nil
+	}
+	if strings.Contains(v, ":") {
+		return "", errors.New("自定义客户端连接地址不要带端口，请直接填写域名或 IP")
+	}
+	if err := shared.ValidateForwardTarget(shared.ForwardTarget{Host: v, Port: 1}); err != nil {
+		return "", errors.New("自定义客户端连接地址必须是有效的域名或 IP")
+	}
+	return v, nil
+}
+
 // sourceAddresses keeps the original destination-family behavior for routes
 // saved before SourceFamily existed.
 func sourceAddresses(s shared.Server, internal bool, targets ...string) []string {
@@ -162,6 +219,14 @@ func (w routeWorld) checkRouteShape(rt shared.Route) error {
 	if len([]rune(rt.Notes)) > 200 {
 		return errors.New("链路备注不能超过 200 字符")
 	}
+	if !validRouteClientAddressMode(rt.ClientAddressMode) {
+		return errors.New("客户端连接地址类型无效")
+	}
+	if rt.ClientAddressMode == "custom" {
+		if _, err := normalizeRouteClientAddress(rt.ClientAddress); err != nil {
+			return err
+		}
+	}
 	if rt.EntryFirewallPolicy != "" && rt.EntryFirewallPolicy != "all" && rt.EntryFirewallPolicy != "restricted" {
 		return errors.New("入口放行模式无效")
 	}
@@ -181,8 +246,17 @@ func (w routeWorld) checkRouteShape(rt shared.Route) error {
 	if !shared.HasRole(entry, shared.RoleEntry) && !shared.HasRole(entry, shared.RoleLine) {
 		return fmt.Errorf("首跳服务器 %s 不是入口或线路", entry.Name)
 	}
-	if clientAddress(entry) == "" {
-		return fmt.Errorf("首跳服务器 %s 没有公网地址", entry.Name)
+	if routeClientAddress(rt, entry) == "" {
+		switch rt.ClientAddressMode {
+		case "ipv6":
+			return fmt.Errorf("首跳服务器 %s 没有填写 IPv6 地址，请先在服务器设置中填写", entry.Name)
+		case "ipv4":
+			return fmt.Errorf("首跳服务器 %s 没有填写 IPv4 地址，请先在服务器设置中填写", entry.Name)
+		case "domain":
+			return fmt.Errorf("首跳服务器 %s 没有填写域名，请先在服务器设置中填写", entry.Name)
+		default:
+			return fmt.Errorf("首跳服务器 %s 没有公网地址", entry.Name)
+		}
 	}
 	if len(rt.Hops) > 8 {
 		return errors.New("链路最多 8 跳中转")

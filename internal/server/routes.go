@@ -27,6 +27,8 @@ func (s *Store) PutRoute(v shared.Route) error {
 	v.EnforcementNote = ""
 	v.EdgeLatencies = nil
 	v.RelayEdges = nil
+	v.HealthLabel = ""
+	v.HealthReasons = nil
 	_, err := s.DB.Exec(`INSERT INTO mui_routes(id,data) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, v.ID, Marshal(v))
 	return err
 }
@@ -90,6 +92,7 @@ func (a *App) routes(w http.ResponseWriter, r *http.Request) {
 			}
 			rt.EdgeLatencies = routeEdgeLatencies(*rt, world, now)
 			rt.RelayEdges = routeRelayEdges(*rt, world, overrides, now, downstream)
+			rt.HealthLabel, rt.HealthReasons = routeHealthLabelFromEdges(*rt, world, rt.RelayEdges, now)
 			if (rt.Status == "active" || rt.Status == "exported") && !offlineRouteReady(*rt, world.servers) {
 				rt.Status = "pending"
 			}
@@ -99,8 +102,18 @@ func (a *App) routes(w http.ResponseWriter, r *http.Request) {
 					errorJSON(w, 500, err.Error())
 					return
 				}
-				if !allowed || world.checkRouteShape(*rt) != nil {
+				if !allowed {
 					rt.Status = "pending"
+				}
+			}
+			if rt.Enabled {
+				if shapeErr := world.checkRouteShape(*rt); shapeErr != nil {
+					if rt.Status == "active" || rt.Status == "exported" {
+						rt.Status = "pending"
+					}
+					if rt.Error == "" {
+						rt.Error = shapeErr.Error()
+					}
 				}
 			}
 			entrySrv := world.servers[rt.EntryServerID]
@@ -187,6 +200,21 @@ func (a *App) saveRoute(w http.ResponseWriter, r *http.Request, in shared.Route,
 		return
 	}
 	in.Name = strings.TrimSpace(in.Name)
+	in.ClientAddressMode = strings.TrimSpace(in.ClientAddressMode)
+	if !validRouteClientAddressMode(in.ClientAddressMode) {
+		errorJSON(w, 400, "客户端连接地址类型无效")
+		return
+	}
+	if in.ClientAddressMode == "custom" {
+		normalized, err := normalizeRouteClientAddress(in.ClientAddress)
+		if err != nil {
+			errorJSON(w, 400, err.Error())
+			return
+		}
+		in.ClientAddress = normalized
+	} else {
+		in.ClientAddress = ""
+	}
 	in.Status = ""
 	if err = validateRouteTrafficFields(&in, old, time.Now()); err != nil {
 		errorJSON(w, 400, err.Error())
