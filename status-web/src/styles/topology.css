@@ -536,15 +536,38 @@
   background: var(--noc-error);
 }
 
+.topoLegendDivider {
+  width: 1px;
+  height: 11px;
+  background: var(--noc-border);
+  flex-shrink: 0;
+}
+
+:root[data-theme="dark"] .topoLegendDivider {
+  background: rgba(148, 163, 184, 0.24);
+}
+
 .topoLegendDirNote {
-  font-size: 11px;
-  color: var(--noc-text-dim);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--noc-text-secondary);
   white-space: nowrap;
+}
+
+.topoLegendDirItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-weight: 500;
 }
 
 .topoLegendDirNote em {
   font-style: normal;
-  font-weight: 600;
+  font-weight: 700;
+  font-size: 12px;
+  line-height: 1;
 }
 
 .topoLegendDirNote em.is-up {

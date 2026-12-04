@@ -945,7 +945,12 @@ export default function TopologyBigScreen({
                   </span>
                 </div>
                 <div className="topoLegendDirNote">
-                  <em className="is-up">青</em> 去程 · <em className="is-down">绿</em> 回程
+                  <span className="topoLegendDirItem">
+                    <em className="is-up" aria-hidden="true">↑</em>去程
+                  </span>
+                  <span className="topoLegendDirItem">
+                    <em className="is-down" aria-hidden="true">↓</em>回程
+                  </span>
                 </div>
                 <div className="topoLegendPopoverNote">
                   粒子密度对应各方向实时吞吐，底轨宽度随总吞吐变化
@@ -1129,8 +1134,14 @@ export default function TopologyBigScreen({
               <i className="topoLegendDot is-down" />
               故障
             </span>
+            <span className="topoLegendDivider" aria-hidden="true" />
             <span className="topoLegendDirNote">
-              · <em className="is-up">青</em> 去程 · <em className="is-down">绿</em> 回程
+              <span className="topoLegendDirItem">
+                <em className="is-up" aria-hidden="true">↑</em>去程
+              </span>
+              <span className="topoLegendDirItem">
+                <em className="is-down" aria-hidden="true">↓</em>回程
+              </span>
             </span>
           </div>
         </div>
