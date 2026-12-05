@@ -80,6 +80,15 @@ export default function Dashboard() {
     }
     return { uplink, downlink, source: "nodes" };
   }, [serverTrafficMap, ranking, nodes]);
+  const topServers = useMemo(() =>
+    servers
+      .map((sv) => {
+        const usage = periodUsageByServer(sv.id);
+        return { sv, usage, sum: total(usage) };
+      })
+      .sort((a, b) => b.sum - a.sum)
+      .slice(0, 8),
+  [servers, periodUsageByServer, total]);
   const chartView = useMemo(() => buildDashboardSeries(dashSeries, dashPeriod), [dashSeries, dashPeriod]);
   const chartMeta = useMemo(() => {
     if (dashPeriod === "today") {
@@ -318,9 +327,7 @@ export default function Dashboard() {
                   <table>
                     <thead><tr><th>服务器</th><th>状态</th><th>节点</th><th className="num">{periodLabel}流量</th></tr></thead>
                     <tbody>
-                      {servers.slice(0, 8).map((sv) => {
-                        const usage = periodUsageByServer(sv.id);
-                        const sum = total(usage);
+                      {topServers.map(({ sv, usage, sum }) => {
                         const isNodeFallback = usage.source === "nodes" && sum > 0;
                         return (
                           <tr key={sv.id}>
