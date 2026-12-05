@@ -31,6 +31,7 @@ type relayAlertWindowState struct {
 	windowStart      time.Time
 	transitions      int
 	currentState     string
+	lastReason       string
 }
 
 func relayStateLabel(state string) string {
@@ -74,9 +75,9 @@ func (a *App) clearServerRelayAlerts(serverID string) {
 	}
 }
 
-func (a *App) expireRelayWindowLocked(line relayLine, window relayAlertWindowState, now time.Time) (relayAlertWindowState, bool, *relayAlertWindowState) {
+func (a *App) expireRelayWindowLocked(line relayLine, window relayAlertWindowState, now time.Time) (relayAlertWindowState, bool, *relayAlertWindowState, bool) {
 	if !window.alerted || window.windowStart.IsZero() || now.Before(window.windowStart.Add(relayAlertWindow)) {
-		return window, true, nil
+		return window, true, nil, false
 	}
 	var summary *relayAlertWindowState
 	if window.transitions >= relayFlappingThreshold {
@@ -85,16 +86,19 @@ func (a *App) expireRelayWindowLocked(line relayLine, window relayAlertWindowSta
 	}
 	if window.currentState == shared.RelayNormal {
 		delete(a.relayAlerts, line)
-		return relayAlertWindowState{}, false, summary
+		return relayAlertWindowState{}, false, summary, false
 	}
+	refault := summary == nil && window.recoveryNotified &&
+		(window.currentState == shared.RelayDown || window.currentState == shared.RelayDegraded)
 	window.windowStart = time.Time{}
 	window.transitions = 0
 	window.recoveryNotified = false
 	a.relayAlerts[line] = window
-	return window, true, summary
+	return window, true, summary, refault
 }
 
 func (a *App) recordRelayChanges(from shared.Server, changes []relayAutoChange, now time.Time) {
+	refaults := map[string]map[string][]string{}
 	recovered := map[string]map[string][]string{}
 	var summaries []relayAlertWindowState
 	seen := map[relayAutoChange]bool{}
@@ -120,9 +124,20 @@ func (a *App) recordRelayChanges(from shared.Server, changes []relayAutoChange, 
 		window, exists := a.relayAlerts[line]
 		if exists {
 			var summary *relayAlertWindowState
-			window, exists, summary = a.expireRelayWindowLocked(line, window, now)
+			var refault bool
+			window, exists, summary, refault = a.expireRelayWindowLocked(line, window, now)
 			if summary != nil {
 				summaries = append(summaries, *summary)
+			}
+			if refault {
+				if change.state == shared.RelayNormal {
+					// Last notification was already "recovered" and the line is normal again:
+					// clear silently without re-alerting fault or duplicating recovery.
+					delete(a.relayAlerts, line)
+					a.relayAlertsMu.Unlock()
+					continue
+				}
+				addRelayGroup(refaults, window.currentState, window.lastReason, to.Name)
 			}
 		}
 		switch change.state {
@@ -174,12 +189,14 @@ func (a *App) recordRelayChanges(from shared.Server, changes []relayAutoChange, 
 					pendingState:  change.state,
 					pendingReason: change.reason,
 					currentState:  change.state,
+					lastReason:    change.reason,
 				}
 			} else if window.pending && !window.alerted {
 				window.fromName, window.toName = from.Name, to.Name
 				window.pendingState = change.state
 				window.pendingReason = change.reason
 				window.currentState = change.state
+				window.lastReason = change.reason
 				a.relayAlerts[line] = window
 			} else if window.alerted {
 				window.fromName, window.toName = from.Name, to.Name
@@ -191,12 +208,14 @@ func (a *App) recordRelayChanges(from shared.Server, changes []relayAutoChange, 
 					}
 				}
 				window.currentState = change.state
+				window.lastReason = change.reason
 				a.relayAlerts[line] = window
 			}
 		}
 		a.relayAlertsMu.Unlock()
 	}
 	a.notifyRelaySummaries(summaries)
+	a.notifyRelayGrouped(from.Name, refaults)
 	a.notifyRelayGrouped(from.Name, recovered)
 }
 
@@ -298,8 +317,17 @@ func (a *App) FlushRelayAlerts(now time.Time) {
 			a.relayAlerts[key] = window
 			continue
 		}
-		if _, _, summary := a.expireRelayWindowLocked(key, window, now); summary != nil {
+		updated, _, summary, refault := a.expireRelayWindowLocked(key, window, now)
+		if summary != nil {
 			summaries = append(summaries, *summary)
+		}
+		if refault {
+			entry := readyMap[updated.fromID]
+			if entry == nil {
+				entry = &readyByFrom{fromName: updated.fromName, grouped: map[string]map[string][]string{}}
+				readyMap[updated.fromID] = entry
+			}
+			addRelayGroup(entry.grouped, updated.currentState, updated.lastReason, updated.toName)
 		}
 	}
 	a.relayAlertsMu.Unlock()

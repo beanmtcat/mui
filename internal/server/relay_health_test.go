@@ -308,3 +308,100 @@ func TestRelayQualityReportsValidateStatsAndPreserveAutoReason(t *testing.T) {
 		t.Fatalf("probation: points %+v, changes %+v", points, changes)
 	}
 }
+
+func TestRelayRefaultReAlertsAfterInWindowRecovery(t *testing.T) {
+	l := newRouteLab(t)
+	l.relayRoute(t, "balanced", l.t1, l.t2)
+	l.upgradeRelayAgent(t)
+	tg := newMockTelegram(t)
+	configureTelegramForTest(t, l.p, tg.srv.URL, nil)
+	entry, err := l.p.store.Server(l.entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Scenario A: fault -> in-window recovery -> refault (< 4 transitions) -> window expiry
+	// must re-alert "自动判定故障", and later recovery at 25m must emit "自动判定恢复".
+	t0 := time.Now()
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayDown, "dial_failed"}}, t0)
+	l.p.app.FlushRelayAlerts(t0.Add(relayAlertDebounce))
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayNormal, "healthy"}}, t0.Add(2*time.Minute))
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayDown, "dial_failed"}}, t0.Add(4*time.Minute))
+	l.p.app.FlushRelayAlerts(t0.Add(relayAlertDebounce + relayAlertWindow + time.Second))
+	if !l.p.app.FlushTelegramForTest(2 * time.Second) {
+		t.Fatal("scenario A flush timed out")
+	}
+	calls := tg.takeCalls()
+	if len(calls) != 3 {
+		t.Fatalf("scenario A expected 3 messages, got %d: %+v", len(calls), calls)
+	}
+	if text := calls[0].Body["text"].(string); !strings.Contains(text, "自动判定故障") || !strings.Contains(text, "实际建连失败") {
+		t.Fatalf("scenario A call[0] mismatch: %s", text)
+	}
+	if text := calls[1].Body["text"].(string); !strings.Contains(text, "自动判定恢复") {
+		t.Fatalf("scenario A call[1] mismatch: %s", text)
+	}
+	if text := calls[2].Body["text"].(string); !strings.Contains(text, "自动判定故障") || !strings.Contains(text, "实际建连失败") {
+		t.Fatalf("scenario A call[2] expected refault alert, got: %s", text)
+	}
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayNormal, "healthy"}}, t0.Add(25*time.Minute))
+	if !l.p.app.FlushTelegramForTest(2 * time.Second) {
+		t.Fatal("scenario A recovery flush timed out")
+	}
+	calls = tg.takeCalls()
+	if len(calls) != 1 || !strings.Contains(calls[0].Body["text"].(string), "自动判定恢复") {
+		t.Fatalf("scenario A 25m recovery expected 1 recovery message, got: %+v", calls)
+	}
+
+	// Scenario B: fault -> normal -> down -> normal -> down (transitions=5 >= 4, current=down).
+	// Window expiry sends flapping summary "10 分钟内切换 5 次（当前故障）" and MUST NOT also re-alert fault.
+	t1 := t0.Add(40 * time.Minute)
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t2, shared.RelayDown, "dial_failed"}}, t1)
+	l.p.app.FlushRelayAlerts(t1.Add(relayAlertDebounce))
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t2, shared.RelayNormal, "healthy"}}, t1.Add(2*time.Minute))
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t2, shared.RelayDown, "dial_failed"}}, t1.Add(3*time.Minute))
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t2, shared.RelayNormal, "healthy"}}, t1.Add(4*time.Minute))
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t2, shared.RelayDown, "dial_failed"}}, t1.Add(5*time.Minute))
+	l.p.app.FlushRelayAlerts(t1.Add(relayAlertDebounce + relayAlertWindow + time.Second))
+	if !l.p.app.FlushTelegramForTest(2 * time.Second) {
+		t.Fatal("scenario B flush timed out")
+	}
+	calls = tg.takeCalls()
+	if len(calls) != 3 {
+		t.Fatalf("scenario B expected 3 messages (fault + recovery + flapping summary, no duplicate refault), got %d: %+v", len(calls), calls)
+	}
+	if text := calls[0].Body["text"].(string); !strings.Contains(text, "自动判定故障") {
+		t.Fatalf("scenario B call[0] mismatch: %s", text)
+	}
+	if text := calls[1].Body["text"].(string); !strings.Contains(text, "自动判定恢复") {
+		t.Fatalf("scenario B call[1] mismatch: %s", text)
+	}
+	if text := calls[2].Body["text"].(string); !strings.Contains(text, "10 分钟内切换 5 次（当前故障）") || strings.Contains(text, "自动判定故障") {
+		t.Fatalf("scenario B call[2] expected flapping summary only, got: %s", text)
+	}
+
+	// Scenario C: fault -> in-window recovery -> refault, then after window expires (before Flush)
+	// recordRelayChanges receives RelayNormal -> no refault and no duplicate recovery.
+	t2 := t1.Add(40 * time.Minute)
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayDown, "dial_failed"}}, t2)
+	l.p.app.FlushRelayAlerts(t2.Add(relayAlertDebounce))
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayNormal, "healthy"}}, t2.Add(2*time.Minute))
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayDown, "dial_failed"}}, t2.Add(4*time.Minute))
+	if !l.p.app.FlushTelegramForTest(2 * time.Second) {
+		t.Fatal("scenario C initial flush timed out")
+	}
+	calls = tg.takeCalls()
+	if len(calls) != 2 || !strings.Contains(calls[0].Body["text"].(string), "自动判定故障") ||
+		!strings.Contains(calls[1].Body["text"].(string), "自动判定恢复") {
+		t.Fatalf("scenario C expected initial fault + recovery, got: %+v", calls)
+	}
+	// Window expires, then RelayNormal arrives before FlushRelayAlerts.
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayNormal, "healthy"}}, t2.Add(relayAlertDebounce+relayAlertWindow+time.Second))
+	l.p.app.FlushRelayAlerts(t2.Add(relayAlertDebounce + relayAlertWindow + 30*time.Second))
+	if !l.p.app.FlushTelegramForTest(2 * time.Second) {
+		t.Fatal("scenario C final flush timed out")
+	}
+	if extra := tg.takeCalls(); len(extra) != 0 {
+		t.Fatalf("scenario C expected no extra messages after post-expiry RelayNormal, got: %+v", extra)
+	}
+}
