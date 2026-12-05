@@ -11,8 +11,8 @@ import { useAttention, type Notice } from "./attention";
 import { clearFeedback, setError, setNotice } from "./feedback";
 import {
   emptyForward, emptyNode, emptyRoute, emptyServer, emptyTemplate, generatePassword,
-  sharedSubscriptionPassword, targetsText, trafficRankingURL, trafficSummaryURL,
-  type CertificateForm, type Confirmation, type NodeForm, type RuleForm, type ServerForm, type Tab, type TemplateForm, type TrafficPoint, type Usage,
+  sharedSubscriptionPassword, targetsText, trafficRankingURL, trafficSeriesURL, trafficSummaryURL,
+  type CertificateForm, type Confirmation, type DashboardPeriod, type NodeForm, type RuleForm, type ServerForm, type Tab, type TemplateForm, type TrafficPoint, type Usage,
 } from "./helpers";
 import { buildScreenshotRedactor, formatNodeAccess, formatRoutePath, matchValidCertificate } from "./selectors";
 import { collator } from "./ui";
@@ -95,6 +95,10 @@ export function useAppState() {
     today: { uplink: number; downlink: number };
     month: { uplink: number; downlink: number };
   }>({ today: { uplink: 0, downlink: 0 }, month: { uplink: 0, downlink: 0 } });
+  const [dashPeriod, setDashPeriodState] = useState<DashboardPeriod>("today");
+  const dashPeriodRef = useRef<DashboardPeriod>("today");
+  const dashTrafficSeq = useRef(0);
+  const [dashLoading, setDashLoading] = useState(false);
   const [dashSeries, setDashSeries] = useState<TrafficPoint[]>([]),
     [ranking, setRanking] = useState<{ nodes: Usage[]; subscriptions: Usage[] }>({ nodes: [], subscriptions: [] });
 
@@ -135,14 +139,28 @@ export function useAppState() {
       });
   }, [syncTrafficLimitThreshold]);
 
-  const loadDashboardTraffic = useCallback(async (onFailure?: (msg: string) => void) => {
+  const loadDashboardTraffic = useCallback(async (onFailure?: (msg: string) => void, periodOverride?: DashboardPeriod) => {
+    const period = periodOverride ?? dashPeriodRef.current;
+    const seq = ++dashTrafficSeq.current;
     const fail = (e: unknown) => { if (onFailure) onFailure((e as Error).message); };
-    await Promise.all([
-      api<{ today: { uplink: number; downlink: number }; month: { uplink: number; downlink: number } }>(trafficSummaryURL()).then(setSummary).catch(fail),
-      api<TrafficPoint[]>("/api/traffic/series?hours=24").then(setDashSeries).catch(fail),
-      api<{ nodes: Usage[]; subscriptions: Usage[] }>(trafficRankingURL()).then(setRanking).catch(fail),
-    ]);
+    setDashLoading(true);
+    try {
+      await Promise.all([
+        api<{ today: { uplink: number; downlink: number }; month: { uplink: number; downlink: number } }>(trafficSummaryURL()).then(setSummary).catch(fail),
+        api<TrafficPoint[]>(trafficSeriesURL(period)).then((v) => { if (seq === dashTrafficSeq.current) setDashSeries(v); }).catch(fail),
+        api<{ nodes: Usage[]; subscriptions: Usage[] }>(trafficRankingURL(period)).then((v) => { if (seq === dashTrafficSeq.current) setRanking(v); }).catch(fail),
+      ]);
+    } finally {
+      if (seq === dashTrafficSeq.current) setDashLoading(false);
+    }
   }, []);
+
+  const setDashPeriod = useCallback((next: DashboardPeriod) => {
+    if (next === dashPeriodRef.current) return;
+    dashPeriodRef.current = next;
+    setDashPeriodState(next);
+    void loadDashboardTraffic((msg) => setError(msg), next);
+  }, [loadDashboardTraffic]);
 
   const refresh = useCallback(async (manual = false) => {
     if (refreshInFlight.current) {
@@ -664,7 +682,7 @@ export function useAppState() {
     refreshTick, pollTick, modal, confirmation, setConfirmation, batch, setBatch,
     installInfo, setInstallInfo, installMethod, setInstallMethod, installArch, setInstallArch, issued, setIssued, preview, setPreview,
     trafficNode, setTrafficNode, trafficSub, setTrafficSub, agentDownloads, setAgentDownloads, offlineServer, setOfflineServer,
-    summary, dashSeries, ranking, refresh, act, runBatch, copy, goTo, openModal, closeModal, openServer, openNode, openForward, openRoute,
+    summary, dashPeriod, setDashPeriod, dashLoading, dashSeries, ranking, refresh, act, runBatch, copy, goTo, openModal, closeModal, openServer, openNode, openForward, openRoute,
     openSubscription, openTemplate, useTemplate, templateNodeForm, matchingCertificate, showInstall, deleteItem, deleteServer, matches,
     auditTarget, attention, unreadAttention, readItems, markRead, markUnread, liveSubs, failedNodes, split, activeNodes, onlineServers, agentServers, upgradingAgentIDs, updatingAgentIDs,
     forwardServerIDs, serverWarnings, nodeAccessText, serverName, pendingNodes, pendingSummary, subNodeIds, subMemberNodes, sharedSubNodes,
@@ -675,7 +693,7 @@ export function useAppState() {
     refreshTick, pollTick, modal, confirmation, batch,
     installInfo, installMethod, installArch, issued, preview,
     trafficNode, trafficSub, agentDownloads, offlineServer,
-    summary, dashSeries, ranking, refresh, act, runBatch, copy, goTo, openModal, closeModal, openServer, openNode, openForward, openRoute,
+    summary, dashPeriod, setDashPeriod, dashLoading, dashSeries, ranking, refresh, act, runBatch, copy, goTo, openModal, closeModal, openServer, openNode, openForward, openRoute,
     openSubscription, openTemplate, useTemplate, templateNodeForm, matchingCertificate, showInstall, deleteItem, deleteServer, matches,
     auditTarget, attention, unreadAttention, readItems, markRead, markUnread, liveSubs, failedNodes, split, activeNodes, onlineServers, agentServers, upgradingAgentIDs, updatingAgentIDs,
     forwardServerIDs, serverWarnings, nodeAccessText, serverName, pendingNodes, pendingSummary, subNodeIds, subMemberNodes, sharedSubNodes,

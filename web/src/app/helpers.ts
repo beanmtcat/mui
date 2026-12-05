@@ -161,6 +161,19 @@ export function generatePort(excluded: ReadonlySet<number>) {
   return available[sample[0] % span];
 }
 
+export type DashboardPeriod = "today" | "week" | "month";
+
+export function dashboardPeriodStart(period: DashboardPeriod, now = new Date()): number {
+  if (period === "month") {
+    return new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  }
+  if (period === "week") {
+    const daysSinceMonday = (now.getDay() + 6) % 7;
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysSinceMonday).getTime();
+  }
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+}
+
 export function trafficSummaryURL() {
   const now = new Date();
   const day = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -168,9 +181,52 @@ export function trafficSummaryURL() {
   return `/api/traffic/summary?dayStart=${day}&monthStart=${month}`;
 }
 
-export function trafficRankingURL() {
+export function trafficRankingURL(period: DashboardPeriod = "today") {
+  return `/api/traffic/ranking?since=${dashboardPeriodStart(period)}`;
+}
+
+export function trafficSeriesURL(period: DashboardPeriod = "today") {
+  if (period === "today") return "/api/traffic/series?hours=24";
   const now = new Date();
-  return `/api/traffic/ranking?since=${new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()}`;
+  const start = dashboardPeriodStart(period, now);
+  const hours = Math.min(32 * 24, Math.max(24, Math.ceil((now.getTime() - start) / 3600000) + 1));
+  return `/api/traffic/series?hours=${hours}`;
+}
+
+export function buildDashboardSeries(
+  points: TrafficPoint[],
+  period: DashboardPeriod,
+  now = new Date(),
+): { points: TrafficPoint[]; granularity: "hour" | "day" } {
+  if (period === "today") {
+    return { points, granularity: "hour" };
+  }
+  const startMs = dashboardPeriodStart(period, now);
+  const inRange = points.filter((p) => new Date(p.at).getTime() >= startMs);
+  const startDate = new Date(startMs);
+  const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const days: TrafficPoint[] = [];
+  const byKey = new Map<string, TrafficPoint>();
+  for (let offset = 0; offset < 32; offset++) {
+    const d = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + offset);
+    if (d.getTime() > todayMs) break;
+    const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+    const bucket: TrafficPoint = { at: d.toISOString(), uplink: 0, downlink: 0 };
+    days.push(bucket);
+    byKey.set(key, bucket);
+  }
+  if (days.length < 2) {
+    return { points: inRange.length ? inRange : points, granularity: "hour" };
+  }
+  for (const p of inRange) {
+    const d = new Date(p.at);
+    const bucket = byKey.get(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
+    if (bucket) {
+      bucket.uplink += p.uplink;
+      bucket.downlink += p.downlink;
+    }
+  }
+  return { points: days, granularity: "day" };
 }
 // One line of `ufw status numbered`, as the agent reports it.
 export type HostRule = {

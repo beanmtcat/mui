@@ -30,12 +30,12 @@ func (a *App) traffic(w http.ResponseWriter, r *http.Request) {
 }
 
 // trafficSeries returns traffic per hour for the last `hours` hours (24 by
-// default, at most 31 days), oldest first, with empty hours filled in: one
+// default, at most 32 days), oldest first, with empty hours filled in: one
 // node's when nodeId is given, otherwise all nodes together.
 func (a *App) trafficSeries(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("nodeId")
 	hours, _ := strconv.Atoi(r.URL.Query().Get("hours"))
-	if hours < 1 || hours > 31*24 {
+	if hours < 1 || hours > 32*24 {
 		hours = 24
 	}
 	const hour = int64(3600000)
@@ -69,7 +69,7 @@ func (a *App) trafficSeries(w http.ResponseWriter, r *http.Request) {
 func (a *App) trafficRanking(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	since := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).UnixMilli()
-	if n, err := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64); err == nil && n >= now.AddDate(0, 0, -31).UnixMilli() && n <= now.UnixMilli() {
+	if n, err := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64); err == nil && n >= now.AddDate(0, 0, -32).UnixMilli() && n <= now.UnixMilli() {
 		since = n
 	}
 	type usage struct {

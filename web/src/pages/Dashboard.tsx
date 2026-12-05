@@ -1,10 +1,16 @@
 import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import { bytes } from "../api";
 import { useApp } from "../app/context";
-import type { Usage } from "../app/helpers";
+import { buildDashboardSeries, sharedSubscriptionPassword, type DashboardPeriod } from "../app/helpers";
 import { Empty, kindLabel, Status } from "../app/ui";
 
 const TrafficChart = lazy(() => import("../components/TrafficChart"));
+
+const DASH_PERIODS: { id: DashboardPeriod; label: string }[] = [
+  { id: "today", label: "今日" },
+  { id: "week", label: "本周" },
+  { id: "month", label: "本月" },
+];
 
 // Shown until the first server, node and subscription exist. Dismissing it is
 // a preference of this browser, not something the panel needs to remember.
@@ -34,12 +40,80 @@ function Onboarding() {
 }
 
 export default function Dashboard() {
-  const { servers, nodes, subs, customers, operations, summary, dashSeries, ranking, attention, unreadAttention, readItems, markRead, markUnread, liveSubs, failedNodes, split, activeNodes, onlineServers, agentServers, goTo, serverName, protect } = useApp();
-  const total = useCallback((v: Usage) => v.uplink + v.downlink, []);
+  const { servers, nodes, subs, customers, operations, summary, dashPeriod, setDashPeriod, dashLoading, dashSeries, ranking, attention, unreadAttention, readItems, markRead, markUnread, liveSubs, failedNodes, split, activeNodes, onlineServers, agentServers, goTo, serverName, protect } = useApp();
+  const [userRankMode, setUserRankMode] = useState<"customer" | "subscription">("customer");
+  const periodLabel = DASH_PERIODS.find((p) => p.id === dashPeriod)?.label ?? "今日";
+  const total = useCallback((v: { uplink: number; downlink: number }) => v.uplink + v.downlink, []);
   const topNodes = useMemo(() => [...ranking.nodes].sort((x, y) => total(y) - total(x)).slice(0, 5), [ranking, total]);
   const topSubs = useMemo(() => [...ranking.subscriptions].sort((x, y) => total(y) - total(x)).slice(0, 5), [ranking, total]);
-  const todayByServer = useCallback((id: string) =>
+  const topCustomers = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; note: string; subCount: number; uplink: number; downlink: number }>();
+    for (const u of ranking.subscriptions) {
+      const sub = subs.find((item) => item.id === u.id);
+      if (sub?.customerId) {
+        const key = "cust:" + sub.customerId;
+        const cust = customers.find((c) => c.id === sub.customerId);
+        const existing = map.get(key);
+        if (existing) {
+          existing.uplink += u.uplink;
+          existing.downlink += u.downlink;
+          existing.subCount += 1;
+          existing.note = `${existing.subCount} 个订阅`;
+        } else {
+          map.set(key, {
+            id: key,
+            name: cust?.name || "已删除的客户",
+            note: "1 个订阅",
+            subCount: 1,
+            uplink: u.uplink,
+            downlink: u.downlink,
+          });
+        }
+      } else if (u.id === "direct") {
+        const existing = map.get("direct");
+        if (existing) {
+          existing.uplink += u.uplink;
+          existing.downlink += u.downlink;
+        } else {
+          map.set("direct", { id: "direct", name: "节点直连链接", note: "未走订阅", subCount: 0, uplink: u.uplink, downlink: u.downlink });
+        }
+      } else {
+        const key = "sub:" + u.id;
+        map.set(key, {
+          id: key,
+          name: sub?.name || "已删除的订阅",
+          note: "未关联客户",
+          subCount: 1,
+          uplink: u.uplink,
+          downlink: u.downlink,
+        });
+      }
+    }
+    return [...map.values()].sort((x, y) => total(y) - total(x)).slice(0, 5);
+  }, [ranking, subs, customers, total]);
+  const allSharedNodes = useMemo(() => {
+    const enabled = nodes.filter((n) => n.enabled);
+    return enabled.length > 0 && enabled.every(sharedSubscriptionPassword);
+  }, [nodes]);
+  const periodByServer = useCallback((id: string) =>
     ranking.nodes.filter((u) => nodes.find((n) => n.id === u.id)?.serverId === id).reduce((sum, u) => sum + total(u), 0), [ranking, nodes, total]);
+  const chartView = useMemo(() => buildDashboardSeries(dashSeries, dashPeriod), [dashSeries, dashPeriod]);
+  const chartMeta = useMemo(() => {
+    if (dashPeriod === "today") {
+      return {
+        subtitle: "近 24 小时，按小时汇总",
+        emptyText: "近 24 小时流量为 0",
+        detailsLabel: "查看逐小时数据",
+      };
+    }
+    const prefix = dashPeriod === "week" ? "本周（周一至今）" : "本月（1 日至今）";
+    const byDay = chartView.granularity === "day";
+    return {
+      subtitle: `${prefix}，${byDay ? "按天汇总" : "按小时汇总"}`,
+      emptyText: `${periodLabel}流量为 0`,
+      detailsLabel: byDay ? "查看逐日数据" : "查看逐小时数据",
+    };
+  }, [dashPeriod, chartView.granularity, periodLabel]);
   const [showRead, setShowRead] = useState(false);
   const totalUplink = useMemo(() => nodes.reduce((sum, n) => sum + n.uplink, 0), [nodes]);
   const totalDownlink = useMemo(() => nodes.reduce((sum, n) => sum + n.downlink, 0), [nodes]);
@@ -97,6 +171,7 @@ export default function Dashboard() {
   ], [onlineServers, agentServers, activeNodes, nodes, failedNodes, liveSubs, subs, customers, summary, split, totalTraffic, totalUplink, totalDownlink]);
   const maxNodeTraffic = topNodes.length ? Math.max(total(topNodes[0]), 1) : 1;
   const maxSubTraffic = topSubs.length ? Math.max(total(topSubs[0]), 1) : 1;
+  const maxCustomerTraffic = topCustomers.length ? Math.max(total(topCustomers[0]), 1) : 1;
   const attentionSection = (unreadAttention.length > 0 || showRead) ? (
     <section className="panel">
       <div className="panelHead">
@@ -164,13 +239,44 @@ export default function Dashboard() {
             </div>
             {unreadAttention.length === 0 && attentionSection}
             <section className="panel">
-              <div className="panelHead"><h2>全部节点流量</h2></div>
-              {dashSeries.length ? <Suspense fallback={<div className="trafficChart"><Empty text="正在加载图表…" /></div>}><TrafficChart points={dashSeries} /></Suspense> : <div className="trafficChart"><Empty text="暂无流量样本" /></div>}
+              <div className="panelHead">
+                <h2>全部节点流量</h2>
+                <div className="dashPanelTools">
+                  {dashLoading && <span className="hint">加载中…</span>}
+                  <div className="dashSegTabs" role="tablist" aria-label="统计时间范围">
+                    {DASH_PERIODS.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={dashPeriod === p.id}
+                        className={dashPeriod === p.id ? "active" : ""}
+                        onClick={() => setDashPeriod(p.id)}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              {chartView.points.length ? (
+                <Suspense fallback={<div className="trafficChart"><Empty text="正在加载图表…" /></div>}>
+                  <TrafficChart
+                    points={chartView.points}
+                    granularity={chartView.granularity}
+                    subtitle={chartMeta.subtitle}
+                    emptyText={chartMeta.emptyText}
+                    detailsLabel={chartMeta.detailsLabel}
+                  />
+                </Suspense>
+              ) : (
+                <div className="trafficChart"><Empty text="暂无流量样本" /></div>
+              )}
             </section>
             <div className="twoCol">
               <section className="panel">
                 <div className="panelHead">
-                  <h2>今日节点流量排行</h2>
+                  <h2>{periodLabel}节点流量排行</h2>
                   <button className="textButton" onClick={() => goTo("nodes", "")}>全部节点 →</button>
                 </div>
                 {topNodes.length ? (
@@ -191,14 +297,59 @@ export default function Dashboard() {
                       );
                     })}
                   </tbody></table>
-                ) : <Empty text="今天还没有流量" />}
+                ) : <Empty text={`${periodLabel}还没有流量`} />}
               </section>
               <section className="panel">
                 <div className="panelHead">
-                  <h2>今日订阅流量排行</h2>
-                  <button className="textButton" onClick={() => goTo("subscriptions")}>全部订阅 →</button>
+                  <h2>{periodLabel}{userRankMode === "customer" ? "客户" : "订阅"}流量排行</h2>
+                  <div className="dashPanelTools">
+                    <div className="dashSegTabs compact" role="tablist" aria-label="排行维度">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={userRankMode === "customer"}
+                        className={userRankMode === "customer" ? "active" : ""}
+                        onClick={() => setUserRankMode("customer")}
+                      >
+                        客户
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={userRankMode === "subscription"}
+                        className={userRankMode === "subscription" ? "active" : ""}
+                        onClick={() => setUserRankMode("subscription")}
+                      >
+                        订阅
+                      </button>
+                    </div>
+                    <button className="textButton" onClick={() => goTo(userRankMode === "customer" ? "customers" : "subscriptions")}>
+                      {userRankMode === "customer" ? "全部客户 →" : "全部订阅 →"}
+                    </button>
+                  </div>
                 </div>
-                {topSubs.length ? (
+                {userRankMode === "customer" ? (
+                  topCustomers.length ? (
+                    <table><tbody>
+                      {topCustomers.map((u, index) => {
+                        const pct = Math.max(4, Math.round((total(u) / maxCustomerTraffic) * 100));
+                        return (
+                          <tr key={u.id}>
+                            <td className="rank"><span className={"rankBadge" + (index < 3 ? " top" : "")}>{index + 1}</span></td>
+                            <td>
+                              <strong>{u.name}</strong>
+                              <small>{u.note}</small>
+                              <div className="rankBar" aria-hidden="true"><div className="rankBarFill" style={{ width: `${pct}%` }} /></div>
+                            </td>
+                            <td className="num">{bytes(total(u))}<small>{split(u)}</small></td>
+                          </tr>
+                        );
+                      })}
+                    </tbody></table>
+                  ) : (
+                    <Empty text={allSharedNodes ? `${periodLabel}暂无可归属客户流量（当前节点均为共享凭据模式）` : `${periodLabel}还没有客户流量`} />
+                  )
+                ) : topSubs.length ? (
                   <table><tbody>
                     {topSubs.map((u, index) => {
                       const sub = subs.find((item) => item.id === u.id);
@@ -216,7 +367,9 @@ export default function Dashboard() {
                       );
                     })}
                   </tbody></table>
-                ) : <Empty text="今天还没有订阅流量" />}
+                ) : (
+                  <Empty text={allSharedNodes ? `${periodLabel}暂无可归属订阅流量（当前节点均为共享凭据模式）` : `${periodLabel}还没有订阅流量`} />
+                )}
               </section>
             </div>
             <div className="twoCol">
@@ -227,14 +380,14 @@ export default function Dashboard() {
                 </div>
                 {servers.length ? (
                   <table>
-                    <thead><tr><th>服务器</th><th>状态</th><th>节点</th><th className="num">今日流量</th></tr></thead>
+                    <thead><tr><th>服务器</th><th>状态</th><th>节点</th><th className="num">{periodLabel}流量</th></tr></thead>
                     <tbody>
                       {servers.slice(0, 8).map((sv) => (
                         <tr key={sv.id}>
                           <td><button type="button" className="textButton rowLink" onClick={() => goTo("servers", "", { q: sv.name })}><strong>{sv.name}</strong></button><small>{sv.country} · {sv.domain || sv.ipv4 || sv.ipv6}</small></td>
                           <td><Status value={sv.status} /></td>
                           <td>{nodes.filter((n) => n.serverId === sv.id && n.enabled && n.status === "active").length} / {nodes.filter((n) => n.serverId === sv.id).length}</td>
-                          <td className="num">{bytes(todayByServer(sv.id))}</td>
+                          <td className="num">{bytes(periodByServer(sv.id))}</td>
                         </tr>
                       ))}
                     </tbody>

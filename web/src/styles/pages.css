@@ -191,6 +191,49 @@ th.num {
   color: var(--muted);
 }
 
+/* Dashboard period & ranking segmented tabs */
+.dashPanelTools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dashSegTabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+.dashSegTabs button {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  padding: 4px 10px;
+  min-height: 26px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.dashSegTabs.compact button {
+  padding: 3px 8px;
+  min-height: 24px;
+}
+.dashSegTabs button:hover:not(.active) {
+  color: var(--text);
+}
+.dashSegTabs button.active {
+  background: var(--surface);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
 /* Traffic chart */
 .trafficTotals {
   display: flex;
