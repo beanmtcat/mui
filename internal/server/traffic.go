@@ -65,7 +65,9 @@ func (a *App) trafficSeries(w http.ResponseWriter, r *http.Request) {
 }
 
 // trafficRanking sums traffic since ?since= (Unix milliseconds, the browser's
-// local midnight; by default the server's) per node and per subscription.
+// local midnight; by default the server's) per node, per subscription, and per
+// server NIC (mui_server_traffic, so entry/transit relays with zero nodes show
+// their real period traffic).
 func (a *App) trafficRanking(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	since := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).UnixMilli()
@@ -77,8 +79,8 @@ func (a *App) trafficRanking(w http.ResponseWriter, r *http.Request) {
 		Uplink   int64  `json:"uplink"`
 		Downlink int64  `json:"downlink"`
 	}
-	sum := func(table, column string) ([]usage, error) {
-		rows, err := a.Store.DB.Query(`SELECT `+column+`,SUM(uplink),SUM(downlink) FROM `+table+` WHERE at_ms>=$1 GROUP BY `+column, since)
+	sum := func(table, column, upCol, downCol string) ([]usage, error) {
+		rows, err := a.Store.DB.Query(`SELECT `+column+`,COALESCE(SUM(`+upCol+`),0),COALESCE(SUM(`+downCol+`),0) FROM `+table+` WHERE at_ms>=$1 GROUP BY `+column, since)
 		if err != nil {
 			return nil, err
 		}
@@ -93,17 +95,22 @@ func (a *App) trafficRanking(w http.ResponseWriter, r *http.Request) {
 		}
 		return out, rows.Err()
 	}
-	nodes, err := sum("mui_traffic", "node_id")
+	nodes, err := sum("mui_traffic", "node_id", "uplink", "downlink")
 	if err != nil {
 		errorJSON(w, 500, err.Error())
 		return
 	}
-	subscriptions, err := sum("mui_user_traffic", "subscription_id")
+	subscriptions, err := sum("mui_user_traffic", "subscription_id", "uplink", "downlink")
 	if err != nil {
 		errorJSON(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"nodes": nodes, "subscriptions": subscriptions})
+	servers, err := sum("mui_server_traffic", "server_id", "tx", "rx")
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"nodes": nodes, "subscriptions": subscriptions, "servers": servers})
 }
 
 func (a *App) serverTraffic(w http.ResponseWriter, r *http.Request) {

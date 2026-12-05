@@ -100,7 +100,7 @@ export function useAppState() {
   const dashTrafficSeq = useRef(0);
   const [dashLoading, setDashLoading] = useState(false);
   const [dashSeries, setDashSeries] = useState<TrafficPoint[]>([]),
-    [ranking, setRanking] = useState<{ nodes: Usage[]; subscriptions: Usage[] }>({ nodes: [], subscriptions: [] });
+    [ranking, setRanking] = useState<{ nodes: Usage[]; subscriptions: Usage[]; servers?: Usage[] }>({ nodes: [], subscriptions: [], servers: [] });
 
   // Fetch a list through the server pagination protocol (?limit=&cursor=,
   // {items, nextCursor, total}), following cursors until the list is
@@ -148,7 +148,7 @@ export function useAppState() {
       await Promise.all([
         api<{ today: { uplink: number; downlink: number }; month: { uplink: number; downlink: number } }>(trafficSummaryURL()).then(setSummary).catch(fail),
         api<TrafficPoint[]>(trafficSeriesURL(period)).then((v) => { if (seq === dashTrafficSeq.current) setDashSeries(v); }).catch(fail),
-        api<{ nodes: Usage[]; subscriptions: Usage[] }>(trafficRankingURL(period)).then((v) => { if (seq === dashTrafficSeq.current) setRanking(v); }).catch(fail),
+        api<{ nodes: Usage[]; subscriptions: Usage[]; servers?: Usage[] }>(trafficRankingURL(period)).then((v) => { if (seq === dashTrafficSeq.current) setRanking(v); }).catch(fail),
       ]);
     } finally {
       if (seq === dashTrafficSeq.current) setDashLoading(false);
