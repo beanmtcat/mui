@@ -12,6 +12,10 @@ const DASH_PERIODS: { id: DashboardPeriod; label: string }[] = [
   { id: "month", label: "近一月" },
 ];
 
+type StatCard =
+  | { label: string; value: string; note: string; hint?: string; kind: "ratio"; pct: number; tone: string }
+  | { label: string; value: string; note: string; hint?: string; kind: "split"; upPct: number; hasTraffic: boolean };
+
 // Shown until the first server, node and subscription exist. Dismissing it is
 // a preference of this browser, not something the panel needs to remember.
 function Onboarding() {
@@ -111,7 +115,7 @@ export default function Dashboard() {
   const totalDownlink = useMemo(() => nodes.reduce((sum, n) => sum + n.downlink, 0), [nodes]);
   const totalTraffic = totalUplink + totalDownlink;
   const ratio = (num: number, den: number) => (den > 0 ? Math.min(100, Math.round((num / den) * 100)) : 0);
-  const statCards = useMemo(() => [
+  const statCards = useMemo<StatCard[]>(() => [
     {
       label: "在线服务器",
       value: `${onlineServers.length} / ${agentServers.length}`,
@@ -145,7 +149,8 @@ export default function Dashboard() {
       hasTraffic: summary.today.uplink + summary.today.downlink > 0,
     },
     {
-      label: "本月流量",
+      label: "本月流量（自然月）",
+      hint: "从本月 1 日 0 点起累计，与下方『近一月（30 天）』口径不同",
       value: bytes(summary.month.uplink + summary.month.downlink),
       note: split(summary.month),
       kind: "split" as const,
@@ -209,7 +214,7 @@ export default function Dashboard() {
     {unreadAttention.length > 0 && attentionSection}
             <div className="statGrid">
               {statCards.map((c) => (
-                <div className="statCard" key={c.label}>
+                <div className="statCard" key={c.label} title={c.hint}>
                   <span>{c.label}</span>
                   <strong>{c.value}</strong>
                   {c.kind === "ratio" ? (
@@ -229,26 +234,28 @@ export default function Dashboard() {
               ))}
             </div>
             {unreadAttention.length === 0 && attentionSection}
+            <div className="dashPeriodBar">
+              <h2>流量统计</h2>
+              <div className="dashPanelTools">
+                {dashLoading && <span className="hint">加载中…</span>}
+                <div className="dashSegTabs" role="group" aria-label="统计时间范围">
+                  {DASH_PERIODS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      aria-pressed={dashPeriod === p.id}
+                      className={dashPeriod === p.id ? "active" : ""}
+                      onClick={() => setDashPeriod(p.id)}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
             <section className="panel">
               <div className="panelHead">
                 <h2>全部节点流量</h2>
-                <div className="dashPanelTools">
-                  {dashLoading && <span className="hint">加载中…</span>}
-                  <div className="dashSegTabs" role="tablist" aria-label="统计时间范围">
-                    {DASH_PERIODS.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={dashPeriod === p.id}
-                        className={dashPeriod === p.id ? "active" : ""}
-                        onClick={() => setDashPeriod(p.id)}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
               </div>
               {chartView.points.length ? (
                 <Suspense fallback={<div className="trafficChart"><Empty text="正在加载图表…" /></div>}>

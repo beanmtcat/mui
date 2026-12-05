@@ -191,12 +191,27 @@ th.num {
   color: var(--muted);
 }
 
-/* Dashboard period & ranking segmented tabs */
+/* Dashboard period section bar & segmented controls */
+.dashPeriodBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 20px 0 12px;
+}
+.dashPeriodBar h2 {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
 .dashPanelTools {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 10px;
   flex-wrap: wrap;
+  margin-left: auto;
 }
 .dashSegTabs {
   display: inline-flex;
@@ -219,10 +234,6 @@ th.num {
   white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
-}
-.dashSegTabs.compact button {
-  padding: 3px 8px;
-  min-height: 24px;
 }
 .dashSegTabs button:hover:not(.active) {
   color: var(--text);
