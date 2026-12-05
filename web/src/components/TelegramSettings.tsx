@@ -16,6 +16,7 @@ const defaultEvents: TelegramEvents = {
   trafficLimit: { enabled: true, threshold: 80 },
   trafficReport: { daily: false, weekly: false, monthly: false },
   security: { enabled: true },
+  hostSecurity: { enabled: true, bruteForceNotify: false, bruteForceThreshold: 10, trustedIps: [] },
 };
 
 const defaultSettings: TelegramSettings = {
@@ -43,6 +44,11 @@ function normalizeLoadedSettings(v: TelegramSettings): TelegramSettings {
       trafficLimit: { ...defaultEvents.trafficLimit, ...v.events?.trafficLimit },
       trafficReport: { ...defaultEvents.trafficReport, ...v.events?.trafficReport },
       security: { ...defaultEvents.security, ...v.events?.security },
+      hostSecurity: {
+        ...defaultEvents.hostSecurity,
+        ...v.events?.hostSecurity,
+        trustedIps: Array.isArray(v.events?.hostSecurity?.trustedIps) ? v.events.hostSecurity.trustedIps : [],
+      },
       relayState: { ...defaultEvents.relayState, ...v.events?.relayState },
     },
   };
@@ -54,6 +60,8 @@ type NumberDrafts = {
   resourceMinutes: string;
   resourceThreshold: string;
   trafficThreshold: string;
+  bruteForceThreshold: string;
+  trustedIpsText: string;
 };
 
 function draftsFromSettings(s: TelegramSettings): NumberDrafts {
@@ -63,7 +71,16 @@ function draftsFromSettings(s: TelegramSettings): NumberDrafts {
     resourceMinutes: String(s.events.resource.minutes),
     resourceThreshold: String(s.events.resource.threshold),
     trafficThreshold: String(s.events.trafficLimit.threshold),
+    bruteForceThreshold: String(s.events.hostSecurity.bruteForceThreshold),
+    trustedIpsText: (s.events.hostSecurity.trustedIps || []).join("\n"),
   };
+}
+
+function splitTrustedIPs(raw: string): string[] {
+  return raw
+    .split(/[\n,]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
 }
 
 function parseRangeInt(raw: string, min: number, max: number): number | null {
@@ -96,6 +113,10 @@ function snapshotForm(s: TelegramSettings, d: NumberDrafts) {
     trafficReportWeekly: s.events.trafficReport.weekly,
     trafficReportMonthly: s.events.trafficReport.monthly,
     security: s.events.security.enabled,
+    hostSecurityEnabled: s.events.hostSecurity.enabled,
+    hostSecurityBruteNotify: s.events.hostSecurity.bruteForceNotify,
+    hostSecurityBruteThreshold: d.bruteForceThreshold.trim(),
+    hostSecurityTrustedIps: splitTrustedIPs(d.trustedIpsText),
     relayState: s.events.relayState.enabled,
   });
 }
@@ -157,6 +178,16 @@ export default function TelegramSettingsCard() {
       setError("流量告警阈值需填写 50–100 之间的整数");
       return;
     }
+    const bruteForceThreshold = parseRangeInt(drafts.bruteForceThreshold, 3, 1000);
+    if (bruteForceThreshold === null) {
+      setError("SSH 暴力破解阈值需填写 3–1000 之间的整数");
+      return;
+    }
+    const trustedIps = splitTrustedIPs(drafts.trustedIpsText);
+    if (trustedIps.length > 100) {
+      setError("可信 IP / 网段数量不能超过 100 条");
+      return;
+    }
     let threadId = 0;
     if (drafts.threadId.trim() !== "") {
       const parsedThread = parseRangeInt(drafts.threadId, 1, 2147483647);
@@ -172,6 +203,11 @@ export default function TelegramSettingsCard() {
       serverOffline: { ...form.events.serverOffline, offlineMinutes },
       resource: { ...form.events.resource, minutes: resourceMinutes, threshold: resourceThreshold },
       trafficLimit: { ...form.events.trafficLimit, threshold: trafficThreshold },
+      hostSecurity: {
+        ...form.events.hostSecurity,
+        bruteForceThreshold,
+        trustedIps,
+      },
     };
 
     void run(async () => {
@@ -509,6 +545,58 @@ export default function TelegramSettingsCard() {
               />
               <span>安全事件（管理员登录、密码修改、TOTP 关闭/锁定、密码重置）</span>
             </label>
+          </div>
+
+          <div className="telegramEventRow telegramHostSecurityRow">
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={form.events.hostSecurity.enabled}
+                onChange={(e) =>
+                  updateEvents({
+                    hostSecurity: { ...form.events.hostSecurity, enabled: e.target.checked },
+                  })
+                }
+              />
+              <span>主机安全（SSH 登录成功、疑似暴破成功、新增可疑监听端口）</span>
+            </label>
+            <div className="telegramSubGroup">
+              <div className="telegramEventRow">
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={form.events.hostSecurity.bruteForceNotify}
+                    onChange={(e) =>
+                      updateEvents({
+                        hostSecurity: { ...form.events.hostSecurity, bruteForceNotify: e.target.checked },
+                      })
+                    }
+                  />
+                  <span>SSH 暴力破解推送（默认关闭，仅后台统计；同 IP 多次失败后成功登录始终高危推送）</span>
+                </label>
+                <label className="telegramInlineThreshold">
+                  <span>10 分钟内失败 ≥</span>
+                  <input
+                    type="number"
+                    min={3}
+                    max={1000}
+                    aria-label="SSH 暴力破解失败次数阈值"
+                    value={drafts.bruteForceThreshold}
+                    onChange={(e) => setDrafts({ ...drafts, bruteForceThreshold: e.target.value })}
+                  />
+                  <span>次</span>
+                </label>
+              </div>
+              <label className="field">
+                <span>可信 IP / 网段（来自这些地址的 SSH 登录照常记录，但不推送）</span>
+                <textarea
+                  rows={3}
+                  placeholder={"每行或逗号分隔，例如：\n203.0.113.10\n2001:db8::/48"}
+                  value={drafts.trustedIpsText}
+                  onChange={(e) => setDrafts({ ...drafts, trustedIpsText: e.target.value })}
+                />
+              </label>
+            </div>
           </div>
         </fieldset>
 

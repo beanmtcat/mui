@@ -87,6 +87,9 @@ func main() {
 		} else {
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
+			idsCtx, stopIDS := context.WithCancel(ctx)
+			defer stopIDS()
+			go agent.RunIDS(idsCtx)
 			err = agent.Run(ctx)
 		}
 	case "forward":

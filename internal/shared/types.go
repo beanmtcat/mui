@@ -108,6 +108,8 @@ type Server struct {
 	// FaultMark is an operator's manual "this server is broken" flag. It never
 	// changes forwarding; subscriptions append a fault suffix to affected names.
 	FaultMark *ServerFaultMark `json:"faultMark,omitempty"`
+	// IDSSummary is computed for GET /api/servers and never stored in mui_servers.
+	IDSSummary *ServerIDSSummary `json:"idsSummary,omitempty"`
 }
 
 type ServerFaultMark struct {

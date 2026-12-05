@@ -26,16 +26,38 @@ func proxyEqual(a, b *shared.SOCKS5Proxy) bool {
 	return *a == *b
 }
 
+const (
+	panelTCPUserTimeout  = 20 * time.Second
+	panelHTTP2PingAfter  = 15 * time.Second
+	panelHTTP2PingWait   = 10 * time.Second
+	panelHTTP2WriteLimit = 15 * time.Second
+)
+
 // Always use an explicit transport. In particular, a failed proxy never falls
 // back to direct access and panel DNS is resolved by SOCKS, not the entry host.
 func panelHTTPClient(p *shared.SOCKS5Proxy, timeout time.Duration) (*http.Client, error) {
 	if err := shared.ValidateAgentProxy(p); err != nil {
 		return nil, err
 	}
-	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	dialer := &net.Dialer{
+		Timeout: 15 * time.Second,
+		KeepAliveConfig: net.KeepAliveConfig{
+			Enable:   true,
+			Idle:     15 * time.Second,
+			Interval: 5 * time.Second,
+			Count:    3,
+		},
+		Control: configurePanelSocket,
+	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
 	tr.DialContext = dialer.DialContext
+	tr.IdleConnTimeout = 60 * time.Second
+	tr.HTTP2 = &http.HTTP2Config{
+		SendPingTimeout:  panelHTTP2PingAfter,
+		PingTimeout:      panelHTTP2PingWait,
+		WriteByteTimeout: panelHTTP2WriteLimit,
+	}
 	if p != nil && p.Host != "" {
 		d, err := proxy.SOCKS5("tcp", net.JoinHostPort(p.Host, strconv.Itoa(p.Port)), &proxy.Auth{User: p.Username, Password: p.Password}, dialer)
 		if err != nil {
@@ -44,6 +66,33 @@ func panelHTTPClient(p *shared.SOCKS5Proxy, timeout time.Duration) (*http.Client
 		tr.DialContext = d.(proxy.ContextDialer).DialContext
 	}
 	return &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
+}
+
+// shouldResetPanelClient reports whether a failed panel call indicates a
+// suspect transport/connection (timeout, EOF, reset, broken pipe) rather than
+// an HTTP response from the panel or caller shutdown. Replacing the client
+// forces the next call onto a fresh TCP/HTTP2 connection instead of
+// multiplexing onto a half-open socket whose Send-Q is stuck.
+func shouldResetPanelClient(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	var statusErr *serverStatusError
+	return !errors.As(err, &statusErr)
+}
+
+func resetPanelClient(current *http.Client, p *shared.SOCKS5Proxy, timeout time.Duration) *http.Client {
+	replacement, err := panelHTTPClient(p, timeout)
+	if err != nil {
+		if current != nil {
+			current.CloseIdleConnections()
+		}
+		return current
+	}
+	if current != nil {
+		current.CloseIdleConnections()
+	}
+	return replacement
 }
 
 // panelObservedIPv4 makes a separate, signed IPv4-only request to the panel.

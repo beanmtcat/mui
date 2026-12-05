@@ -133,11 +133,63 @@ export type Server = {
   firewallConflict?: string;
   ufwRules?: string[] | null;
   faultMark?: ServerFaultMark;
+  idsSummary?: ServerIDSSummary;
 };
 export type ServerFaultMark = {
   note?: string;
   since: string;
   until?: string;
+};
+export type IDSSSHLogin = {
+  at: string;
+  user: string;
+  ip: string;
+  method: string;
+};
+export type IDSSSHFail = {
+  ip: string;
+  count: number;
+};
+export type IDSListenPort = {
+  proto: string;
+  address?: string;
+  port: number;
+  process?: string;
+  pid?: number;
+};
+export type IDSAllowedPort = {
+  proto: string;
+  port: number;
+  note?: string;
+  createdAt: string;
+};
+export type IDSEvent = {
+  id: string;
+  serverId: string;
+  kind: "ssh_login" | "ssh_compromise" | "ssh_bruteforce" | "suspicious_port" | string;
+  severity: "info" | "warn" | "critical" | string;
+  at: string;
+  ip?: string;
+  user?: string;
+  detail: string;
+};
+export type ServerIDSSummary = {
+  sshFails24h: number;
+  sshUniqueIps24h: number;
+  suspiciousPortCount: number;
+  lastLogin?: IDSSSHLogin;
+  lastReportedAt?: string;
+};
+export type ServerIDSDetail = {
+  sshFails24h: number;
+  sshUniqueIps24h: number;
+  topFailIps: IDSSSHFail[];
+  baselinePorts: IDSListenPort[];
+  allowedPorts: IDSAllowedPort[];
+  suspiciousPorts: IDSListenPort[];
+  events: IDSEvent[];
+  logSource?: string;
+  lastReportedAt?: string;
 };
 export const canHostNodes = (server: Partial<Server>) =>
   (server.managementMode === "external" && !!server.roles?.includes("exit") ||
@@ -329,6 +381,12 @@ export type TelegramEvents = {
   trafficLimit: { enabled: boolean; threshold: number };
   trafficReport: { daily: boolean; weekly: boolean; monthly: boolean };
   security: { enabled: boolean };
+  hostSecurity: {
+    enabled: boolean;
+    bruteForceNotify: boolean;
+    bruteForceThreshold: number;
+    trustedIps: string[];
+  };
 };
 export type TelegramSettings = {
   enabled: boolean;

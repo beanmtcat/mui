@@ -22,6 +22,7 @@ export type { Notice };
 export type ModalSpec =
   | { kind: "relay"; from?: string; to: string; routeId?: string }
   | { kind: "serverFault"; serverId: string }
+  | { kind: "serverIDS"; serverId: string }
   | { kind: "server"; form: ServerForm }
   | { kind: "node"; form: NodeForm; templateId: string }
   | { kind: "template"; form: TemplateForm }

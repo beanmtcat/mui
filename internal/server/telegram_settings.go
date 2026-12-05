@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -50,6 +51,13 @@ type TelegramTrafficReport struct {
 	Monthly bool `json:"monthly"`
 }
 
+type TelegramHostSecurityEvent struct {
+	Enabled             bool     `json:"enabled"`
+	BruteForceNotify    bool     `json:"bruteForceNotify"`
+	BruteForceThreshold int      `json:"bruteForceThreshold"`
+	TrustedIPs          []string `json:"trustedIps"`
+}
+
 type TelegramEvents struct {
 	RelayState           TelegramToggleEvent        `json:"relayState"`
 	ServerOffline        TelegramServerOfflineEvent `json:"serverOffline"`
@@ -62,6 +70,7 @@ type TelegramEvents struct {
 	TrafficReport        TelegramTrafficReport      `json:"trafficReport"`
 	Resource             TelegramResourceEvent      `json:"resource"`
 	Security             TelegramToggleEvent        `json:"security"`
+	HostSecurity         TelegramHostSecurityEvent  `json:"hostSecurity"`
 }
 
 type TelegramSettingsResponse struct {
@@ -104,6 +113,12 @@ func defaultTelegramEvents() TelegramEvents {
 		TrafficReport:        TelegramTrafficReport{Daily: false, Weekly: false, Monthly: false},
 		Resource:             TelegramResourceEvent{Enabled: false, Minutes: 5, Threshold: 90},
 		Security:             TelegramToggleEvent{Enabled: true},
+		HostSecurity: TelegramHostSecurityEvent{
+			Enabled:             true,
+			BruteForceNotify:    false,
+			BruteForceThreshold: 10,
+			TrustedIPs:          []string{},
+		},
 	}
 }
 
@@ -144,6 +159,8 @@ func (c telegramRuntimeConfig) eventEnabled(event string) bool {
 		return c.Events.RelayState.Enabled
 	case "security":
 		return c.Events.Security.Enabled
+	case "hostSecurity":
+		return c.Events.HostSecurity.Enabled
 	default:
 		return false
 	}
@@ -206,6 +223,45 @@ func normalizeStoredTelegramEvents(ev *TelegramEvents) {
 	if ev.TrafficLimit.Threshold < 50 || ev.TrafficLimit.Threshold > 100 {
 		ev.TrafficLimit.Threshold = 80
 	}
+	if ev.HostSecurity.BruteForceThreshold < 3 || ev.HostSecurity.BruteForceThreshold > 1000 {
+		ev.HostSecurity.BruteForceThreshold = 10
+	}
+	if ev.HostSecurity.TrustedIPs == nil {
+		ev.HostSecurity.TrustedIPs = []string{}
+	}
+}
+
+func validateTrustedIPs(raw []string) ([]string, error) {
+	out := make([]string, 0, len(raw))
+	seen := map[string]bool{}
+	for _, entry := range raw {
+		s := strings.TrimSpace(entry)
+		if s == "" {
+			continue
+		}
+		if len(out) >= 100 {
+			return nil, errors.New("可信 IP / 网段数量不能超过 100 条")
+		}
+		var canonical string
+		if strings.Contains(s, "/") {
+			prefix, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, fmt.Errorf("可信 IP / 网段格式无效：%s", s)
+			}
+			canonical = prefix.Masked().String()
+		} else {
+			addr, err := netip.ParseAddr(s)
+			if err != nil {
+				return nil, fmt.Errorf("可信 IP / 网段格式无效：%s", s)
+			}
+			canonical = addr.Unmap().String()
+		}
+		if !seen[canonical] {
+			seen[canonical] = true
+			out = append(out, canonical)
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) loadStoredTelegramSettings() (storedTelegramSettings, error) {
@@ -305,6 +361,12 @@ type telegramEventsInput struct {
 	Security *struct {
 		Enabled *bool `json:"enabled"`
 	} `json:"security"`
+	HostSecurity *struct {
+		Enabled             *bool     `json:"enabled"`
+		BruteForceNotify    *bool     `json:"bruteForceNotify"`
+		BruteForceThreshold *int      `json:"bruteForceThreshold"`
+		TrustedIPs          *[]string `json:"trustedIps"`
+	} `json:"hostSecurity"`
 }
 
 func applyTelegramEventsInput(base TelegramEvents, in *telegramEventsInput) (TelegramEvents, error) {
@@ -386,6 +448,28 @@ func applyTelegramEventsInput(base TelegramEvents, in *telegramEventsInput) (Tel
 	}
 	if in.Security != nil && in.Security.Enabled != nil {
 		out.Security.Enabled = *in.Security.Enabled
+	}
+	if in.HostSecurity != nil {
+		if in.HostSecurity.Enabled != nil {
+			out.HostSecurity.Enabled = *in.HostSecurity.Enabled
+		}
+		if in.HostSecurity.BruteForceNotify != nil {
+			out.HostSecurity.BruteForceNotify = *in.HostSecurity.BruteForceNotify
+		}
+		if in.HostSecurity.BruteForceThreshold != nil {
+			t := *in.HostSecurity.BruteForceThreshold
+			if t < 3 || t > 1000 {
+				return out, errors.New("SSH 暴力破解阈值需在 3–1000 次之间")
+			}
+			out.HostSecurity.BruteForceThreshold = t
+		}
+		if in.HostSecurity.TrustedIPs != nil {
+			cleaned, err := validateTrustedIPs(*in.HostSecurity.TrustedIPs)
+			if err != nil {
+				return out, err
+			}
+			out.HostSecurity.TrustedIPs = cleaned
+		}
 	}
 	return out, nil
 }

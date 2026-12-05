@@ -32,6 +32,7 @@ type trafficState struct {
 	EntryProtectionActive        bool                        `json:"entryProtectionActive,omitempty"`
 	EntryProtectionTriggeredAt   *time.Time                  `json:"entryProtectionTriggeredAt,omitempty"`
 	EntryProtectionTriggeredUsed int64                       `json:"entryProtectionTriggeredUsed,omitempty"`
+	lastEntryProtErr             string
 }
 
 const pendingJobPath = DataDir + "/pending-job.json"

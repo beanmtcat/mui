@@ -433,6 +433,9 @@ func runMonitorLoop(ctx context.Context, c Config) {
 		}
 		if !ok {
 			consecutiveFailures++
+			if shouldResetPanelClient(ctx, err) {
+				client = resetPanelClient(client, c.AgentProxy, 10*time.Second)
+			}
 			if consecutiveFailures == 1 {
 				fmt.Fprintln(os.Stderr, "monitor:", err)
 			}

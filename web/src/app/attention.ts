@@ -20,6 +20,8 @@ export function getServerWarnings(s: Server): string[] {
     out.push(`${s.firewallConflict} 正在管理防火墙，面板已停止写入 UFW`);
   if (s.status === "online" && s.statsStatus === "unavailable")
     out.push("节点流量采样不可用，请检查 Agent 和 sing-box");
+  if ((s.idsSummary?.suspiciousPortCount || 0) > 0)
+    out.push(`发现 ${s.idsSummary!.suspiciousPortCount} 个可疑监听端口，请在主机安全中核查`);
   return out;
 }
 

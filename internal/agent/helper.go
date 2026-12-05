@@ -54,9 +54,30 @@ type helperRequest struct {
 }
 
 type helperResponse struct {
-	Error           string      `json:"error,omitempty"`
-	ProtocolVersion int         `json:"protocolVersion,omitempty"`
-	Status          *HostStatus `json:"status,omitempty"`
+	Error           string            `json:"error,omitempty"`
+	ProtocolVersion int               `json:"protocolVersion,omitempty"`
+	Status          *HostStatus       `json:"status,omitempty"`
+	IDS             *shared.IDSReport `json:"ids,omitempty"`
+}
+
+var (
+	helperIDSOnce sync.Once
+	helperIDSMgr  *idsCollector
+)
+
+func helperIDS() *idsCollector {
+	helperIDSOnce.Do(func() {
+		runShort := func(name string, args ...string) (string, error) {
+			return commandTimeout(name, 10*time.Second, args...)
+		}
+		helperIDSMgr = newIDSCollector(
+			IDSStatePath,
+			runShort,
+			openRC,
+			func() map[int]bool { return managedPortsFromFiles(CurrentState, ForwardConfig) },
+		)
+	})
+	return helperIDSMgr
 }
 
 func command(name string, args ...string) (string, error) {
@@ -144,7 +165,7 @@ func handleHelper(conn net.Conn) {
 	// Every write kind runs under the write lock. Status is read-only and
 	// exempt, so status queries keep working while an apply is in flight.
 	switch req.Kind {
-	case "status":
+	case "status", "ids.poll":
 	case "ufw.ssh":
 		// The periodic SSH check never waits behind an apply, which runs the
 		// same check when it syncs UFW; waiting would stall the agent's
@@ -162,6 +183,9 @@ func handleHelper(conn net.Conn) {
 	case "status":
 		status := hostStatus()
 		resp.Status = &status
+	case "ids.poll":
+		report := helperIDS().Poll()
+		resp.IDS = &report
 	case "ufw.init":
 		err = initUFW()
 	case "ufw.confirm":
@@ -293,6 +317,17 @@ func QueryHostStatus() HostStatus {
 		return HostStatus{UFW: "unavailable"}
 	}
 	return *resp.Status
+}
+
+func QueryIDSPoll() (shared.IDSReport, error) {
+	resp, err := callHelper("ids.poll", shared.DesiredState{})
+	if err != nil {
+		return shared.IDSReport{}, err
+	}
+	if resp.IDS == nil {
+		return shared.IDSReport{}, errors.New("empty ids response")
+	}
+	return *resp.IDS, nil
 }
 
 func hostStatus() HostStatus {

@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -254,5 +256,131 @@ func TestPanelHTTPClientSingBoxSOCKS5(t *testing.T) {
 	snapshot := parseStatsCounters(response.Counters)
 	if snapshot.Nodes[nodeID][1] == 0 || snapshot.Users[subName][1] == 0 {
 		t.Fatalf("missing node/subscription counters: %#v", snapshot)
+	}
+}
+
+func TestPanelHTTPClientConfiguresHTTP2AndKeepAlive(t *testing.T) {
+	client, err := panelHTTPClient(nil, 15*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected *http.Transport, got %T", client.Transport)
+	}
+	if tr.Proxy != nil {
+		t.Fatal("expected nil Proxy on panel transport")
+	}
+	if tr.IdleConnTimeout <= 0 {
+		t.Fatalf("expected positive IdleConnTimeout, got %v", tr.IdleConnTimeout)
+	}
+	if tr.HTTP2 == nil {
+		t.Fatal("expected HTTP2Config to be configured")
+	}
+	if tr.HTTP2.SendPingTimeout != panelHTTP2PingAfter {
+		t.Fatalf("SendPingTimeout = %v, want %v", tr.HTTP2.SendPingTimeout, panelHTTP2PingAfter)
+	}
+	if tr.HTTP2.PingTimeout != panelHTTP2PingWait {
+		t.Fatalf("PingTimeout = %v, want %v", tr.HTTP2.PingTimeout, panelHTTP2PingWait)
+	}
+	if tr.HTTP2.WriteByteTimeout != panelHTTP2WriteLimit {
+		t.Fatalf("WriteByteTimeout = %v, want %v", tr.HTTP2.WriteByteTimeout, panelHTTP2WriteLimit)
+	}
+}
+
+func TestShouldResetPanelClient(t *testing.T) {
+	bg := context.Background()
+	if shouldResetPanelClient(bg, nil) {
+		t.Fatal("nil error should not trigger reset")
+	}
+	if shouldResetPanelClient(bg, &serverStatusError{Status: http.StatusInternalServerError, Body: "boom"}) {
+		t.Fatal("HTTP status response should not trigger transport reset")
+	}
+	if shouldResetPanelClient(bg, &serverStatusError{Status: http.StatusGone, Body: "revoked"}) {
+		t.Fatal("410 Gone should not trigger transport reset")
+	}
+	if !shouldResetPanelClient(bg, context.DeadlineExceeded) {
+		t.Fatal("deadline exceeded should trigger transport reset")
+	}
+	if !shouldResetPanelClient(bg, io.ErrUnexpectedEOF) {
+		t.Fatal("unexpected EOF should trigger transport reset")
+	}
+	canceled, cancel := context.WithCancel(bg)
+	cancel()
+	if shouldResetPanelClient(canceled, errors.New("canceled")) {
+		t.Fatal("canceled parent context should not trigger reset")
+	}
+}
+
+func TestPanelClientResetRecoversFromStalledHTTP2Connection(t *testing.T) {
+	releaseStall := make(chan struct{})
+	defer close(releaseStall)
+
+	var (
+		mu         sync.Mutex
+		stalledCon string
+		hits       int
+	)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		n := hits
+		if n == 2 {
+			stalledCon = r.RemoteAddr
+		}
+		isStalledConn := stalledCon != "" && r.RemoteAddr == stalledCon
+		mu.Unlock()
+		if isStalledConn {
+			select {
+			case <-releaseStall:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	trustServer := func(c *http.Client) {
+		tr := c.Transport.(*http.Transport)
+		tr.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	}
+
+	client, err := panelHTTPClient(nil, 250*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { client.CloseIdleConnections() }()
+	trustServer(client)
+
+	ctx := context.Background()
+	var out map[string]any
+	if err := sendJSON(ctx, client, http.MethodGet, srv.URL+"/agent/job", nil, nil, &out, ""); err != nil {
+		t.Fatalf("initial HTTP/2 request failed: %v", err)
+	}
+
+	// Second request hits the same HTTP/2 connection and stalls until Client.Timeout.
+	err = sendJSON(ctx, client, http.MethodGet, srv.URL+"/agent/job", nil, nil, &out, "")
+	if err == nil {
+		t.Fatal("expected stalled request to time out")
+	}
+	if !shouldResetPanelClient(ctx, err) {
+		t.Fatalf("expected timeout error to trigger reset, got %v", err)
+	}
+
+	// Resetting the client dials a fresh HTTP/2 connection instead of reusing the stalled one.
+	client = resetPanelClient(client, nil, 250*time.Millisecond)
+	trustServer(client)
+
+	out = nil
+	if err := sendJSON(ctx, client, http.MethodGet, srv.URL+"/agent/job", nil, nil, &out, ""); err != nil {
+		t.Fatalf("request after client reset failed: %v", err)
+	}
+	if ok, _ := out["ok"].(bool); !ok {
+		t.Fatalf("unexpected response after reset: %#v", out)
 	}
 }

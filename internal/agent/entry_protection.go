@@ -3,13 +3,25 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"time"
 
 	"mui/internal/forward"
 	"mui/internal/shared"
+)
+
+var (
+	lookupEntryProtectionUser            = user.Lookup
+	writeEntryProtectionOwned            = writeOwnedSignal
+	entryProtectionCallHelper            = CallHelper
+	entryProtectionReadCurrent           = ReadCurrent
+	entryProtectionSaveTraffic           = saveTraffic
+	entryProtectionLogOutput   io.Writer = os.Stderr
 )
 
 // evaluateEntryTrafficProtection evaluates local entry-server total traffic
@@ -77,7 +89,7 @@ func evaluateEntryTrafficProtection(state *trafficState, policy *shared.EntryTra
 }
 
 func syncEntryTrafficProtection(state *trafficState, host HostStatus, lastSynced *int, now time.Time) *shared.EntryTrafficProtectionState {
-	current := ReadCurrent()
+	current := entryProtectionReadCurrent()
 	protState, cycleEndMs, changed := evaluateEntryTrafficProtection(state, current.EntryTrafficProtection, now)
 	active := protState != nil && protState.Active
 	want := 0
@@ -90,25 +102,41 @@ func syncEntryTrafficProtection(state *trafficState, host HostStatus, lastSynced
 		if protState != nil {
 			cycleStart = protState.CycleStartMs
 		}
-		if err := CallHelper("entry.protection", shared.DesiredState{
+		if err := entryProtectionCallHelper("entry.protection", shared.DesiredState{
 			EntryTrafficProtection: &shared.EntryTrafficProtectionPolicy{
 				Enabled:      active,
 				CycleStartMs: cycleStart,
 				CycleEndMs:   cycleEndMs,
 			},
 		}); err != nil {
-			fmt.Fprintln(os.Stderr, "entry protection sync:", err)
+			msg := err.Error()
+			if state.lastEntryProtErr != msg {
+				fmt.Fprintln(entryProtectionLogOutput, "entry protection sync:", err)
+				state.lastEntryProtErr = msg
+			}
 		} else {
 			*lastSynced = want
+			state.lastEntryProtErr = ""
 		}
 	}
 	if changed {
-		_ = saveTraffic(*state)
+		_ = entryProtectionSaveTraffic(*state)
 	}
 	return protState
 }
 
 func writeEntryProtectionSignal(path string, active bool, cycleStartMs, cycleEndMs int64, group string) error {
+	if group != "" {
+		if _, err := lookupEntryProtectionUser(group); err != nil {
+			var unknown user.UnknownUserError
+			if errors.As(err, &unknown) {
+				// Pure exit servers without mui-forward installed do not have
+				// the mui-forward account or forwarder process to read this file.
+				return nil
+			}
+			return err
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0750); err != nil {
 		return err
 	}
@@ -123,7 +151,7 @@ func writeEntryProtectionSignal(path string, active bool, cycleStartMs, cycleEnd
 		return err
 	}
 	if group != "" {
-		return writeOwnedSignal(path, data, group)
+		return writeEntryProtectionOwned(path, data, group)
 	}
 	return writeFileAtomic(path, data, 0640)
 }

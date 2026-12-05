@@ -31,6 +31,7 @@ const (
 	// files in a directory the unprivileged agent account can rearrange.
 	CurrentState       = ConfigDir + "/current.json"
 	legacyCurrentState = DataDir + "/current.json"
+	IDSStatePath       = ConfigDir + "/ids-state.json"
 	// ReleaseKeyPath holds the Ed25519 public key pinned at install time. When
 	// present, upgrades need a manifest signed by its private half, so a
 	// compromised panel cannot hand out binaries of its own.

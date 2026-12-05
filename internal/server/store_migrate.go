@@ -336,6 +336,14 @@ ARM64 服务器将 amd64 换成 arm64。已是当前构建、Agent 不支持自�
 		`CREATE TABLE IF NOT EXISTS mui_route_cycle_traffic (route_id TEXT NOT NULL, cycle_start_ms BIGINT NOT NULL, uplink BIGINT NOT NULL, downlink BIGINT NOT NULL, metering_start_ms BIGINT NOT NULL DEFAULT 0, auto_paused INTEGER NOT NULL DEFAULT 0, paused_at_ms BIGINT NOT NULL DEFAULT 0, updated_ms BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(route_id, cycle_start_ms))`,
 		`CREATE INDEX IF NOT EXISTS mui_idx_route_cycle_traffic_start ON mui_route_cycle_traffic(cycle_start_ms)`,
 	},
+	{
+		`CREATE TABLE IF NOT EXISTS mui_ids_ssh_fails (server_id TEXT NOT NULL, hour_ms BIGINT NOT NULL, ip TEXT NOT NULL, fail_count BIGINT NOT NULL, updated_ms BIGINT NOT NULL, PRIMARY KEY(server_id, hour_ms, ip))`,
+		`CREATE INDEX IF NOT EXISTS mui_idx_ids_ssh_fails_hour ON mui_ids_ssh_fails(hour_ms)`,
+		`CREATE TABLE IF NOT EXISTS mui_ids_events (id TEXT PRIMARY KEY, server_id TEXT NOT NULL, kind TEXT NOT NULL, severity TEXT NOT NULL, at_ms BIGINT NOT NULL, ip TEXT NOT NULL, username TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS mui_idx_ids_events_server_at ON mui_ids_events(server_id, at_ms)`,
+		`CREATE TABLE IF NOT EXISTS mui_ids_state (server_id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_ms BIGINT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS mui_ids_allowed_ports (server_id TEXT NOT NULL, proto TEXT NOT NULL, port INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '', created_ms BIGINT NOT NULL, PRIMARY KEY(server_id, proto, port))`,
+	},
 }
 
 var dataMigrations = map[int64]func(*sql.Tx, string) error{

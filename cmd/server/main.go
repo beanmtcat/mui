@@ -88,8 +88,14 @@ func main() {
 				if err := store.PruneMonitorHours(cutoff); err != nil {
 					log.Println("monitor hours pruning:", err)
 				}
+				if err := store.PruneIDSEvents(cutoff); err != nil {
+					log.Println("ids events pruning:", err)
+				}
 			}
 			now := time.Now()
+			if err := store.PruneIDSSSHFails(now.Add(-48 * time.Hour)); err != nil {
+				log.Println("ids ssh fails pruning:", err)
+			}
 			if err := store.PruneMonitorMinutes(now.UTC().Truncate(time.Hour).Add(-72 * time.Hour)); err != nil {
 				log.Println("monitor minutes pruning:", err)
 			}

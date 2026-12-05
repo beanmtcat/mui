@@ -92,12 +92,16 @@ func (s *Store) deleteAlertState(key string) error {
 func (s *Store) DeleteServerAlertStatesTx(tx *sql.Tx, serverID string) error {
 	esc := likeEscape(serverID)
 	_, err := tx.Exec(
-		`DELETE FROM mui_alert_state WHERE key=$1 OR key LIKE $2 ESCAPE '\' OR key LIKE $3 ESCAPE '\' OR key LIKE $4 ESCAPE '\' OR key LIKE $5 ESCAPE '\'`,
+		`DELETE FROM mui_alert_state WHERE key=$1 OR key LIKE $2 ESCAPE '\' OR key LIKE $3 ESCAPE '\' OR key LIKE $4 ESCAPE '\' OR key LIKE $5 ESCAPE '\' OR key LIKE $6 ESCAPE '\' OR key LIKE $7 ESCAPE '\' OR key LIKE $8 ESCAPE '\' OR key LIKE $9 ESCAPE '\'`,
 		"serverOffline:"+serverID,
 		"serverExpiring:"+esc+":%",
 		"resource:"+esc+":%",
 		"trafficLimit:"+esc+":%",
 		"serverRenewAbandoned:"+esc+":%",
+		"ids:login:"+esc+":%",
+		"ids:brute:"+esc+":%",
+		"ids:port:"+esc+":%",
+		"ids:compromise:"+esc+":%",
 	)
 	return err
 }

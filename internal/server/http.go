@@ -122,6 +122,10 @@ type App struct {
 	// server, so two overlapping drags could otherwise interleave per-server
 	// writes and leave a mix of both orders.
 	serverReorderMu sync.Mutex
+	idsMu           sync.Mutex
+	idsFailWindows  map[string][]idsFailSample
+	idsBruteBursts  map[string]idsBruteBurst
+	idsCooldownMu   sync.Mutex
 }
 
 func NewApp(s *Store, publicURL string) (*App, error) {
@@ -294,6 +298,9 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/servers/{id}", a.require(a.serverByID))
 	mux.HandleFunc("PUT /api/servers/{id}/fault", a.require(a.serverFault))
 	mux.HandleFunc("DELETE /api/servers/{id}/fault", a.require(a.serverFault))
+	mux.HandleFunc("GET /api/servers/{id}/ids", a.require(a.serverIDSDetail))
+	mux.HandleFunc("POST /api/servers/{id}/ids/allowed-ports", a.require(a.serverIDSAllowedPorts))
+	mux.HandleFunc("DELETE /api/servers/{id}/ids/allowed-ports", a.require(a.serverIDSAllowedPorts))
 	mux.HandleFunc("POST /api/servers/{id}/renew", a.require(a.renewServer))
 	mux.HandleFunc("POST /api/servers/{id}/offline/export", a.require(a.offlineExport))
 	mux.HandleFunc("POST /api/servers/{id}/enrollment", a.require(a.enrollment))
@@ -359,6 +366,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /agent/enroll", a.agentEnroll)
 	mux.HandleFunc("GET /agent/komari", a.agentAuth(a.agentKomari))
 	mux.HandleFunc("POST /agent/monitor", a.agentAuth(a.agentMonitor))
+	mux.HandleFunc("POST /agent/ids", a.agentAuth(a.agentIDS))
 	mux.HandleFunc("GET /agent/observed-ipv4", a.agentAuth(a.agentObservedIPv4))
 	mux.HandleFunc("GET /agent/job", a.agentAuth(a.agentJob))
 	mux.HandleFunc("POST /agent/report", a.agentAuth(a.agentReport))

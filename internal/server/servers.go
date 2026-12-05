@@ -89,6 +89,7 @@ func (a *App) servers(w http.ResponseWriter, r *http.Request) {
 			list[i].CycleTraffic = &ct
 			reconcileServerEntryProtection(&list[i], allRoutes, ct, nil, now, loc)
 		}
+		a.attachServerIDSSummaries(list, now)
 		paginateList(w, r, list, func(s shared.Server) string { return s.ID })
 		return
 	}
@@ -323,6 +324,9 @@ func (a *App) purgeServer(id string) error {
 	if err = a.Store.DeleteServerMonitorTx(tx, id); err != nil {
 		return err
 	}
+	if err = a.Store.DeleteServerIDSTx(tx, id); err != nil {
+		return err
+	}
 	for _, stmt := range []string{
 		`DELETE FROM mui_nodes WHERE server_id=$1`, `DELETE FROM mui_firewall_rules WHERE server_id=$1`, `DELETE FROM mui_forwards WHERE server_id=$1`,
 		`DELETE FROM mui_operations WHERE server_id=$1`, `DELETE FROM mui_server_traffic WHERE server_id=$1`, `DELETE FROM mui_server_totals WHERE server_id=$1`, `DELETE FROM mui_server_cycle_traffic WHERE server_id=$1`, `DELETE FROM mui_server_applied WHERE server_id=$1`,
@@ -345,6 +349,7 @@ func (a *App) purgeServer(id string) error {
 	}
 	a.clearServerResourcePending(id)
 	a.clearServerMonitorState(id)
+	a.clearServerIDSState(id)
 	a.invalidatePublicStatusSnapshot()
 	return nil
 }

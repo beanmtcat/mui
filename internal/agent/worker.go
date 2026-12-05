@@ -165,6 +165,9 @@ func Run(ctx context.Context) error {
 		headers := map[string]string{"X-Server-ID": c.ServerID, "Authorization": "Bearer " + c.Token}
 		if err := sendJSON(ctx, client, "POST", c.URL+"/agent/report", result, headers, nil, c.Token); err != nil {
 			markRevoked(err)
+			if shouldResetPanelClient(ctx, err) {
+				client = resetPanelClient(client, c.AgentProxy, 15*time.Second)
+			}
 			fmt.Fprintln(os.Stderr, "job report:", err)
 			// The panel refused this result for good (the job is gone, or it
 			// predates the current job protocol). Resending it every cycle would
@@ -337,6 +340,9 @@ func Run(ctx context.Context) error {
 				_ = saveTraffic(state)
 			} else {
 				markRevoked(err)
+				if shouldResetPanelClient(ctx, err) {
+					client = resetPanelClient(client, c.AgentProxy, 15*time.Second)
+				}
 				fmt.Fprintln(os.Stderr, "report:", err)
 				loopFailed = true
 			}
@@ -372,6 +378,9 @@ func Run(ctx context.Context) error {
 			headers := map[string]string{"X-Server-ID": c.ServerID, "Authorization": "Bearer " + c.Token}
 			if err := sendJSON(ctx, client, "GET", c.URL+"/agent/job", nil, headers, &job, c.Token); err != nil {
 				markRevoked(err)
+				if shouldResetPanelClient(ctx, err) {
+					client = resetPanelClient(client, c.AgentProxy, 15*time.Second)
+				}
 				fmt.Fprintln(os.Stderr, "poll:", err)
 				loopFailed = true
 			}

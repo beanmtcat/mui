@@ -203,6 +203,16 @@ export default function Servers() {
                               故障
                             </span>
                           )}
+                          {(s.idsSummary?.suspiciousPortCount || 0) > 0 && (
+                            <button
+                              type="button"
+                              className="pill bad idsPillButton"
+                              title="点击查看可疑监听端口并处理"
+                              onClick={() => openModal({ kind: "serverIDS", serverId: s.id })}
+                            >
+                              {s.idsSummary!.suspiciousPortCount} 个可疑端口
+                            </button>
+                          )}
                           {expiry && expiry.tone !== "neutral" && (
                             <span className={`pill ${expiry.tone}`} title={expiry.fullText}>
                               {expiry.remainText}
@@ -211,6 +221,16 @@ export default function Servers() {
                           {serverWarnings(s).length > 0 && <HelpTip label={`${s.name} 的 ${serverWarnings(s).length} 项提醒`} text={serverWarnings(s).join("\n")} warning />}
                         </span>
                         <small>{s.managementMode === "external" ? "卖家节点" : s.managementMode === "offline" ? "离线管理" : s.os || "待接入"}{s.arch && ` · ${s.arch}`}</small>
+                        {(s.idsSummary?.sshFails24h || 0) > 0 && (
+                          <button
+                            type="button"
+                            className="serverIdsLine"
+                            title="点击查看近 24 小时 SSH 登录失败统计与主机安全事件"
+                            onClick={() => openModal({ kind: "serverIDS", serverId: s.id })}
+                          >
+                            SSH 失败 {s.idsSummary!.sshFails24h} 次 · {s.idsSummary!.sshUniqueIps24h} IP (24h)
+                          </button>
+                        )}
                       </td>
                       <td>
                         <span className="serverCountry">{countryFlag(s.country) && <span className="serverFlag" aria-hidden="true">{countryFlag(s.country)}</span>}{s.country}</span>
@@ -303,6 +323,9 @@ export default function Servers() {
                           {s.managementMode === "offline" && <button onClick={() => setOfflineServer(s)}>离线配置</button>}
                           <ActionMenu>
                           <button type="button" onClick={() => openModal({ kind: "relay", to: s.id })}>作为中转</button>
+                          {(s.managementMode !== "offline" && s.managementMode !== "external" || !!s.idsSummary) && (
+                            <button type="button" onClick={() => openModal({ kind: "serverIDS", serverId: s.id })}>主机安全</button>
+                          )}
                           {(faultEligible || faultActive) && (
                             faultActive ? (
                               <button
