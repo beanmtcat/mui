@@ -98,6 +98,7 @@ export function useAppState() {
   const [dashPeriod, setDashPeriodState] = useState<DashboardPeriod>("today");
   const dashPeriodRef = useRef<DashboardPeriod>("today");
   const dashTrafficSeq = useRef(0);
+  const dashLoadingRef = useRef(false);
   const [dashLoading, setDashLoading] = useState(false);
   const [dashSeries, setDashSeries] = useState<TrafficPoint[]>([]),
     [ranking, setRanking] = useState<{ nodes: Usage[]; subscriptions: Usage[]; servers?: Usage[] }>({ nodes: [], subscriptions: [], servers: [] });
@@ -139,11 +140,18 @@ export function useAppState() {
       });
   }, [syncTrafficLimitThreshold]);
 
-  const loadDashboardTraffic = useCallback(async (onFailure?: (msg: string) => void, periodOverride?: DashboardPeriod) => {
-    const period = periodOverride ?? dashPeriodRef.current;
+  const loadDashboardTraffic = useCallback(async (
+    onFailure?: (msg: string) => void,
+    options?: { period?: DashboardPeriod; showLoading?: boolean },
+  ) => {
+    const period = options?.period ?? dashPeriodRef.current;
+    const showLoading = Boolean(options?.showLoading);
     const seq = ++dashTrafficSeq.current;
     const fail = (e: unknown) => { if (onFailure) onFailure((e as Error).message); };
-    setDashLoading(true);
+    if (showLoading) {
+      dashLoadingRef.current = true;
+      setDashLoading(true);
+    }
     try {
       await Promise.all([
         api<{ today: { uplink: number; downlink: number }; month: { uplink: number; downlink: number } }>(trafficSummaryURL()).then(setSummary).catch(fail),
@@ -151,7 +159,10 @@ export function useAppState() {
         api<{ nodes: Usage[]; subscriptions: Usage[]; servers?: Usage[] }>(trafficRankingURL(period)).then((v) => { if (seq === dashTrafficSeq.current) setRanking(v); }).catch(fail),
       ]);
     } finally {
-      if (seq === dashTrafficSeq.current) setDashLoading(false);
+      if (seq === dashTrafficSeq.current && dashLoadingRef.current) {
+        dashLoadingRef.current = false;
+        setDashLoading(false);
+      }
     }
   }, []);
 
@@ -159,7 +170,7 @@ export function useAppState() {
     if (next === dashPeriodRef.current) return;
     dashPeriodRef.current = next;
     setDashPeriodState(next);
-    void loadDashboardTraffic((msg) => setError(msg), next);
+    void loadDashboardTraffic((msg) => setError(msg), { period: next, showLoading: true });
   }, [loadDashboardTraffic]);
 
   const refresh = useCallback(async (manual = false) => {

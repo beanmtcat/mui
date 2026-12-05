@@ -8,8 +8,8 @@ const TrafficChart = lazy(() => import("../components/TrafficChart"));
 
 const DASH_PERIODS: { id: DashboardPeriod; label: string }[] = [
   { id: "today", label: "今日" },
-  { id: "week", label: "本周" },
-  { id: "month", label: "本月" },
+  { id: "week", label: "近一周" },
+  { id: "month", label: "近一月" },
 ];
 
 // Shown until the first server, node and subscription exist. Dismissing it is
@@ -67,9 +67,9 @@ export default function Dashboard() {
     }
     return map;
   }, [ranking]);
-  const periodUsageByServer = useCallback((id: string) => {
+  const periodUsageByServer = useCallback((id: string): { uplink: number; downlink: number; source: "nic" | "nodes" } => {
     const nic = serverTrafficMap.get(id);
-    if (nic) return nic;
+    if (nic) return { ...nic, source: "nic" };
     let uplink = 0;
     let downlink = 0;
     for (const u of ranking.nodes) {
@@ -78,18 +78,18 @@ export default function Dashboard() {
         downlink += u.downlink;
       }
     }
-    return { uplink, downlink };
+    return { uplink, downlink, source: "nodes" };
   }, [serverTrafficMap, ranking, nodes]);
   const chartView = useMemo(() => buildDashboardSeries(dashSeries, dashPeriod), [dashSeries, dashPeriod]);
   const chartMeta = useMemo(() => {
     if (dashPeriod === "today") {
       return {
-        subtitle: "近 24 小时，按小时汇总",
-        emptyText: "近 24 小时流量为 0",
+        subtitle: "今日（0 点至今），按小时汇总",
+        emptyText: "今日流量为 0",
         detailsLabel: "查看逐小时数据",
       };
     }
-    const prefix = dashPeriod === "week" ? "本周（周一至今）" : "本月（1 日至今）";
+    const prefix = dashPeriod === "week" ? "近一周（7 天）" : "近一月（30 天）";
     const byDay = chartView.granularity === "day";
     return {
       subtitle: `${prefix}，${byDay ? "按天汇总" : "按小时汇总"}`,
@@ -321,12 +321,21 @@ export default function Dashboard() {
                       {servers.slice(0, 8).map((sv) => {
                         const usage = periodUsageByServer(sv.id);
                         const sum = total(usage);
+                        const isNodeFallback = usage.source === "nodes" && sum > 0;
                         return (
                           <tr key={sv.id}>
                             <td><button type="button" className="textButton rowLink" onClick={() => goTo("servers", "", { q: sv.name })}><strong>{sv.name}</strong></button><small>{sv.country} · {sv.domain || sv.ipv4 || sv.ipv6}</small></td>
                             <td><Status value={sv.status} /></td>
                             <td>{nodes.filter((n) => n.serverId === sv.id && n.enabled && n.status === "active").length} / {nodes.filter((n) => n.serverId === sv.id).length}</td>
-                            <td className="num">{bytes(sum)}{sum > 0 && <small>{split(usage)}</small>}</td>
+                            <td
+                              className="num"
+                              title={isNodeFallback ? "该服务器本周期无整机网卡流量记录，显示的是节点流量合计" : undefined}
+                            >
+                              {bytes(sum)}
+                              {sum > 0 && (
+                                <small>{isNodeFallback ? `节点合计 · ${split(usage)}` : split(usage)}</small>
+                              )}
+                            </td>
                           </tr>
                         );
                       })}

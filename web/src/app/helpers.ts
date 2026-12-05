@@ -165,11 +165,10 @@ export type DashboardPeriod = "today" | "week" | "month";
 
 export function dashboardPeriodStart(period: DashboardPeriod, now = new Date()): number {
   if (period === "month") {
-    return new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29).getTime();
   }
   if (period === "week") {
-    const daysSinceMonday = (now.getDay() + 6) % 7;
-    return new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysSinceMonday).getTime();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
   }
   return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
 }
@@ -198,11 +197,11 @@ export function buildDashboardSeries(
   period: DashboardPeriod,
   now = new Date(),
 ): { points: TrafficPoint[]; granularity: "hour" | "day" } {
-  if (period === "today") {
-    return { points, granularity: "hour" };
-  }
   const startMs = dashboardPeriodStart(period, now);
   const inRange = points.filter((p) => new Date(p.at).getTime() >= startMs);
+  if (period === "today") {
+    return { points: inRange.length ? inRange : points.slice(-1), granularity: "hour" };
+  }
   const startDate = new Date(startMs);
   const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const days: TrafficPoint[] = [];
