@@ -237,9 +237,27 @@ func TestRelayTelegramGroupsFailuresAndSummarizesFlapping(t *testing.T) {
 		t.Fatal("flush timed out")
 	}
 	calls := tg.takeCalls()
-	if len(calls) != 2 || !strings.Contains(calls[0].Body["text"].(string), "t1、t2") ||
-		!strings.Contains(calls[1].Body["text"].(string), "10 分钟内切换 4 次（当前正常）") {
-		t.Fatalf("automatic notices: %+v", calls)
+	if len(calls) != 4 {
+		t.Fatalf("expected 4 automatic notices (fault + t2 recovery + t1 recovery + flapping summary), got %d: %+v", len(calls), calls)
+	}
+	texts := make([]string, len(calls))
+	for i, c := range calls {
+		texts[i] = c.Body["text"].(string)
+		if strings.Contains(texts[i], "切换 2 次") {
+			t.Fatalf("unexpected 2-transition flapping notice in call %d: %s", i, texts[i])
+		}
+	}
+	if !strings.Contains(texts[0], "t1、t2") || !strings.Contains(texts[0], "自动判定故障") {
+		t.Fatalf("call[0] expected grouped t1/t2 fault, got: %s", texts[0])
+	}
+	if !strings.Contains(texts[1], "t2") || !strings.Contains(texts[1], "自动判定恢复") {
+		t.Fatalf("call[1] expected t2 recovery, got: %s", texts[1])
+	}
+	if !strings.Contains(texts[2], "t1") || !strings.Contains(texts[2], "自动判定恢复") {
+		t.Fatalf("call[2] expected t1 first recovery, got: %s", texts[2])
+	}
+	if !strings.Contains(texts[3], "t1") || !strings.Contains(texts[3], "10 分钟内切换 4 次（当前正常）") {
+		t.Fatalf("call[3] expected t1 flapping summary, got: %s", texts[3])
 	}
 
 	// 3. Long outage (> 10m) stays quiet at window end and emits clean recovery when resolved later.
@@ -255,6 +273,16 @@ func TestRelayTelegramGroupsFailuresAndSummarizesFlapping(t *testing.T) {
 	if len(calls) != 2 || !strings.Contains(calls[0].Body["text"].(string), "自动判定故障") ||
 		!strings.Contains(calls[1].Body["text"].(string), "自动判定恢复") {
 		t.Fatalf("long outage lifecycle notices: %+v", calls)
+	}
+
+	// 4. Debounced fault entering probation before 90s must be dropped without sending any alert.
+	t2 := t1.Add(30 * time.Minute)
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayDown, "dial_failed"}}, t2)
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayProbation, "recovering"}}, t2.Add(60*time.Second))
+	l.p.app.FlushRelayAlerts(t2.Add(relayAlertDebounce + time.Second))
+	l.p.app.FlushRelayAlerts(t2.Add(2 * time.Minute))
+	if !l.p.app.FlushTelegramForTest(2*time.Second) || len(tg.takeCalls()) != 0 {
+		t.Fatal("debounced fault that entered probation should not send Telegram alerts")
 	}
 }
 

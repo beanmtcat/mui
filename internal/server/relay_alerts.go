@@ -26,10 +26,11 @@ type relayAlertWindowState struct {
 	pendingState  string
 	pendingReason string
 
-	alerted      bool
-	windowStart  time.Time
-	transitions  int
-	currentState string
+	alerted          bool
+	recoveryNotified bool
+	windowStart      time.Time
+	transitions      int
+	currentState     string
 }
 
 func relayStateLabel(state string) string {
@@ -88,6 +89,7 @@ func (a *App) expireRelayWindowLocked(line relayLine, window relayAlertWindowSta
 	}
 	window.windowStart = time.Time{}
 	window.transitions = 0
+	window.recoveryNotified = false
 	a.relayAlerts[line] = window
 	return window, true, summary
 }
@@ -127,9 +129,14 @@ func (a *App) recordRelayChanges(from shared.Server, changes []relayAutoChange, 
 		case shared.RelayProbation:
 			// Probation is an internal recovery step, never a standalone alert or flap.
 			if exists {
-				window.fromName, window.toName = from.Name, to.Name
-				window.currentState = shared.RelayProbation
-				a.relayAlerts[line] = window
+				if window.pending && !window.alerted {
+					// Already recovering before the debounce elapsed: drop the pending alert.
+					delete(a.relayAlerts, line)
+				} else {
+					window.fromName, window.toName = from.Name, to.Name
+					window.currentState = shared.RelayProbation
+					a.relayAlerts[line] = window
+				}
 			}
 		case shared.RelayNormal:
 			if exists {
@@ -141,6 +148,10 @@ func (a *App) recordRelayChanges(from shared.Server, changes []relayAutoChange, 
 					if !window.windowStart.IsZero() {
 						if window.currentState != shared.RelayNormal {
 							window.transitions++
+						}
+						if !window.recoveryNotified {
+							window.recoveryNotified = true
+							addRelayGroup(recovered, shared.RelayNormal, "", to.Name)
 						}
 						window.currentState = shared.RelayNormal
 						a.relayAlerts[line] = window
