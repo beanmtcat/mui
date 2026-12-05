@@ -350,6 +350,7 @@ func (a *App) purgeServer(id string) error {
 	a.clearServerResourcePending(id)
 	a.clearServerMonitorState(id)
 	a.clearServerIDSState(id)
+	a.clearServerRelayAlerts(id)
 	a.invalidatePublicStatusSnapshot()
 	return nil
 }

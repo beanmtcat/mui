@@ -190,17 +190,71 @@ func TestRelayTelegramGroupsFailuresAndSummarizesFlapping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayDown, ""}, {l.t2, shared.RelayDown, ""}}, now)
-	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayNormal, ""}}, now.Add(time.Minute))
-	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayDown, ""}}, now.Add(2*time.Minute))
-	l.p.app.FlushRelayAlerts(now.Add(11 * time.Minute))
+	// 1. Transient blip (< 90s) and downstream_down cascade (even > 90s) must stay completely silent.
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{
+		{l.t1, shared.RelayDown, "dial_failed"},
+		{l.t2, shared.RelayDown, "downstream_down"},
+	}, now)
+	l.p.app.FlushRelayAlerts(now.Add(60 * time.Second))
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{
+		{l.t1, shared.RelayNormal, "healthy"},
+	}, now.Add(70*time.Second))
+	// Even past 90s debounce, downstream_down on t2 must NOT alert, nor its later recovery.
+	l.p.app.FlushRelayAlerts(now.Add(2 * time.Minute))
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{
+		{l.t2, shared.RelayNormal, "healthy"},
+	}, now.Add(3*time.Minute))
+	l.p.app.FlushRelayAlerts(now.Add(14 * time.Minute))
+	if !l.p.app.FlushTelegramForTest(2*time.Second) || len(tg.takeCalls()) != 0 {
+		t.Fatal("transient blip or downstream_down should not send Telegram alerts")
+	}
+
+	// 2. Real outage (>= 90s) groups t1 & t2 into one alert; single recovery or gradual
+	//    down->degraded->probation->normal recovery must NOT send "10 分钟内切换 2 次";
+	//    true flapping (>= 4 transitions) sends a summary with current final state.
+	t0 := now.Add(15 * time.Minute)
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{
+		{l.t1, shared.RelayDown, "dial_failed"},
+		{l.t2, shared.RelayDown, "dial_failed"},
+	}, t0)
+	// Still inside 90s debounce -> nothing sent yet.
+	l.p.app.FlushRelayAlerts(t0.Add(60 * time.Second))
+	if !l.p.app.FlushTelegramForTest(2*time.Second) || len(tg.takeCalls()) != 0 {
+		t.Fatal("alert fired before debounce elapsed")
+	}
+	// At 90s -> grouped initial fault alert for t1 and t2.
+	l.p.app.FlushRelayAlerts(t0.Add(relayAlertDebounce))
+	// t2 recovers gradually (down -> degraded -> probation -> normal): only 2 transitions -> NO flapping summary.
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t2, shared.RelayDegraded, "dial_failed"}}, t0.Add(2*time.Minute))
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t2, shared.RelayProbation, "recovering"}}, t0.Add(4*time.Minute))
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t2, shared.RelayNormal, "healthy"}}, t0.Add(6*time.Minute))
+	// t1 genuinely flaps 4 times within 10 minutes (alerted down=1, normal=2, down=3, normal=4).
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayNormal, "healthy"}}, t0.Add(3*time.Minute))
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayDown, "dial_failed"}}, t0.Add(4*time.Minute))
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayNormal, "healthy"}}, t0.Add(5*time.Minute))
+	l.p.app.FlushRelayAlerts(t0.Add(relayAlertDebounce + relayAlertWindow + time.Second))
 	if !l.p.app.FlushTelegramForTest(2 * time.Second) {
 		t.Fatal("flush timed out")
 	}
 	calls := tg.takeCalls()
 	if len(calls) != 2 || !strings.Contains(calls[0].Body["text"].(string), "t1、t2") ||
-		!strings.Contains(calls[1].Body["text"].(string), "10 分钟内切换 3 次") {
+		!strings.Contains(calls[1].Body["text"].(string), "10 分钟内切换 4 次（当前正常）") {
 		t.Fatalf("automatic notices: %+v", calls)
+	}
+
+	// 3. Long outage (> 10m) stays quiet at window end and emits clean recovery when resolved later.
+	t1 := t0.Add(30 * time.Minute)
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayDown, "probe_failed"}}, t1)
+	l.p.app.FlushRelayAlerts(t1.Add(relayAlertDebounce))
+	l.p.app.FlushRelayAlerts(t1.Add(relayAlertDebounce + relayAlertWindow + time.Second))
+	l.p.app.recordRelayChanges(entry, []relayAutoChange{{l.t1, shared.RelayNormal, "healthy"}}, t1.Add(15*time.Minute))
+	if !l.p.app.FlushTelegramForTest(2 * time.Second) {
+		t.Fatal("flush timed out")
+	}
+	calls = tg.takeCalls()
+	if len(calls) != 2 || !strings.Contains(calls[0].Body["text"].(string), "自动判定故障") ||
+		!strings.Contains(calls[1].Body["text"].(string), "自动判定恢复") {
+		t.Fatalf("long outage lifecycle notices: %+v", calls)
 	}
 }
 

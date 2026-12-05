@@ -9,14 +9,27 @@ import (
 	"mui/internal/shared"
 )
 
-const relayAlertWindow = 10 * time.Minute
+const (
+	relayAlertDebounce     = 90 * time.Second
+	relayAlertWindow       = 10 * time.Minute
+	relayFlappingThreshold = 4
+)
 
 type relayAutoChange struct{ to, state, reason string }
 
 type relayAlertWindowState struct {
-	start            time.Time
-	fromName, toName string
-	suppressed       int
+	fromID, fromName string
+	toID, toName     string
+
+	pending       bool
+	pendingSince  time.Time
+	pendingState  string
+	pendingReason string
+
+	alerted      bool
+	windowStart  time.Time
+	transitions  int
+	currentState string
 }
 
 func relayStateLabel(state string) string {
@@ -50,14 +63,49 @@ func relayManualMessage(world routeWorld, line relayLine, override shared.RelayO
 	return scope + "已手动设为" + relayStateLabel(override.State) + "，到期时间 " + until
 }
 
+func (a *App) clearServerRelayAlerts(serverID string) {
+	a.relayAlertsMu.Lock()
+	defer a.relayAlertsMu.Unlock()
+	for line := range a.relayAlerts {
+		if line.from == serverID || line.to == serverID {
+			delete(a.relayAlerts, line)
+		}
+	}
+}
+
+func (a *App) expireRelayWindowLocked(line relayLine, window relayAlertWindowState, now time.Time) (relayAlertWindowState, bool, *relayAlertWindowState) {
+	if !window.alerted || window.windowStart.IsZero() || now.Before(window.windowStart.Add(relayAlertWindow)) {
+		return window, true, nil
+	}
+	var summary *relayAlertWindowState
+	if window.transitions >= relayFlappingThreshold {
+		snap := window
+		summary = &snap
+	}
+	if window.currentState == shared.RelayNormal {
+		delete(a.relayAlerts, line)
+		return relayAlertWindowState{}, false, summary
+	}
+	window.windowStart = time.Time{}
+	window.transitions = 0
+	a.relayAlerts[line] = window
+	return window, true, summary
+}
+
 func (a *App) recordRelayChanges(from shared.Server, changes []relayAutoChange, now time.Time) {
-	grouped := map[string]map[string][]string{}
+	recovered := map[string]map[string][]string{}
+	var summaries []relayAlertWindowState
 	seen := map[relayAutoChange]bool{}
 	for _, change := range changes {
 		if seen[change] {
 			continue
 		}
 		seen[change] = true
+		// Upstream downstream_down is a cascade of a root hop that already alerts;
+		// keep it visible on routes/topology without duplicating Telegram alerts.
+		if change.reason == "downstream_down" {
+			continue
+		}
 		to, err := a.Store.Server(change.to)
 		if err != nil {
 			continue
@@ -68,24 +116,89 @@ func (a *App) recordRelayChanges(from shared.Server, changes []relayAutoChange, 
 			a.relayAlerts = map[relayLine]relayAlertWindowState{}
 		}
 		window, exists := a.relayAlerts[line]
-		if exists && now.Before(window.start.Add(relayAlertWindow)) {
-			window.suppressed++
-			a.relayAlerts[line] = window
-			a.relayAlertsMu.Unlock()
-			continue
-		}
-		a.relayAlerts[line] = relayAlertWindowState{start: now, fromName: from.Name, toName: to.Name}
-		a.relayAlertsMu.Unlock()
 		if exists {
-			a.notifyRelayWindow(window)
+			var summary *relayAlertWindowState
+			window, exists, summary = a.expireRelayWindowLocked(line, window, now)
+			if summary != nil {
+				summaries = append(summaries, *summary)
+			}
 		}
-		reasons := grouped[change.state]
-		if reasons == nil {
-			reasons = map[string][]string{}
-			grouped[change.state] = reasons
+		switch change.state {
+		case shared.RelayProbation:
+			// Probation is an internal recovery step, never a standalone alert or flap.
+			if exists {
+				window.fromName, window.toName = from.Name, to.Name
+				window.currentState = shared.RelayProbation
+				a.relayAlerts[line] = window
+			}
+		case shared.RelayNormal:
+			if exists {
+				if window.pending && !window.alerted {
+					// Transient blip self-healed within the debounce window: stay silent.
+					delete(a.relayAlerts, line)
+				} else if window.alerted {
+					window.fromName, window.toName = from.Name, to.Name
+					if !window.windowStart.IsZero() {
+						if window.currentState != shared.RelayNormal {
+							window.transitions++
+						}
+						window.currentState = shared.RelayNormal
+						a.relayAlerts[line] = window
+					} else {
+						// Long outage (> 10 min) finally recovered: notify cleanly.
+						delete(a.relayAlerts, line)
+						addRelayGroup(recovered, shared.RelayNormal, "", to.Name)
+					}
+				}
+			}
+		case shared.RelayDown, shared.RelayDegraded:
+			if !exists {
+				a.relayAlerts[line] = relayAlertWindowState{
+					fromID:        from.ID,
+					fromName:      from.Name,
+					toID:          to.ID,
+					toName:        to.Name,
+					pending:       true,
+					pendingSince:  now,
+					pendingState:  change.state,
+					pendingReason: change.reason,
+					currentState:  change.state,
+				}
+			} else if window.pending && !window.alerted {
+				window.fromName, window.toName = from.Name, to.Name
+				window.pendingState = change.state
+				window.pendingReason = change.reason
+				window.currentState = change.state
+				a.relayAlerts[line] = window
+			} else if window.alerted {
+				window.fromName, window.toName = from.Name, to.Name
+				if !window.windowStart.IsZero() {
+					// Stepping down from down -> degraded is part of normal recovery, not flapping.
+					if change.state != window.currentState &&
+						!(window.currentState == shared.RelayDown && change.state == shared.RelayDegraded) {
+						window.transitions++
+					}
+				}
+				window.currentState = change.state
+				a.relayAlerts[line] = window
+			}
 		}
-		reasons[change.reason] = append(reasons[change.reason], to.Name)
+		a.relayAlertsMu.Unlock()
 	}
+	a.notifyRelaySummaries(summaries)
+	a.notifyRelayGrouped(from.Name, recovered)
+}
+
+func addRelayGroup(grouped map[string]map[string][]string, state, reason, toName string) {
+	reasons := grouped[state]
+	if reasons == nil {
+		reasons = map[string][]string{}
+		grouped[state] = reasons
+	}
+	reasons[reason] = append(reasons[reason], toName)
+}
+
+func (a *App) notifyRelayGrouped(fromName string, grouped map[string]map[string][]string) {
 	for _, state := range []string{shared.RelayDown, shared.RelayDegraded, shared.RelayProbation, shared.RelayNormal} {
 		reasons := grouped[state]
 		if len(reasons) == 0 {
@@ -105,7 +218,7 @@ func (a *App) recordRelayChanges(from shared.Server, changes []relayAutoChange, 
 		if state == shared.RelayNormal {
 			action = "自动判定恢复"
 		}
-		a.notify("relayState", "", fmt.Sprintf("%s → %s：%s", from.Name, strings.Join(groups, "；"), action))
+		a.notify("relayState", "", fmt.Sprintf("%s → %s：%s", fromName, strings.Join(groups, "；"), action))
 	}
 }
 
@@ -130,23 +243,65 @@ func relayReasonLabel(reason string) string {
 	}
 }
 
-func (a *App) notifyRelayWindow(window relayAlertWindowState) {
-	if window.suppressed > 0 {
-		a.notify("relayState", "", fmt.Sprintf("%s → %s：10 分钟内切换 %d 次", window.fromName, window.toName, window.suppressed+1))
+func (a *App) notifyRelaySummaries(windows []relayAlertWindowState) {
+	slices.SortFunc(windows, func(x, y relayAlertWindowState) int {
+		if c := strings.Compare(x.fromName, y.fromName); c != 0 {
+			return c
+		}
+		return strings.Compare(x.toName, y.toName)
+	})
+	for _, window := range windows {
+		if window.transitions < relayFlappingThreshold {
+			continue
+		}
+		status := relayStateLabel(window.currentState)
+		if window.currentState == shared.RelayProbation {
+			status = "恢复观察中"
+		}
+		a.notify("relayState", "", fmt.Sprintf("%s → %s：10 分钟内切换 %d 次（当前%s）", window.fromName, window.toName, window.transitions, status))
 	}
 }
 
 func (a *App) FlushRelayAlerts(now time.Time) {
+	type readyByFrom struct {
+		fromName string
+		grouped  map[string]map[string][]string
+	}
+	readyMap := map[string]*readyByFrom{}
+	var summaries []relayAlertWindowState
+
 	a.relayAlertsMu.Lock()
-	var done []relayAlertWindowState
 	for key, window := range a.relayAlerts {
-		if !now.Before(window.start.Add(relayAlertWindow)) {
-			done = append(done, window)
-			delete(a.relayAlerts, key)
+		if window.pending && !window.alerted && !now.Before(window.pendingSince.Add(relayAlertDebounce)) {
+			entry := readyMap[window.fromID]
+			if entry == nil {
+				entry = &readyByFrom{fromName: window.fromName, grouped: map[string]map[string][]string{}}
+				readyMap[window.fromID] = entry
+			}
+			addRelayGroup(entry.grouped, window.pendingState, window.pendingReason, window.toName)
+			window.pending = false
+			window.alerted = true
+			window.windowStart = now
+			window.transitions = 1
+			window.currentState = window.pendingState
+			a.relayAlerts[key] = window
+			continue
+		}
+		if _, _, summary := a.expireRelayWindowLocked(key, window, now); summary != nil {
+			summaries = append(summaries, *summary)
 		}
 	}
 	a.relayAlertsMu.Unlock()
-	for _, window := range done {
-		a.notifyRelayWindow(window)
+
+	var readyList []*readyByFrom
+	for _, entry := range readyMap {
+		readyList = append(readyList, entry)
 	}
+	slices.SortFunc(readyList, func(x, y *readyByFrom) int {
+		return strings.Compare(x.fromName, y.fromName)
+	})
+	for _, entry := range readyList {
+		a.notifyRelayGrouped(entry.fromName, entry.grouped)
+	}
+	a.notifyRelaySummaries(summaries)
 }
