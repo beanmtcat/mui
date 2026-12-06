@@ -1,7 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -478,6 +482,173 @@ func TestCollectAPKPatchFactsLockedAndAPK3(t *testing.T) {
 		})
 		if !facts.Patches.Locked || facts.Patches.Simulated {
 			t.Fatalf("expected apk locked=true: %+v", facts.Patches)
+		}
+	})
+}
+
+func TestCollectPatchFactsSkipIndexRefreshAndSignature(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	stateDir := "/var/lib/mui-agent-helper/health"
+	aptLists := filepath.Join(stateDir, "apt-lists")
+	aptCache := filepath.Join(stateDir, "apt-cache")
+	apkCache := filepath.Join(stateDir, "apk-cache")
+	commonPrefix := fmt.Sprintf("/usr/bin/apt-get -o Dir::State::Lists=%s -o Dir::Cache=%s -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=", aptLists, aptCache)
+
+	t.Run("APT SkipIndexRefresh skips apt-get update and reports IndexRefreshDisabled", func(t *testing.T) {
+		stale := now.Add(-10 * 24 * time.Hour)
+		env := &fakeHealthEnv{
+			stateDir: stateDir,
+			now:      now,
+			bins:     map[string]string{"apt-get": "/usr/bin/apt-get"},
+			files: map[string]string{
+				filepath.Join(stateDir, "apt-index-refreshed-at"): stale.Format(time.RFC3339) + "\n",
+			},
+			dirs: map[string][]string{
+				aptLists: {"deb.debian.org_InRelease"},
+			},
+			runs: map[string]struct{ out string; err error }{
+				commonPrefix + " update":          {err: errors.New("apt-get update must NOT be called")},
+				commonPrefix + " -s dist-upgrade": {out: sampleRealDebian12APTSim},
+			},
+		}
+		facts := shared.HealthFacts{OSFamily: "debian", Errors: map[string]string{}}
+		collectPatchFactsWithOptions(context.Background(), env, &facts, &shared.HealthScanOptions{SkipIndexRefresh: true}, func(k string, err error) {
+			facts.Errors[k] = err.Error()
+		})
+		pf := facts.Patches
+		if !pf.IndexRefreshDisabled || pf.IndexRefreshAttempted {
+			t.Fatalf("expected IndexRefreshDisabled=true and IndexRefreshAttempted=false, got %+v", pf)
+		}
+		if !pf.Simulated || pf.SecurityUpdates != 10 {
+			t.Fatalf("expected simulation against existing index, got %+v errs=%v", pf, facts.Errors)
+		}
+		for _, c := range env.runCalls {
+			if strings.Contains(strings.Join(c.Args, " "), "update") {
+				t.Fatalf("apt-get update should not have been called when SkipIndexRefresh=true, calls=%+v", env.runCalls)
+			}
+		}
+	})
+
+	t.Run("APT SkipIndexRefresh falls back to system /var/lib/apt/lists when isolated dir is empty", func(t *testing.T) {
+		sysSimCmd := fmt.Sprintf("/usr/bin/apt-get -o Dir::Cache=%s -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -s dist-upgrade", aptCache)
+		env := &fakeHealthEnv{
+			stateDir: stateDir,
+			now:      now,
+			bins:     map[string]string{"apt-get": "/usr/bin/apt-get"},
+			dirs: map[string][]string{
+				"/var/lib/apt/lists": {"archive.ubuntu.com_InRelease"},
+			},
+			runs: map[string]struct{ out string; err error }{
+				sysSimCmd: {out: sampleRealUbuntu2404APTSim},
+			},
+		}
+		facts := shared.HealthFacts{OSFamily: "ubuntu", Errors: map[string]string{}}
+		collectPatchFactsWithOptions(context.Background(), env, &facts, &shared.HealthScanOptions{SkipIndexRefresh: true}, func(k string, err error) {
+			facts.Errors[k] = err.Error()
+		})
+		if !facts.Patches.IndexRefreshDisabled || !facts.Patches.Simulated || facts.Patches.SecurityUpdates != 9 {
+			t.Fatalf("expected system index simulation with IndexRefreshDisabled=true, got %+v errs=%v", facts.Patches, facts.Errors)
+		}
+	})
+
+	t.Run("APK SkipIndexRefresh skips apk update and reports IndexRefreshDisabled", func(t *testing.T) {
+		stale := now.Add(-10 * 24 * time.Hour)
+		env := &fakeHealthEnv{
+			stateDir: stateDir,
+			now:      now,
+			bins:     map[string]string{"apk": "/sbin/apk"},
+			files: map[string]string{
+				filepath.Join(stateDir, "apk-index-refreshed-at"): stale.Format(time.RFC3339) + "\n",
+			},
+			dirs: map[string][]string{
+				apkCache: {"APKINDEX.tar.gz"},
+			},
+			runs: map[string]struct{ out string; err error }{
+				fmt.Sprintf("/sbin/apk --cache-dir %s update", apkCache):                         {err: errors.New("apk update must NOT be called")},
+				fmt.Sprintf("/sbin/apk --no-network --cache-dir %s upgrade --simulate", apkCache): {out: sampleRealAlpine322APK2Sim},
+			},
+		}
+		facts := shared.HealthFacts{OSFamily: "alpine", Errors: map[string]string{}}
+		collectPatchFactsWithOptions(context.Background(), env, &facts, &shared.HealthScanOptions{SkipIndexRefresh: true}, func(k string, err error) {
+			facts.Errors[k] = err.Error()
+		})
+		pf := facts.Patches
+		if !pf.IndexRefreshDisabled || pf.IndexRefreshAttempted || !pf.Simulated || pf.TotalUpdates != 6 {
+			t.Fatalf("unexpected apk SkipIndexRefresh facts: %+v errs=%v", pf, facts.Errors)
+		}
+		for _, c := range env.runCalls {
+			if strings.Contains(strings.Join(c.Args, " "), "update") {
+				t.Fatalf("apk update must not be called when SkipIndexRefresh=true, calls=%+v", env.runCalls)
+			}
+		}
+	})
+
+	t.Run("nil HealthScan options keeps default 24h refresh behavior", func(t *testing.T) {
+		stale := now.Add(-25 * time.Hour)
+		env := &fakeHealthEnv{
+			stateDir: stateDir,
+			now:      now,
+			bins:     map[string]string{"apt-get": "/usr/bin/apt-get"},
+			files: map[string]string{
+				filepath.Join(stateDir, "apt-index-refreshed-at"): stale.Format(time.RFC3339) + "\n",
+			},
+			dirs: map[string][]string{
+				aptLists: {"deb.debian.org_InRelease"},
+			},
+			runs: map[string]struct{ out string; err error }{
+				commonPrefix + " update":          {out: "Hit:1 https://deb.debian.org/debian bookworm InRelease\n"},
+				commonPrefix + " -s dist-upgrade": {out: sampleRealDebian12APTSim},
+			},
+		}
+		facts := shared.HealthFacts{OSFamily: "debian", Errors: map[string]string{}}
+		collectPatchFactsWithOptions(context.Background(), env, &facts, nil, func(k string, err error) {
+			facts.Errors[k] = err.Error()
+		})
+		if facts.Patches.IndexRefreshDisabled || !facts.Patches.IndexRefreshAttempted {
+			t.Fatalf("nil options must refresh per 24h rule and keep IndexRefreshDisabled=false: %+v", facts.Patches)
+		}
+	})
+
+	t.Run("DesiredState signature covers HealthScan SkipIndexRefresh across Job StateRaw", func(t *testing.T) {
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := shared.DesiredState{
+			Revision:        4,
+			ProtocolVersion: 1,
+			HealthScan:      &shared.HealthScanOptions{SkipIndexRefresh: true},
+		}
+		state.Signature = shared.SignDesiredState(priv, state)
+
+		wireJob, err := json.Marshal(shared.Job{
+			ID:           "job-1",
+			ServerID:     "srv-1",
+			Kind:         "health.scan",
+			FencingToken: "fence-1",
+			State:        state,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded shared.Job
+		if err := json.Unmarshal(wireJob, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.State.HealthScan == nil || !decoded.State.HealthScan.SkipIndexRefresh {
+			t.Fatalf("expected decoded HealthScan.SkipIndexRefresh=true, got %+v", decoded.State.HealthScan)
+		}
+		if err := shared.VerifyDesiredStateRaw(pub, decoded.StateRaw); err != nil {
+			t.Fatalf("valid signed StateRaw rejected: %v", err)
+		}
+
+		// Tampering skipIndexRefresh in StateRaw must invalidate signature!
+		tampered := bytes.Replace(decoded.StateRaw, []byte(`"skipIndexRefresh":true`), []byte(`"skipIndexRefresh":false`), 1)
+		if bytes.Equal(tampered, decoded.StateRaw) {
+			t.Fatalf("failed to construct tampered StateRaw from %s", string(decoded.StateRaw))
+		}
+		if err := shared.VerifyDesiredStateRaw(pub, tampered); err == nil {
+			t.Fatalf("tampered skipIndexRefresh unexpectedly passed signature verification")
 		}
 	})
 }

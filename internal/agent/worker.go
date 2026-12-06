@@ -254,7 +254,7 @@ func Run(ctx context.Context) error {
 
 	executeAndReportJob := func(job shared.Job) (bool, error) {
 		if job.Kind == "health.scan" {
-			facts, err := QueryHealthScan()
+			facts, err := QueryHealthScan(job)
 			if err != nil {
 				result := shared.AgentReport{
 					JobID:        job.ID,

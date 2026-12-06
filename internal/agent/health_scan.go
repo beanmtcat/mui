@@ -76,6 +76,10 @@ type healthEnv interface {
 }
 
 func collectHealthFacts(parent context.Context, env healthEnv) shared.HealthFacts {
+	return collectHealthFactsWithOptions(parent, env, nil)
+}
+
+func collectHealthFactsWithOptions(parent context.Context, env healthEnv, opts *shared.HealthScanOptions) shared.HealthFacts {
 	ctx, cancel := context.WithTimeout(parent, healthScanTotalTimeout)
 	defer cancel()
 
@@ -122,7 +126,7 @@ func collectHealthFacts(parent context.Context, env healthEnv) shared.HealthFact
 	collectSystemFacts(ctx, env, &facts, recordErr)
 
 	// 6. OS patch status, reboot state, auto-updates, and index freshness.
-	collectPatchFacts(ctx, env, &facts, recordErr)
+	collectPatchFactsWithOptions(ctx, env, &facts, opts, recordErr)
 
 	if len(facts.Errors) == 0 {
 		facts.Errors = nil

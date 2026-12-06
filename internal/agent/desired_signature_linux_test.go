@@ -31,4 +31,19 @@ func TestPinnedPanelKeyRefusesUnsignedState(t *testing.T) {
 	if err := verifyDesiredSignatureWith(pub, signed, nil); err == nil {
 		t.Fatal("a modified state passed verification")
 	}
+
+	healthState := shared.DesiredState{
+		Revision:        2,
+		ProtocolVersion: 1,
+		HealthScan:      &shared.HealthScanOptions{SkipIndexRefresh: true},
+	}
+	healthSigned := healthState
+	healthSigned.Signature = shared.SignDesiredState(priv, healthState)
+	if err := verifyDesiredSignatureWith(pub, healthSigned, nil); err != nil {
+		t.Fatalf("signed health.scan state rejected: %v", err)
+	}
+	healthSigned.HealthScan = &shared.HealthScanOptions{SkipIndexRefresh: false}
+	if err := verifyDesiredSignatureWith(pub, healthSigned, nil); err == nil {
+		t.Fatal("tampered health.scan SkipIndexRefresh passed signature verification")
+	}
 }

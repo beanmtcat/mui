@@ -188,8 +188,11 @@ func handleHelper(conn net.Conn) {
 		report := helperIDS().Poll()
 		resp.IDS = &report
 	case "health.scan":
-		facts := runHealthScan()
-		resp.Health = &facts
+		var facts shared.HealthFacts
+		facts, err = runHealthScan(req.State, req.StateRaw)
+		if err == nil {
+			resp.Health = &facts
+		}
 	case "ufw.init":
 		err = initUFW()
 	case "ufw.confirm":
@@ -334,8 +337,8 @@ func QueryIDSPoll() (shared.IDSReport, error) {
 	return *resp.IDS, nil
 }
 
-func QueryHealthScan() (shared.HealthFacts, error) {
-	resp, err := callHelper("health.scan", shared.DesiredState{})
+func QueryHealthScan(job shared.Job) (shared.HealthFacts, error) {
+	resp, err := callHelperRaw("health.scan", job.State, job.StateRaw)
 	if err != nil {
 		return shared.HealthFacts{}, err
 	}

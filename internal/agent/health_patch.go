@@ -46,27 +46,35 @@ var (
 )
 
 func collectPatchFacts(ctx context.Context, env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) {
+	collectPatchFactsWithOptions(ctx, env, facts, nil, recordErr)
+}
+
+func collectPatchFactsWithOptions(ctx context.Context, env healthEnv, facts *shared.HealthFacts, opts *shared.HealthScanOptions, recordErr func(string, error)) {
 	pf := &shared.HealthPatchFacts{}
 	facts.Patches = pf
+	skipRefresh := opts != nil && opts.SkipIndexRefresh
 
 	switch {
 	case facts.OSFamily == "alpine":
-		collectAPKPatchFacts(ctx, env, pf, recordErr)
+		collectAPKPatchFacts(ctx, env, pf, skipRefresh, recordErr)
 	case facts.OSFamily == "debian" || facts.OSFamily == "ubuntu":
-		collectAPTPatchFacts(ctx, env, pf, recordErr)
+		collectAPTPatchFacts(ctx, env, pf, skipRefresh, recordErr)
 	default:
 		if _, err := env.LookPath("apt-get"); err == nil {
-			collectAPTPatchFacts(ctx, env, pf, recordErr)
+			collectAPTPatchFacts(ctx, env, pf, skipRefresh, recordErr)
 		} else if _, err := env.LookPath("apk"); err == nil {
-			collectAPKPatchFacts(ctx, env, pf, recordErr)
+			collectAPKPatchFacts(ctx, env, pf, skipRefresh, recordErr)
 		} else {
 			pf.PackageManager = "unknown"
 		}
 	}
 }
 
-func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthPatchFacts, recordErr func(string, error)) {
+func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthPatchFacts, skipRefresh bool, recordErr func(string, error)) {
 	pf.PackageManager = "apt"
+	if skipRefresh {
+		pf.IndexRefreshDisabled = true
+	}
 
 	aptGetBin, err := env.LookPath("apt-get")
 	if err != nil {
@@ -106,7 +114,7 @@ func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 		}
 
 		listsEmpty := !dirHasRegularIndexFiles(env, aptListsDir)
-		needRefresh := pf.IndexRefreshedAt == nil || listsEmpty || env.Now().Sub(*pf.IndexRefreshedAt) >= healthIndexRefreshInterval
+		needRefresh := !skipRefresh && (pf.IndexRefreshedAt == nil || listsEmpty || env.Now().Sub(*pf.IndexRefreshedAt) >= healthIndexRefreshInterval)
 		if needRefresh {
 			pf.IndexRefreshAttempted = true
 			updateArgs := append(append([]string(nil), commonArgs...), "update")
@@ -120,7 +128,7 @@ func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 			}
 		}
 
-		if pf.IndexRefreshedAt != nil && !listsEmpty {
+		if !listsEmpty && (pf.IndexRefreshedAt != nil || skipRefresh) {
 			simArgs := append(append([]string(nil), commonArgs...), "-s", "dist-upgrade")
 			simOut, serr := env.RunWithOptions(ctx, healthScanCommandTimeout, aptEnv, aptGetBin, simArgs...)
 			if serr != nil {
@@ -129,6 +137,24 @@ func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 				updates := parseAPTSimulate(simOut)
 				applyParsedUpdates(pf, updates)
 			}
+		} else if skipRefresh && dirHasRegularIndexFiles(env, "/var/lib/apt/lists") {
+			// Helper's isolated index has never been refreshed yet; simulate read-only
+			// against the host's existing /var/lib/apt/lists without touching network or host state.
+			sysSimArgs := []string{
+				"-o", "Dir::Cache=" + aptCacheDir,
+				"-o", "Dir::Cache::pkgcache=",
+				"-o", "Dir::Cache::srcpkgcache=",
+				"-s", "dist-upgrade",
+			}
+			simOut, serr := env.RunWithOptions(ctx, healthScanCommandTimeout, aptEnv, aptGetBin, sysSimArgs...)
+			if serr != nil {
+				recordErr("patch_sim", serr)
+			} else {
+				updates := parseAPTSimulate(simOut)
+				applyParsedUpdates(pf, updates)
+			}
+		} else if skipRefresh {
+			recordErr("patch_sim", errors.New("已关闭刷新软件源且本地无可用索引，无法模拟升级"))
 		} else if pf.IndexRefreshError != "" {
 			recordErr("patch_sim", errors.New("软件源索引从未成功刷新: "+pf.IndexRefreshError))
 		} else {
@@ -260,8 +286,11 @@ func collectAPTAutoUpdateFacts(ctx context.Context, env healthEnv, pf *shared.He
 	}
 }
 
-func collectAPKPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthPatchFacts, recordErr func(string, error)) {
+func collectAPKPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthPatchFacts, skipRefresh bool, recordErr func(string, error)) {
 	pf.PackageManager = "apk"
+	if skipRefresh {
+		pf.IndexRefreshDisabled = true
+	}
 
 	apkBin, err := env.LookPath("apk")
 	if err != nil {
@@ -287,7 +316,7 @@ func collectAPKPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 		recordErr("patch_sim", fmt.Errorf("初始化独立 apk 缓存目录失败: %w", err))
 	} else if !pf.Locked {
 		cacheEmpty := !dirHasRegularIndexFiles(env, apkCacheDir)
-		needRefresh := pf.IndexRefreshedAt == nil || cacheEmpty || env.Now().Sub(*pf.IndexRefreshedAt) >= healthIndexRefreshInterval
+		needRefresh := !skipRefresh && (pf.IndexRefreshedAt == nil || cacheEmpty || env.Now().Sub(*pf.IndexRefreshedAt) >= healthIndexRefreshInterval)
 		if needRefresh {
 			pf.IndexRefreshAttempted = true
 			out, uerr := env.Run(ctx, apkBin, "--cache-dir", apkCacheDir, "update")
@@ -307,8 +336,25 @@ func collectAPKPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 		}
 
 		if !pf.Locked {
-			if pf.IndexRefreshedAt != nil && !cacheEmpty {
-				simOut, serr := env.Run(ctx, apkBin, "--cache-dir", apkCacheDir, "upgrade", "--simulate")
+			if !cacheEmpty && (pf.IndexRefreshedAt != nil || skipRefresh) {
+				simArgs := []string{"--cache-dir", apkCacheDir, "upgrade", "--simulate"}
+				if skipRefresh {
+					simArgs = append([]string{"--no-network"}, simArgs...)
+				}
+				simOut, serr := env.Run(ctx, apkBin, simArgs...)
+				if serr != nil {
+					if isAPKLockError(simOut, serr) {
+						pf.Locked = true
+						pf.LockDetail = apkDBLockPath
+					} else {
+						recordErr("patch_sim", serr)
+					}
+				} else {
+					updates := parseAPKUpgradeSimulate(simOut)
+					applyParsedUpdates(pf, updates)
+				}
+			} else if skipRefresh {
+				simOut, serr := env.Run(ctx, apkBin, "--no-network", "upgrade", "--simulate")
 				if serr != nil {
 					if isAPKLockError(simOut, serr) {
 						pf.Locked = true

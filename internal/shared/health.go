@@ -164,6 +164,7 @@ type HealthPatchFacts struct {
 	LockDetail            string                `json:"lockDetail,omitempty"`
 	IndexRefreshedAt      *time.Time            `json:"indexRefreshedAt,omitempty"`
 	IndexRefreshAttempted bool                  `json:"indexRefreshAttempted,omitempty"`
+	IndexRefreshDisabled  bool                  `json:"indexRefreshDisabled,omitempty"`
 	IndexRefreshError     string                `json:"indexRefreshError,omitempty"`
 	Simulated             bool                  `json:"simulated,omitempty"`
 	TotalUpdates          int                   `json:"totalUpdates,omitempty"`
@@ -258,6 +259,47 @@ type HealthScanUpload struct {
 	Facts        HealthFacts `json:"facts"`
 }
 
+// HealthScanOptions carries optional per-scan panel settings passed inside
+// DesiredState for health.scan operations.
+type HealthScanOptions struct {
+	SkipIndexRefresh bool `json:"skipIndexRefresh,omitempty"`
+}
+
+// HealthRiskyPort defines one high-risk service port monitored by net.risky_service.
+type HealthRiskyPort struct {
+	Port int    `json:"port"`
+	Name string `json:"name"`
+}
+
+// HealthSettings stores panel-wide health check configuration.
+type HealthSettings struct {
+	RefreshIndex bool              `json:"refreshIndex"`
+	RiskyPorts   []HealthRiskyPort `json:"riskyPorts"`
+}
+
+// HealthSettingsResponse is returned by GET/PUT /api/settings/health.
+type HealthSettingsResponse struct {
+	RefreshIndex      bool              `json:"refreshIndex"`
+	RiskyPorts        []HealthRiskyPort `json:"riskyPorts"`
+	DefaultRiskyPorts []HealthRiskyPort `json:"defaultRiskyPorts"`
+}
+
+// HealthIgnoreInfo describes an ignore rule attached to a health check item.
+type HealthIgnoreInfo struct {
+	Reason    string    `json:"reason"`
+	Severity  string    `json:"severity,omitempty"`
+	Until     time.Time `json:"until"`
+	CreatedBy string    `json:"createdBy"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// HealthLoginUserFinding describes one out-of-baseline interactive login account.
+type HealthLoginUserFinding struct {
+	Name  string `json:"name"`
+	UID   int    `json:"uid"`
+	Shell string `json:"shell"`
+}
+
 // HealthCounts summarizes check statuses and failure severities for a server.
 type HealthCounts struct {
 	Critical int `json:"critical"`
@@ -268,6 +310,7 @@ type HealthCounts struct {
 	Pass     int `json:"pass"`
 	Unknown  int `json:"unknown"`
 	NA       int `json:"na"`
+	Ignored  int `json:"ignored"`
 	Total    int `json:"total"`
 }
 
@@ -305,12 +348,16 @@ type HealthCheckResult struct {
 	Packages      []HealthPackageUpdate `json:"packages,omitempty"`
 	PackagesTotal int                   `json:"packagesTotal,omitempty"`
 	RebootDays    *int                  `json:"rebootDays,omitempty"`
-	SSHKeys                        []HealthSSHKeyFinding   `json:"sshKeys,omitempty"`
-	SSHKeyIncompleteFiles          []HealthSSHKeyFileIssue `json:"sshKeyIncompleteFiles,omitempty"`
-	SSHKeyIncompleteFilesTruncated bool                    `json:"sshKeyIncompleteFilesTruncated,omitempty"`
-	SSHKeysTotal                   int                     `json:"sshKeysTotal,omitempty"`
-	SSHKeysTruncated               bool                    `json:"sshKeysTruncated,omitempty"`
-	FirstFailedAt                  *time.Time              `json:"firstFailedAt,omitempty"`
+	SSHKeys                        []HealthSSHKeyFinding    `json:"sshKeys,omitempty"`
+	SSHKeyIncompleteFiles          []HealthSSHKeyFileIssue  `json:"sshKeyIncompleteFiles,omitempty"`
+	SSHKeyIncompleteFilesTruncated bool                     `json:"sshKeyIncompleteFilesTruncated,omitempty"`
+	SSHKeysTotal                   int                      `json:"sshKeysTotal,omitempty"`
+	SSHKeysTruncated               bool                     `json:"sshKeysTruncated,omitempty"`
+	NewLoginUsers                  []HealthLoginUserFinding `json:"newLoginUsers,omitempty"`
+	FirstFailedAt                  *time.Time               `json:"firstFailedAt,omitempty"`
+	Ignored                        bool                     `json:"ignored,omitempty"`
+	Ignore                         *HealthIgnoreInfo        `json:"ignore,omitempty"`
+	IgnoreExpiredBySeverity        bool                     `json:"ignoreExpiredBySeverity,omitempty"`
 }
 
 // HealthScanRef describes an in-flight or most recently failed health.scan job.
@@ -333,6 +380,39 @@ type ServerHealthSummary struct {
 	AgentVersion      string         `json:"agentVersion,omitempty"`
 	IncompleteReason  string         `json:"incompleteReason,omitempty"`
 	ActiveScan        *HealthScanRef `json:"activeScan,omitempty"`
+}
+
+// HealthBatchSkippedItem explains why a server was skipped in a batch scan.
+type HealthBatchSkippedItem struct {
+	ServerID   string `json:"serverId"`
+	ServerName string `json:"serverName,omitempty"`
+	Reason     string `json:"reason"`
+}
+
+// HealthBatchStatus summarizes progress of a batch health scan.
+type HealthBatchStatus struct {
+	BatchID      string                   `json:"batchId"`
+	Total        int                      `json:"total"`
+	Done         int                      `json:"done"`
+	Failed       int                      `json:"failed"`
+	Skipped      int                      `json:"skipped,omitempty"`
+	Running      int                      `json:"running"`
+	Waiting      int                      `json:"waiting"`
+	SkippedItems []HealthBatchSkippedItem `json:"skippedItems,omitempty"`
+}
+
+// HealthBatchScanResponse is returned by POST /api/health/scan.
+type HealthBatchScanResponse struct {
+	BatchID string                   `json:"batchId"`
+	Queued  []string                 `json:"queued"`
+	Skipped []HealthBatchSkippedItem `json:"skipped"`
+	Batch   *HealthBatchStatus       `json:"batch,omitempty"`
+}
+
+// HealthOverviewResponse is returned by GET /api/health.
+type HealthOverviewResponse struct {
+	Servers []ServerHealthSummary `json:"servers"`
+	Batch   *HealthBatchStatus    `json:"batch,omitempty"`
 }
 
 // ServerHealthReport is returned by GET /api/servers/{id}/health.

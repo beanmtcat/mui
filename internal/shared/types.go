@@ -549,7 +549,8 @@ type DesiredState struct {
 	Forwards          []ForwardRule  `json:"forwards"`
 	// HostRules are the rule lines (as `ufw status numbered` prints them,
 	// without the number) a "ufw.delete" job removes, each on its own.
-	HostRules []string `json:"hostRules,omitempty"`
+	HostRules  []string           `json:"hostRules,omitempty"`
+	HealthScan *HealthScanOptions `json:"healthScan,omitempty"`
 }
 
 type Job struct {

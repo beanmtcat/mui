@@ -156,9 +156,12 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func runHealthScan() shared.HealthFacts {
+func runHealthScan(state shared.DesiredState, raw []byte) (shared.HealthFacts, error) {
+	if err := verifyDesiredSignature(state, raw); err != nil {
+		return shared.HealthFacts{}, err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), healthScanTotalTimeout)
 	defer cancel()
 	env := newLinuxHealthEnv(ctx)
-	return collectHealthFacts(ctx, env)
+	return collectHealthFactsWithOptions(ctx, env, state.HealthScan), nil
 }
