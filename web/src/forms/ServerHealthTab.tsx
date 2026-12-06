@@ -451,7 +451,9 @@ export default function ServerHealthTab({
                         <strong>{c.title}</strong>
                         <code className="healthCheckId mono">{c.id}</code>
                       </div>
-                      <p>{c.summary}{c.actual ? `：${c.actual}` : ""}</p>
+                      <p>{c.summary}</p>
+                      {c.risk && <p className="hint">{c.risk}</p>}
+                      {c.actual && <p className="mono hint">{c.actual}</p>}
                     </li>
                   ))}
                 </ul>

@@ -11,7 +11,59 @@ import (
 	"mui/internal/shared"
 )
 
-const sshHardeningDropInPath = "/etc/ssh/sshd_config.d/00-mui-hardening.conf"
+const (
+	sshHardeningDropInPath = "/etc/ssh/sshd_config.d/00-mui-hardening.conf"
+	sshPrivsepDirErrSubstr = "missing privilege separation directory"
+	sshNotStartedReason    = "SSH 服务尚未启动"
+	sshNotStartedSummary   = "SSH 服务尚未启动，暂时无法读取生效配置"
+	sshNotStartedHint      = "系统使用按需启动的 SSH（如 Ubuntu 24.04 的 ssh.socket），开机后尚未有 SSH 连接时 sshd 还没运行。建立一次 SSH 连接后再点「立即体检」即可。"
+)
+
+func isSSHPrivsepDirError(errMsg string) bool {
+	return strings.Contains(strings.ToLower(errMsg), sshPrivsepDirErrSubstr)
+}
+
+// isSSHServiceNotStarted reports whether facts.Errors["ssh"] or
+// facts.Errors["ssh_root"] indicates sshd -T failed because a socket-activated
+// sshd (such as Ubuntu 24.04 ssh.socket) has not started yet.
+func isSSHServiceNotStarted(facts shared.HealthFacts) bool {
+	return isSSHPrivsepDirError(facts.Errors["ssh"]) || isSSHPrivsepDirError(facts.Errors["ssh_root"])
+}
+
+func isSSHNotStartedUnknownCheck(c shared.HealthCheckResult) bool {
+	if c.Status != shared.HealthStatusUnknown || c.Category != shared.HealthCategorySSH {
+		return false
+	}
+	return c.Summary == sshNotStartedSummary || isSSHPrivsepDirError(c.Actual)
+}
+
+// applySSHCollectError populates res and returns true when SSH config
+// collection failed. When checkRoot is true, facts.Errors["ssh_root"] is
+// checked before facts.Errors["ssh"].
+func applySSHCollectError(res *shared.HealthCheckResult, facts shared.HealthFacts, checkRoot bool) bool {
+	var errMsg, defaultSummary string
+	if checkRoot && facts.Errors["ssh_root"] != "" {
+		errMsg = facts.Errors["ssh_root"]
+		defaultSummary = "无法读取 root 生效的 SSH 配置（Match 块）"
+	} else if facts.Errors["ssh"] != "" {
+		errMsg = facts.Errors["ssh"]
+		defaultSummary = "无法读取 SSH 生效配置"
+	} else {
+		return false
+	}
+
+	res.Status = shared.HealthStatusUnknown
+	res.Actual = errMsg
+	if isSSHServiceNotStarted(facts) && isSSHPrivsepDirError(errMsg) {
+		res.Summary = sshNotStartedSummary
+		res.Risk = sshNotStartedHint
+		res.Remediation = nil
+		res.SSHWarning = false
+	} else {
+		res.Summary = defaultSummary
+	}
+	return true
+}
 
 func buildSSHRemediation(directiveLines, sshdTestArgs, verifyPattern string) *shared.HealthRemediation {
 	testCmd := "sshd -T"
@@ -107,12 +159,16 @@ func evaluateHealthChecks(facts shared.HealthFacts, ctx healthEvalContext) ([]sh
 //     failure is present, the server is marked "incomplete" instead of "good".
 func computeHealthGrade(checks []shared.HealthCheckResult) (grade string, counts shared.HealthCounts, incompleteReason string) {
 	counts.Total = len(checks)
+	sshNotStartedUnknown := 0
 	for _, c := range checks {
 		switch c.Status {
 		case shared.HealthStatusPass:
 			counts.Pass++
 		case shared.HealthStatusUnknown:
 			counts.Unknown++
+			if isSSHNotStartedUnknownCheck(c) {
+				sshNotStartedUnknown++
+			}
 		case shared.HealthStatusNA:
 			counts.NA++
 		case shared.HealthStatusFail:
@@ -142,7 +198,11 @@ func computeHealthGrade(checks []shared.HealthCheckResult) (grade string, counts
 		applicable := counts.Total - counts.NA
 		if applicable <= 0 || counts.Unknown*3 > applicable {
 			grade = shared.HealthGradeIncomplete
-			incompleteReason = fmt.Sprintf("共有 %d / %d 项检查未能获取有效结果（超过三分之一），请检查宿主机日志或重试体检", counts.Unknown, applicable)
+			if applicable > 0 && sshNotStartedUnknown > 0 && (counts.Unknown-sshNotStartedUnknown)*3 <= applicable {
+				incompleteReason = sshNotStartedReason
+			} else {
+				incompleteReason = fmt.Sprintf("共有 %d / %d 项检查未能获取有效结果（超过三分之一），请检查宿主机日志或重试体检", counts.Unknown, applicable)
+			}
 		} else {
 			grade = shared.HealthGradeGood
 		}
@@ -177,10 +237,7 @@ func evalSSHEmptyPassword(facts shared.HealthFacts) shared.HealthCheckResult {
 		Severity:   shared.HealthSeverityCritical,
 		SSHWarning: true,
 	}
-	if errMsg := facts.Errors["ssh"]; errMsg != "" {
-		res.Status = shared.HealthStatusUnknown
-		res.Summary = "无法读取 SSH 生效配置"
-		res.Actual = errMsg
+	if applySSHCollectError(&res, facts, false) {
 		return res
 	}
 	if facts.SSH == nil {
@@ -222,16 +279,7 @@ func evalSSHRootPassword(facts shared.HealthFacts) shared.HealthCheckResult {
 		Severity:   shared.HealthSeverityHigh,
 		SSHWarning: true,
 	}
-	if errMsg := facts.Errors["ssh_root"]; errMsg != "" {
-		res.Status = shared.HealthStatusUnknown
-		res.Summary = "无法读取 root 生效的 SSH 配置（Match 块）"
-		res.Actual = errMsg
-		return res
-	}
-	if errMsg := facts.Errors["ssh"]; errMsg != "" {
-		res.Status = shared.HealthStatusUnknown
-		res.Summary = "无法读取 SSH 生效配置"
-		res.Actual = errMsg
+	if applySSHCollectError(&res, facts, true) {
 		return res
 	}
 	if facts.SSH == nil || len(facts.SSH.Root) == 0 {
@@ -276,10 +324,7 @@ func evalSSHPasswordAuth(facts shared.HealthFacts, ctx healthEvalContext) shared
 		Severity:   shared.HealthSeverityMedium,
 		SSHWarning: true,
 	}
-	if errMsg := facts.Errors["ssh"]; errMsg != "" {
-		res.Status = shared.HealthStatusUnknown
-		res.Summary = "无法读取 SSH 生效配置"
-		res.Actual = errMsg
+	if applySSHCollectError(&res, facts, false) {
 		return res
 	}
 	if facts.SSH == nil || len(facts.SSH.Global) == 0 {
@@ -333,10 +378,7 @@ func evalSSHWeakCrypto(facts shared.HealthFacts) shared.HealthCheckResult {
 		Severity:   shared.HealthSeverityLow,
 		SSHWarning: true,
 	}
-	if errMsg := facts.Errors["ssh"]; errMsg != "" {
-		res.Status = shared.HealthStatusUnknown
-		res.Summary = "无法读取 SSH 生效配置"
-		res.Actual = errMsg
+	if applySSHCollectError(&res, facts, false) {
 		return res
 	}
 	if facts.SSH == nil || len(facts.SSH.Global) == 0 {
@@ -395,10 +437,7 @@ func evalSSHMaxAuthTries(facts shared.HealthFacts) shared.HealthCheckResult {
 		Severity:   shared.HealthSeverityLow,
 		SSHWarning: true,
 	}
-	if errMsg := facts.Errors["ssh"]; errMsg != "" {
-		res.Status = shared.HealthStatusUnknown
-		res.Summary = "无法读取 SSH 生效配置"
-		res.Actual = errMsg
+	if applySSHCollectError(&res, facts, false) {
 		return res
 	}
 	if facts.SSH == nil {

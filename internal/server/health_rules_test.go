@@ -481,3 +481,211 @@ func TestSSHRemediationCommandsUse00DropInAppendAndVerify(t *testing.T) {
 	}
 }
 
+func TestSSHNotStartedPrivilegeSeparationHint(t *testing.T) {
+	// Constructed from OpenSSH sshd.c:
+	//   fatal("Missing privilege separation directory: %s", _PATH_PRIVSEP_CHROOT_DIR);
+	// on Debian/Ubuntu (_PATH_PRIVSEP_CHROOT_DIR = "/run/sshd"), wrapped by Agent's
+	// runFixedCommand ("<cmd>: exit status 255: <stderr>").
+	const openSSHPrivsepErr = "sshd: exit status 255: Missing privilege separation directory: /run/sshd"
+	const openSSHPrivsepErrUpper = "sshd: exit status 255: MISSING PRIVILEGE SEPARATION DIRECTORY: /run/sshd"
+	const wantSummary = "SSH 服务尚未启动，暂时无法读取生效配置"
+	const wantHint = "系统使用按需启动的 SSH（如 Ubuntu 24.04 的 ssh.socket），开机后尚未有 SSH 连接时 sshd 还没运行。建立一次 SSH 连接后再点「立即体检」即可。"
+
+	baseHealthyFacts := func() shared.HealthFacts {
+		return shared.HealthFacts{
+			Accounts: &shared.HealthAccountFacts{
+				PasswdRead:       true,
+				ShadowRead:       true,
+				SudoersChecked:   true,
+				SudoersInstalled: true,
+				Users:            []shared.HealthPasswdUser{{Name: "root", UID: 0, Shell: "/bin/bash", IsRoot: true}},
+			},
+			Exposure: &shared.HealthExposureFacts{
+				UFWInstalled:       true,
+				UFWStatus:          "active",
+				UFWDefaultIncoming: "deny",
+				ListenersChecked:   true,
+			},
+			System: &shared.HealthSystemFacts{
+				TimeSyncMethod:   "timedatectl",
+				TimeSynchronized: boolPtr(true),
+			},
+		}
+	}
+	baseCtx := healthEvalContext{
+		Server:              shared.Server{FirewallMode: "ufw"},
+		AgentVersion:        "0.6.37",
+		PanelReleaseVersion: "0.6.37",
+	}
+	sshIDs := []string{
+		"ssh.empty_password",
+		"ssh.root_password",
+		"ssh.password_auth",
+		"ssh.weak_crypto",
+		"ssh.max_auth_tries",
+	}
+
+	for _, tc := range []struct {
+		name   string
+		errMsg string
+	}{
+		{name: "standard case", errMsg: openSSHPrivsepErr},
+		{name: "case insensitive", errMsg: openSSHPrivsepErrUpper},
+	} {
+		t.Run("ssh error "+tc.name, func(t *testing.T) {
+			facts := baseHealthyFacts()
+			facts.Errors = map[string]string{"ssh": tc.errMsg}
+			if !isSSHServiceNotStarted(facts) {
+				t.Fatalf("expected isSSHServiceNotStarted=true for %q", tc.errMsg)
+			}
+
+			results, _ := evaluateHealthChecks(facts, baseCtx)
+			byID := make(map[string]shared.HealthCheckResult, len(results))
+			for _, r := range results {
+				byID[r.ID] = r
+			}
+			for _, id := range sshIDs {
+				c, ok := byID[id]
+				if !ok {
+					t.Fatalf("missing check %s", id)
+				}
+				if c.Status != shared.HealthStatusUnknown {
+					t.Fatalf("%s: want status=unknown, got %q", id, c.Status)
+				}
+				if c.Summary != wantSummary {
+					t.Fatalf("%s: summary=%q, want %q", id, c.Summary, wantSummary)
+				}
+				if c.Actual != tc.errMsg {
+					t.Fatalf("%s: actual=%q, want %q", id, c.Actual, tc.errMsg)
+				}
+				if c.Risk != wantHint {
+					t.Fatalf("%s: risk=%q, want %q", id, c.Risk, wantHint)
+				}
+				if c.Remediation != nil {
+					t.Fatalf("%s: expected nil remediation, got %+v", id, c.Remediation)
+				}
+				if c.SSHWarning {
+					t.Fatalf("%s: expected SSHWarning=false", id)
+				}
+			}
+
+			grade, counts, reason := computeHealthGrade(results)
+			if grade != shared.HealthGradeIncomplete {
+				t.Fatalf("want grade=incomplete, got %q (counts=%+v)", grade, counts)
+			}
+			if counts.Unknown != 5 {
+				t.Fatalf("want 5 unknown checks, got %+v", counts)
+			}
+			if reason != "SSH 服务尚未启动" {
+				t.Fatalf("incompleteReason=%q, want %q", reason, "SSH 服务尚未启动")
+			}
+		})
+	}
+
+	t.Run("only ssh_root error affects ssh.root_password only", func(t *testing.T) {
+		facts := baseHealthyFacts()
+		facts.SSH = &shared.HealthSSHFacts{
+			Installed: true,
+			Global: map[string]string{
+				"permitemptypasswords":         "no",
+				"passwordauthentication":       "no",
+				"kbdinteractiveauthentication": "no",
+				"ciphers":                      "chacha20-poly1305@openssh.com",
+				"kexalgorithms":                "curve25519-sha256",
+				"macs":                         "hmac-sha2-256-etm@openssh.com",
+				"maxauthtries":                 "4",
+			},
+		}
+		facts.Errors = map[string]string{"ssh_root": openSSHPrivsepErr}
+		if !isSSHServiceNotStarted(facts) {
+			t.Fatalf("expected isSSHServiceNotStarted=true when ssh_root fails with privsep error")
+		}
+
+		results, _ := evaluateHealthChecks(facts, baseCtx)
+		byID := make(map[string]shared.HealthCheckResult, len(results))
+		for _, r := range results {
+			byID[r.ID] = r
+		}
+
+		rootCheck := byID["ssh.root_password"]
+		if rootCheck.Status != shared.HealthStatusUnknown ||
+			rootCheck.Summary != wantSummary ||
+			rootCheck.Actual != openSSHPrivsepErr ||
+			rootCheck.Risk != wantHint ||
+			rootCheck.Remediation != nil ||
+			rootCheck.SSHWarning {
+			t.Fatalf("unexpected ssh.root_password result: %+v", rootCheck)
+		}
+
+		for _, id := range []string{"ssh.empty_password", "ssh.password_auth", "ssh.weak_crypto", "ssh.max_auth_tries"} {
+			if byID[id].Status != shared.HealthStatusPass {
+				t.Fatalf("%s should remain pass when only ssh_root errored, got %+v", id, byID[id])
+			}
+		}
+
+		grade, _, _ := computeHealthGrade(results)
+		if grade != shared.HealthGradeGood {
+			t.Fatalf("only 1/13 unknown should keep grade=good, got %q", grade)
+		}
+	})
+
+	t.Run("other ssh errors keep existing behavior", func(t *testing.T) {
+		const timeoutErr = "sshd 超时（20s）"
+		facts := baseHealthyFacts()
+		facts.Errors = map[string]string{"ssh": timeoutErr}
+		if isSSHServiceNotStarted(facts) {
+			t.Fatalf("expected isSSHServiceNotStarted=false for timeout")
+		}
+
+		results, _ := evaluateHealthChecks(facts, baseCtx)
+		byID := make(map[string]shared.HealthCheckResult, len(results))
+		for _, r := range results {
+			byID[r.ID] = r
+		}
+		for _, id := range sshIDs {
+			c := byID[id]
+			if c.Status != shared.HealthStatusUnknown {
+				t.Fatalf("%s: want unknown, got %q", id, c.Status)
+			}
+			if c.Summary != "无法读取 SSH 生效配置" {
+				t.Fatalf("%s: summary=%q, want existing default", id, c.Summary)
+			}
+			if c.Actual != timeoutErr {
+				t.Fatalf("%s: actual=%q, want %q", id, c.Actual, timeoutErr)
+			}
+			if c.Risk != "" {
+				t.Fatalf("%s: expected empty risk on timeout, got %q", id, c.Risk)
+			}
+		}
+
+		grade, _, reason := computeHealthGrade(results)
+		if grade != shared.HealthGradeIncomplete {
+			t.Fatalf("want grade=incomplete, got %q", grade)
+		}
+		if reason == "SSH 服务尚未启动" || !strings.Contains(reason, "超过三分之一") {
+			t.Fatalf("timeout incompleteReason should keep generic text, got %q", reason)
+		}
+
+		// Also verify ssh_root non-privsep error keeps original summary.
+		rootTimeout := evalSSHRootPassword(shared.HealthFacts{Errors: map[string]string{"ssh_root": timeoutErr}})
+		if rootTimeout.Status != shared.HealthStatusUnknown ||
+			rootTimeout.Summary != "无法读取 root 生效的 SSH 配置（Match 块）" ||
+			rootTimeout.Actual != timeoutErr ||
+			rootTimeout.Risk != "" {
+			t.Fatalf("unexpected ssh_root timeout result: %+v", rootTimeout)
+		}
+	})
+
+	t.Run("high severity failure still overrides incomplete", func(t *testing.T) {
+		facts := baseHealthyFacts()
+		facts.Errors = map[string]string{"ssh": openSSHPrivsepErr}
+		facts.Exposure.UFWStatus = "inactive"
+		results, _ := evaluateHealthChecks(facts, baseCtx)
+		grade, _, reason := computeHealthGrade(results)
+		if grade != shared.HealthGradeHigh || reason != "" {
+			t.Fatalf("high failure must override incomplete, got grade=%q reason=%q", grade, reason)
+		}
+	})
+}
+
+
