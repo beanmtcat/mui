@@ -35,8 +35,9 @@ func defaultHealthRiskyPorts() []shared.HealthRiskyPort {
 
 func defaultHealthSettings() shared.HealthSettings {
 	return shared.HealthSettings{
-		RefreshIndex: true,
-		RiskyPorts:   defaultHealthRiskyPorts(),
+		RefreshIndex:     true,
+		FetchVersionData: true,
+		RiskyPorts:       defaultHealthRiskyPorts(),
 	}
 }
 
@@ -99,14 +100,18 @@ func (s *Store) loadHealthSettings() (shared.HealthSettings, error) {
 		return cfg, err
 	}
 	var stored struct {
-		RefreshIndex *bool                     `json:"refreshIndex"`
-		RiskyPorts   *[]shared.HealthRiskyPort `json:"riskyPorts"`
+		RefreshIndex     *bool                     `json:"refreshIndex"`
+		FetchVersionData *bool                     `json:"fetchVersionData"`
+		RiskyPorts       *[]shared.HealthRiskyPort `json:"riskyPorts"`
 	}
 	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
 		return defaultHealthSettings(), nil
 	}
 	if stored.RefreshIndex != nil {
 		cfg.RefreshIndex = *stored.RefreshIndex
+	}
+	if stored.FetchVersionData != nil {
+		cfg.FetchVersionData = *stored.FetchVersionData
 	}
 	if stored.RiskyPorts != nil {
 		clean, err := validateHealthRiskyPorts(*stored.RiskyPorts)
@@ -128,15 +133,18 @@ func (s *Store) saveHealthSettings(cfg shared.HealthSettings) error {
 	return err
 }
 
-func toHealthSettingsResponse(cfg shared.HealthSettings) shared.HealthSettingsResponse {
+func (a *App) toHealthSettingsResponse(cfg shared.HealthSettings) shared.HealthSettingsResponse {
 	ports := cfg.RiskyPorts
 	if ports == nil {
 		ports = []shared.HealthRiskyPort{}
 	}
+	vd := a.versionDataStatus(a.healthClockNow(), false, 0)
 	return shared.HealthSettingsResponse{
 		RefreshIndex:      cfg.RefreshIndex,
+		FetchVersionData:  cfg.FetchVersionData,
 		RiskyPorts:        ports,
 		DefaultRiskyPorts: defaultHealthRiskyPorts(),
+		VersionData:       &vd,
 	}
 }
 
@@ -148,14 +156,15 @@ func (a *App) healthSetting(w http.ResponseWriter, r *http.Request) {
 			errorJSON(w, 500, err.Error())
 			return
 		}
-		writeJSON(w, 200, toHealthSettingsResponse(cfg))
+		writeJSON(w, 200, a.toHealthSettingsResponse(cfg))
 		return
 	}
 
 	var in struct {
-		RefreshIndex    *bool                     `json:"refreshIndex"`
-		RiskyPorts      *[]shared.HealthRiskyPort `json:"riskyPorts"`
-		ResetRiskyPorts bool                      `json:"resetRiskyPorts"`
+		RefreshIndex     *bool                     `json:"refreshIndex"`
+		FetchVersionData *bool                     `json:"fetchVersionData"`
+		RiskyPorts       *[]shared.HealthRiskyPort `json:"riskyPorts"`
+		ResetRiskyPorts  bool                      `json:"resetRiskyPorts"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -168,6 +177,9 @@ func (a *App) healthSetting(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.RefreshIndex != nil {
 		cfg.RefreshIndex = *in.RefreshIndex
+	}
+	if in.FetchVersionData != nil {
+		cfg.FetchVersionData = *in.FetchVersionData
 	}
 	if in.ResetRiskyPorts {
 		cfg.RiskyPorts = defaultHealthRiskyPorts()
@@ -185,8 +197,8 @@ func (a *App) healthSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.auditRequest(r, "settings.health", healthSettingsKey, fmt.Sprintf(
-		"refreshIndex=%v riskyPorts=%d resetRiskyPorts=%v",
-		cfg.RefreshIndex, len(cfg.RiskyPorts), in.ResetRiskyPorts,
+		"refreshIndex=%v fetchVersionData=%v riskyPorts=%d resetRiskyPorts=%v",
+		cfg.RefreshIndex, cfg.FetchVersionData, len(cfg.RiskyPorts), in.ResetRiskyPorts,
 	))
-	writeJSON(w, 200, toHealthSettingsResponse(cfg))
+	writeJSON(w, 200, a.toHealthSettingsResponse(cfg))
 }

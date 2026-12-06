@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
@@ -11,6 +12,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -44,11 +46,19 @@ func newTestMui(t *testing.T) *testMui {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { store.DB.Close() })
 	app, err := NewApp(store, "https://mui.example.test")
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Keep unrelated unit tests strictly offline and wait for any background
+	// version-data refresh goroutine before closing the test database.
+	app.versionDataFetchFn = func(_ context.Context, _ trackedVersionProduct, _ time.Time) (productVersionData, error) {
+		return productVersionData{}, errors.New("network disabled in unit test")
+	}
+	t.Cleanup(func() {
+		app.waitVersionDataRefresh()
+		store.DB.Close()
+	})
 	p := &testMui{t: t, store: store, app: app, handler: app.Handler(), fencing: map[string]string{}}
 	code, _, cookie := p.do("POST", "/api/login", map[string]string{"password": testPassword}, nil)
 	if code != 200 || cookie == nil {

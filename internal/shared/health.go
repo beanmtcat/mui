@@ -65,6 +65,12 @@ const (
 	RedisAuthProtected = "protected"
 	RedisAuthRequired  = "auth_required"
 	RedisAuthUnknown   = "unknown"
+
+	SoftwareSupportMaintained   = "maintained"
+	SoftwareSupportExpiringSoon = "expiring_soon"
+	SoftwareSupportEOL          = "eol"
+	SoftwareSupportUnknown      = "unknown"
+	SoftwareSupportNone         = "none"
 )
 
 // DockerAllowedVersionEnvVars lists the ONLY container/image environment
@@ -382,6 +388,11 @@ type HealthSoftwareVersion struct {
 	CandidateVersion  string `json:"candidateVersion,omitempty"`
 	CandidateSecurity bool   `json:"candidateSecurity,omitempty"`
 	CandidatePinned   bool   `json:"candidatePinned,omitempty"`
+	UpstreamLatest    string `json:"upstreamLatest,omitempty"`
+	UpstreamRefOnly   bool   `json:"upstreamRefOnly,omitempty"`
+	SupportStatus     string `json:"supportStatus,omitempty"` // maintained | expiring_soon | eol | unknown | none
+	SupportEOLDate    string `json:"supportEolDate,omitempty"`
+	PatchBehind       bool   `json:"patchBehind,omitempty"`
 	Note              string `json:"note,omitempty"`
 }
 
@@ -427,15 +438,38 @@ type HealthRiskyPort struct {
 
 // HealthSettings stores panel-wide health check configuration.
 type HealthSettings struct {
-	RefreshIndex bool              `json:"refreshIndex"`
-	RiskyPorts   []HealthRiskyPort `json:"riskyPorts"`
+	RefreshIndex     bool              `json:"refreshIndex"`
+	FetchVersionData bool              `json:"fetchVersionData"`
+	RiskyPorts       []HealthRiskyPort `json:"riskyPorts"`
+}
+
+// HealthVersionDataProductStatus describes the cached / built-in status of one tracked version-data product.
+type HealthVersionDataProductStatus struct {
+	Product   string     `json:"product"`
+	Label     string     `json:"label"`
+	Source    string     `json:"source"` // cache | builtin | missing
+	FetchedAt *time.Time `json:"fetchedAt,omitempty"`
+	Error     string     `json:"error,omitempty"`
+	ErrorAt   *time.Time `json:"errorAt,omitempty"`
+}
+
+// HealthVersionDataStatus summarizes online version-data refresh state and per-product cache timestamps.
+type HealthVersionDataStatus struct {
+	Enabled            bool                             `json:"enabled"`
+	Refreshing         bool                             `json:"refreshing"`
+	Started            bool                             `json:"started,omitempty"`
+	CooldownSeconds    int                              `json:"cooldownSeconds,omitempty"`
+	BuiltinGeneratedAt string                           `json:"builtinGeneratedAt,omitempty"`
+	Products           []HealthVersionDataProductStatus `json:"products"`
 }
 
 // HealthSettingsResponse is returned by GET/PUT /api/settings/health.
 type HealthSettingsResponse struct {
-	RefreshIndex      bool              `json:"refreshIndex"`
-	RiskyPorts        []HealthRiskyPort `json:"riskyPorts"`
-	DefaultRiskyPorts []HealthRiskyPort `json:"defaultRiskyPorts"`
+	RefreshIndex      bool                     `json:"refreshIndex"`
+	FetchVersionData  bool                     `json:"fetchVersionData"`
+	RiskyPorts        []HealthRiskyPort        `json:"riskyPorts"`
+	DefaultRiskyPorts []HealthRiskyPort        `json:"defaultRiskyPorts"`
+	VersionData       *HealthVersionDataStatus `json:"versionData,omitempty"`
 }
 
 // HealthIgnoreInfo describes an ignore rule attached to a health check item.
@@ -570,19 +604,53 @@ type HealthOverviewResponse struct {
 	Batch   *HealthBatchStatus    `json:"batch,omitempty"`
 }
 
+// HealthFleetSoftwareServer identifies one server running a specific software version.
+type HealthFleetSoftwareServer struct {
+	ServerID   string `json:"serverId"`
+	ServerName string `json:"serverName"`
+}
+
+// HealthFleetSoftwareVersion summarizes one version bucket within a software group.
+type HealthFleetSoftwareVersion struct {
+	Version           string                      `json:"version"`
+	Count             int                         `json:"count"`
+	Servers           []HealthFleetSoftwareServer `json:"servers"`
+	HasSecurityUpdate bool                        `json:"hasSecurityUpdate,omitempty"`
+	EOL               bool                        `json:"eol,omitempty"`
+	PatchBehind       bool                        `json:"patchBehind,omitempty"`
+}
+
+// HealthFleetSoftwareItem groups all observed versions of one software across scanned servers.
+type HealthFleetSoftwareItem struct {
+	Name         string                       `json:"name"`
+	TotalServers int                          `json:"totalServers"`
+	Versions     []HealthFleetSoftwareVersion `json:"versions"`
+}
+
+// HealthFleetSoftwareResponse is returned by GET /api/health/software.
+type HealthFleetSoftwareResponse struct {
+	ScannedServers       int                       `json:"scannedServers"`
+	TotalSupported       int                       `json:"totalSupported"`
+	VersionDataStale     bool                      `json:"versionDataStale,omitempty"`
+	VersionDataUpdatedAt string                    `json:"versionDataUpdatedAt,omitempty"`
+	Items                []HealthFleetSoftwareItem `json:"items"`
+}
+
 // ServerHealthReport is returned by GET /api/servers/{id}/health.
 type ServerHealthReport struct {
-	ServerID          string                  `json:"serverId"`
-	Supported         bool                    `json:"supported"`
-	UnsupportedReason string                  `json:"unsupportedReason,omitempty"`
-	MinAgentVersion   string                  `json:"minAgentVersion"`
-	OSFamily          string                  `json:"osFamily,omitempty"`
-	OSPretty          string                  `json:"osPretty,omitempty"`
-	Grade             string                  `json:"grade"`
-	Counts            HealthCounts            `json:"counts"`
-	IncompleteReason  string                  `json:"incompleteReason,omitempty"`
-	ScannedAt         *time.Time              `json:"scannedAt,omitempty"`
-	AgentVersion      string                  `json:"agentVersion,omitempty"`
+	ServerID             string                  `json:"serverId"`
+	Supported            bool                    `json:"supported"`
+	UnsupportedReason    string                  `json:"unsupportedReason,omitempty"`
+	MinAgentVersion      string                  `json:"minAgentVersion"`
+	OSFamily             string                  `json:"osFamily,omitempty"`
+	OSPretty             string                  `json:"osPretty,omitempty"`
+	Grade                string                  `json:"grade"`
+	Counts               HealthCounts            `json:"counts"`
+	IncompleteReason     string                  `json:"incompleteReason,omitempty"`
+	ScannedAt            *time.Time              `json:"scannedAt,omitempty"`
+	AgentVersion         string                  `json:"agentVersion,omitempty"`
+	VersionDataStale     bool                    `json:"versionDataStale,omitempty"`
+	VersionDataUpdatedAt string                  `json:"versionDataUpdatedAt,omitempty"`
 	Checks            []HealthCheckResult     `json:"checks"`
 	SoftwareVersions  []HealthSoftwareVersion `json:"softwareVersions,omitempty"`
 	Errors            map[string]string       `json:"errors,omitempty"`

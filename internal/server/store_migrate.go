@@ -365,6 +365,9 @@ ARM64 服务器将 amd64 换成 arm64。已是当前构建、Agent 不支持自�
 		`CREATE INDEX IF NOT EXISTS mui_idx_health_scan_queue_batch ON mui_health_scan_queue(batch_id)`,
 		`CREATE INDEX IF NOT EXISTS mui_idx_health_scan_queue_op ON mui_health_scan_queue(operation_id)`,
 	},
+	{
+		`CREATE TABLE IF NOT EXISTS mui_version_data (product TEXT PRIMARY KEY, fetched_at BIGINT NOT NULL DEFAULT 0, data TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', error_at BIGINT NOT NULL DEFAULT 0)`,
+	},
 }
 
 var dataMigrations = map[int64]func(*sql.Tx, string) error{

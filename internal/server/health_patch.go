@@ -439,8 +439,8 @@ func evalPatchEOL(facts shared.HealthFacts, ctx healthEvalContext) shared.Health
 		return res
 	}
 
-	key, displayOS := normalizeOSEOLKey(facts)
-	entry, ok := builtInOSEOLTable[key]
+	_, displayOS := normalizeOSEOLKey(facts)
+	entry, ok := lookupOSEOL(facts, effectiveVersionSnapshot(ctx))
 	if !ok {
 		res.Status = shared.HealthStatusUnknown
 		res.Summary = "未收录该系统版本"
@@ -448,12 +448,31 @@ func evalPatchEOL(facts shared.HealthFacts, ctx healthEvalContext) shared.Health
 		return res
 	}
 
+	if !entry.HasDate {
+		if entry.IsEOL {
+			res.Status = shared.HealthStatusFail
+			res.Severity = shared.HealthSeverityHigh
+			res.Summary = fmt.Sprintf("%s 已结束安全支持", entry.Label)
+			res.Actual = fmt.Sprintf("%s · 已停止安全支持（%s）", entry.Label, entry.Note)
+			res.Risk = "已停止安全维护的发行版不再获得官方安全补丁，新披露的高危漏洞将长期处于可被利用状态。"
+			res.Remediation = &shared.HealthRemediation{
+				Debian: "请规划将操作系统升级或迁移到仍在官方安全支持期内的发行版版本（如 Debian 12/13 或 Ubuntu 24.04 LTS）。",
+				Alpine: "请规划将 Alpine 升级或迁移到仍在官方安全支持期内的分支（如 Alpine 3.22 / 3.23）。",
+			}
+			return res
+		}
+		res.Status = shared.HealthStatusPass
+		res.Summary = fmt.Sprintf("%s 仍在安全支持期内", entry.Label)
+		res.Actual = fmt.Sprintf("%s · 维护中（%s）", entry.Label, entry.Note)
+		return res
+	}
+
 	now := evalNow(ctx)
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	eolStr := entry.EOL.Format("2006-01-02")
+	eolStr := entry.EOLDate.Format("2006-01-02")
 	res.Actual = fmt.Sprintf("%s · 安全支持截止 %s（%s）", entry.Label, eolStr, entry.Note)
 
-	if today.After(entry.EOL) {
+	if today.After(entry.EOLDate) {
 		res.Status = shared.HealthStatusFail
 		res.Severity = shared.HealthSeverityHigh
 		res.Summary = fmt.Sprintf("%s 已于 %s 结束安全支持", entry.Label, eolStr)
@@ -465,7 +484,7 @@ func evalPatchEOL(facts shared.HealthFacts, ctx healthEvalContext) shared.Health
 		return res
 	}
 
-	daysLeft := int(entry.EOL.Sub(today) / (24 * time.Hour))
+	daysLeft := int(entry.EOLDate.Sub(today) / (24 * time.Hour))
 	if daysLeft < 90 {
 		res.Status = shared.HealthStatusFail
 		res.Severity = shared.HealthSeverityLow

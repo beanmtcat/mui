@@ -96,6 +96,7 @@ type healthEvalContext struct {
 	SSHKeyBaseline            map[string]bool
 	SSHKeyBaselineInitialized bool
 	RiskyServicePorts         map[int]riskyServiceSpec
+	VersionData               *versionDataSnapshot
 }
 
 type riskyServiceSpec struct {
@@ -137,6 +138,8 @@ var healthCheckOrder = []string{
 	"net.firewall",
 	"net.risky_service",
 	"app.singbox",
+	"app.eol",
+	"app.patch_behind",
 	"app.redis_noauth",
 	"docker.privileged",
 	"docker.host_root",
@@ -174,6 +177,8 @@ func evaluateHealthChecks(facts shared.HealthFacts, ctx healthEvalContext) ([]sh
 		evalNetFirewall(facts, ctx),
 		evalNetRiskyService(facts, ctx),
 		evalAppSingBox(facts, ctx),
+		evalAppEOL(facts, ctx),
+		evalAppPatchBehind(facts, ctx),
 		evalAppRedisNoAuth(facts),
 		evalDockerPrivileged(facts),
 		evalDockerHostRoot(facts),

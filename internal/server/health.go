@@ -455,7 +455,14 @@ func healthSupportCheck(s shared.Server) (supported bool, reason string) {
 
 func (a *App) queueHealthScan(serverID, ip string) (shared.Operation, bool, error) {
 	unlock := a.lockServer(serverID)
-	defer unlock()
+	unlocked := false
+	release := func() {
+		if !unlocked {
+			unlocked = true
+			unlock()
+		}
+	}
+	defer release()
 
 	server, err := a.Store.Server(serverID)
 	if err != nil {
@@ -504,6 +511,10 @@ func (a *App) queueHealthScan(serverID, ip string) (shared.Operation, bool, erro
 		return shared.Operation{}, false, err
 	}
 	a.Store.AuditWithIP("health.scan", serverID, fmt.Sprintf("%s queued", server.Name), ip)
+	release()
+	// Prefetch stale version data in the background after releasing the server lock
+	// so queueing never blocks and /agent/health evaluation never touches the network.
+	a.maybePrefetchVersionData()
 	return op, false, nil
 }
 
@@ -701,13 +712,15 @@ func (a *App) buildServerHealthReport(server shared.Server) (shared.ServerHealth
 		return out, nil
 	}
 
+	snap := a.loadVersionDataSnapshot()
 	t := rep.ScannedAt
 	out.ScannedAt = &t
 	out.AgentVersion = rep.AgentVersion
 	out.OSFamily = rep.Facts.OSFamily
 	out.OSPretty = rep.Facts.OSPretty
 	out.Errors = rep.Errors
-	out.SoftwareVersions = buildServerSoftwareVersions(server, &rep.Facts, a.releaseVersion)
+	out.SoftwareVersions = buildServerSoftwareVersions(server, &rep.Facts, a.releaseVersion, snap, now)
+	out.VersionDataStale, out.VersionDataUpdatedAt = snap.stalenessForProducts(consultedVersionProducts(server, &rep.Facts), now)
 	grade, counts, incompleteReason := computeHealthGrade(checks)
 	out.Grade = grade
 	out.Counts = counts
@@ -800,6 +813,9 @@ func (a *App) evaluateAndSaveHealth(opts healthEvalSaveOpts) ([]shared.HealthChe
 		return nil, err
 	}
 
+	// Read cached/built-in version data strictly offline (never initiate network I/O here).
+	versionSnap := a.loadVersionDataSnapshot()
+
 	evalCtx := healthEvalContext{
 		Server:                    server,
 		AgentVersion:              opts.AgentVersion,
@@ -813,6 +829,7 @@ func (a *App) evaluateAndSaveHealth(opts healthEvalSaveOpts) ([]shared.HealthChe
 		SSHKeyBaseline:            sshKeyBaseline,
 		SSHKeyBaselineInitialized: sshKeyBaselineInitialized,
 		RiskyServicePorts:         buildRiskyServicePortMap(healthCfg.RiskyPorts),
+		VersionData:               versionSnap,
 	}
 	results, currentLoginUsers, currentSSHKeys := evaluateHealthChecks(opts.Facts, evalCtx)
 

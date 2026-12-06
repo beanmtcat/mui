@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
@@ -126,8 +127,14 @@ type App struct {
 	idsFailWindows     map[string][]idsFailSample
 	idsBruteBursts     map[string]idsBruteBurst
 	idsCooldownMu      sync.Mutex
-	healthNow          func() time.Time
-	healthQueuePruneAt atomic.Int64
+	healthNow             func() time.Time
+	healthQueuePruneAt    atomic.Int64
+	versionDataMu         sync.Mutex
+	versionDataRefreshing bool
+	versionDataLastManual time.Time
+	versionDataDone       chan struct{}
+	versionDataFetcher    *versionDataFetcher
+	versionDataFetchFn    func(ctx context.Context, prod trackedVersionProduct, now time.Time) (productVersionData, error)
 }
 
 func NewApp(s *Store, publicURL string) (*App, error) {
@@ -275,6 +282,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/settings/status-page/background", a.require(a.statusPageBackground))
 	mux.HandleFunc("GET /api/settings/health", a.require(a.healthSetting))
 	mux.HandleFunc("PUT /api/settings/health", a.require(a.healthSetting))
+	mux.HandleFunc("POST /api/settings/health/version-data/refresh", a.require(a.healthVersionDataRefresh))
 	mux.HandleFunc("GET /api/monitor", a.require(a.monitorOverview))
 	mux.HandleFunc("GET /api/monitor/{serverId}/records", a.require(a.monitorServerRecords))
 	mux.HandleFunc("GET /api/ping-tasks", a.require(a.pingTasks))
@@ -306,6 +314,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/servers/{id}/ids/allowed-ports", a.require(a.serverIDSAllowedPorts))
 	mux.HandleFunc("DELETE /api/servers/{id}/ids/allowed-ports", a.require(a.serverIDSAllowedPorts))
 	mux.HandleFunc("GET /api/health", a.require(a.healthOverview))
+	mux.HandleFunc("GET /api/health/software", a.require(a.healthFleetSoftware))
 	mux.HandleFunc("POST /api/health/scan", a.require(a.healthBatchScan))
 	mux.HandleFunc("GET /api/health/scan/{batchId}", a.require(a.healthBatchDetail))
 	mux.HandleFunc("GET /api/servers/{id}/health", a.require(a.serverHealthDetail))

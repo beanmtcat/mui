@@ -925,23 +925,42 @@ func dockerContainerResolvedVersion(c shared.HealthDockerContainer) string {
 }
 
 // buildServerSoftwareVersions constructs the per-server Software Versions table
-// rows (Phase B2-1: software, source, current version, candidate version).
-func buildServerSoftwareVersions(server shared.Server, facts *shared.HealthFacts, panelReleaseVersion string) []shared.HealthSoftwareVersion {
+// rows (software, source, current version, candidate version, upstream latest,
+// and support status).
+func buildServerSoftwareVersions(
+	server shared.Server,
+	facts *shared.HealthFacts,
+	panelReleaseVersion string,
+	snap *versionDataSnapshot,
+	now time.Time,
+) []shared.HealthSoftwareVersion {
+	if snap == nil {
+		snap = buildVersionDataSnapshot(nil, loadBuiltinVersionData())
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
 	var rows []shared.HealthSoftwareVersion
 
 	// 1. Panel-managed components (sing-box, mui-agent, optional mui-forward).
+	// Panel components always display "—" (SoftwareSupportNone) for SupportStatus.
 	if curCore := strings.TrimSpace(server.CoreVersion); curCore != "" {
 		row := shared.HealthSoftwareVersion{
 			Name:           "sing-box",
 			Source:         "面板组件",
 			SourceKind:     "panel",
 			CurrentVersion: curCore,
+			SupportStatus:  shared.SoftwareSupportNone,
 		}
 		if cMaj, cMin, cPat, ok := parseSimpleSemver(curCore); ok {
 			if pMaj, pMin, pPat, pok := parseSimpleSemver(shared.PinnedSingBoxVersion); pok && compareSemverTuple(cMaj, cMin, cPat, pMaj, pMin, pPat) < 0 {
 				row.CandidateVersion = shared.PinnedSingBoxVersion
 				row.CandidatePinned = true
 			}
+		}
+		if sb, ok := snap.getProduct("sing-box"); ok {
+			row.UpstreamLatest = productOverallLatestVersion(sb.Data)
 		}
 		rows = append(rows, row)
 	}
@@ -951,6 +970,7 @@ func buildServerSoftwareVersions(server shared.Server, facts *shared.HealthFacts
 			Source:         "面板组件",
 			SourceKind:     "panel",
 			CurrentVersion: curAgent,
+			SupportStatus:  shared.SoftwareSupportNone,
 		}
 		rel := strings.TrimSpace(panelReleaseVersion)
 		if rel != "" && !shared.VersionAtLeast(curAgent, rel) {
@@ -964,6 +984,7 @@ func buildServerSoftwareVersions(server shared.Server, facts *shared.HealthFacts
 			Source:         "面板组件",
 			SourceKind:     "panel",
 			CurrentVersion: strings.TrimSpace(facts.Apps.ForwardVersion),
+			SupportStatus:  shared.SoftwareSupportNone,
 		})
 	}
 
@@ -971,7 +992,11 @@ func buildServerSoftwareVersions(server shared.Server, facts *shared.HealthFacts
 		return rows
 	}
 
+	osSupport, osEOLDate := osSupportStatus(facts, snap, now)
+	hasDockerPkgRow := false
+
 	// 2. Watched OS packages (system repo or third-party repo).
+	// System packages follow the host OS support status; upstream latest is reference-only.
 	if facts.Apps != nil {
 		for _, p := range facts.Apps.Packages {
 			src := "系统包"
@@ -980,16 +1005,56 @@ func buildServerSoftwareVersions(server shared.Server, facts *shared.HealthFacts
 				src = "第三方软件源"
 				srcKind = "third_party"
 			}
-			rows = append(rows, shared.HealthSoftwareVersion{
-				Name:              watchedPackageDisplayName(p.Name),
+			dispName := watchedPackageDisplayName(p.Name)
+			if dispName == "Docker Engine" {
+				hasDockerPkgRow = true
+			}
+			row := shared.HealthSoftwareVersion{
+				Name:              dispName,
 				Package:           p.Name,
 				Source:            src,
 				SourceKind:        srcKind,
 				CurrentVersion:    p.Version,
 				CandidateVersion:  p.Candidate,
 				CandidateSecurity: p.CandidateSecurity,
-			})
+				UpstreamRefOnly:   true,
+				SupportStatus:     osSupport,
+				SupportEOLDate:    osEOLDate,
+			}
+			if prod := watchedPackageProduct(p.Name); prod != "" {
+				if rp, ok := snap.getProduct(prod); ok {
+					row.UpstreamLatest = productOverallLatestVersion(rp.Data)
+				}
+			}
+			rows = append(rows, row)
 		}
+	}
+
+	// 2b. Docker Engine runtime version (when Docker is running and not already listed as an OS package).
+	if facts.Docker != nil && facts.Docker.DockerPresent && strings.TrimSpace(facts.Docker.Version) != "" && !hasDockerPkgRow {
+		ver := strings.TrimSpace(facts.Docker.Version)
+		row := shared.HealthSoftwareVersion{
+			Name:           "Docker Engine",
+			Source:         "Docker Engine",
+			SourceKind:     "container",
+			CurrentVersion: ver,
+			SupportStatus:  shared.SoftwareSupportUnknown,
+		}
+		if rp, ok := snap.getProduct("docker-engine"); ok {
+			row.UpstreamLatest = productOverallLatestVersion(rp.Data)
+			if cyc, matched := matchVersionCycle(rp.Data.Cycles, ver); matched {
+				st, eolDate, _ := evaluateCycleSupport(cyc, now)
+				row.SupportStatus = st
+				row.SupportEOLDate = eolDate
+				if st != shared.SoftwareSupportEOL && cyc.Latest != "" {
+					if cmp, ok := compareNumericVersion(ver, cyc.Latest); ok && cmp < 0 {
+						row.CandidateVersion = cyc.Latest
+						row.PatchBehind = true
+					}
+				}
+			}
+		}
+		rows = append(rows, row)
 	}
 
 	// 3. Running Docker containers (version env -> image tag -> "未知").
@@ -999,13 +1064,36 @@ func buildServerSoftwareVersions(server shared.Server, facts *shared.HealthFacts
 			if containerName == "" {
 				containerName = c.ID
 			}
-			rows = append(rows, shared.HealthSoftwareVersion{
+			row := shared.HealthSoftwareVersion{
 				Name:           dockerContainerSoftwareName(c.Image),
 				Source:         "容器 " + containerName,
 				SourceKind:     "container",
 				CurrentVersion: dockerContainerResolvedVersion(c),
+				SupportStatus:  shared.SoftwareSupportUnknown,
 				Note:           c.Image,
-			})
+			}
+			if prod, disp, ver := identifyContainerVersionProduct(c); prod != "" {
+				if disp != "" {
+					row.Name = disp
+				}
+				if rp, ok := snap.getProduct(prod); ok {
+					row.UpstreamLatest = productOverallLatestVersion(rp.Data)
+					if ver != "" {
+						if cyc, matched := matchVersionCycle(rp.Data.Cycles, ver); matched {
+							st, eolDate, _ := evaluateCycleSupport(cyc, now)
+							row.SupportStatus = st
+							row.SupportEOLDate = eolDate
+							if st != shared.SoftwareSupportEOL && cyc.Latest != "" {
+								if cmp, ok := compareNumericVersion(ver, cyc.Latest); ok && cmp < 0 {
+									row.CandidateVersion = cyc.Latest
+									row.PatchBehind = true
+								}
+							}
+						}
+					}
+				}
+			}
+			rows = append(rows, row)
 		}
 	}
 
@@ -1037,6 +1125,7 @@ func buildServerSoftwareVersions(server shared.Server, facts *shared.HealthFacts
 				Source:         "手动安装",
 				SourceKind:     "unmanaged",
 				CurrentVersion: "未知",
+				SupportStatus:  shared.SoftwareSupportUnknown,
 				Note:           note,
 			})
 		}

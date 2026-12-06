@@ -299,7 +299,7 @@ func TestBuildServerSoftwareVersionsSourcesAndPriorities(t *testing.T) {
 			},
 		},
 	}
-	rows := buildServerSoftwareVersions(srv, facts, "0.6.38")
+	rows := buildServerSoftwareVersions(srv, facts, "0.6.38", nil, time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
 	byKey := map[string]shared.HealthSoftwareVersion{}
 	for _, r := range rows {
 		byKey[r.Source+":"+r.Name] = r
