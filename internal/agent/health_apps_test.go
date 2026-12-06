@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -205,7 +206,7 @@ func TestCollectUnmanagedListenersUsrmergeDeletedContainerPanelAndNeverExecutesT
 			"/proc/101/cgroup": "0::/system.slice/nginx.service\n",
 			"/proc/102/cgroup": "0::/user.slice/user-0.slice\n",
 			"/proc/103/cgroup": "0::/system.slice/custom.service\n",
-			"/proc/104/cgroup": "0::/system.slice/docker-0123456789abcdef.scope\n",
+			"/proc/104/cgroup": "0::/system.slice/docker-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope\n",
 			"/proc/105/cgroup": "0::/system.slice/mui-sing-box.service\n",
 		},
 		runs: map[string]struct{ out string; err error }{
@@ -314,6 +315,218 @@ func TestCollectUnmanagedListenersDpkgTimeoutIsUnknownNotNone(t *testing.T) {
 	}
 }
 
+func TestIsContainerCgroupStrictMatching(t *testing.T) {
+	const cid = "4f8c9a12b3e4567890abcdef1234567890abcdef1234567890abcdef12345678"
+
+	positiveCases := []struct {
+		name    string
+		content string
+	}{
+		{
+			name:    "cgroup v2 docker systemd scope",
+			content: "0::/system.slice/docker-" + cid + ".scope\n",
+		},
+		{
+			name:    "cgroup v2 docker cgroupfs",
+			content: "0::/docker/" + cid + "\n",
+		},
+		{
+			name:    "cgroup v1 docker cgroupfs",
+			content: "12:pids:/docker/" + cid + "\n11:memory:/docker/" + cid + "\n1:name=systemd:/docker/" + cid + "\n",
+		},
+		{
+			name:    "cgroup v1 docker systemd scope",
+			content: "11:devices:/system.slice/docker-" + cid + ".scope\n1:name=systemd:/system.slice/docker-" + cid + ".scope\n",
+		},
+		{
+			name:    "cgroup v2 containerd CRI scope",
+			content: "0::/system.slice/cri-containerd-" + cid + ".scope\n",
+		},
+		{
+			name:    "cgroup v2 kubernetes systemd cri-containerd",
+			content: "0::/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod12345678_90ab_cdef_1234_567890abcdef.slice/cri-containerd-" + cid + ".scope\n",
+		},
+		{
+			name:    "cgroup v1 kubernetes cgroupfs kubepods",
+			content: "12:pids:/kubepods/burstable/pod12345678-90ab-cdef-1234-567890abcdef/" + cid + "\n11:cpu,cpuacct:/kubepods/burstable/pod12345678-90ab-cdef-1234-567890abcdef/" + cid + "\n",
+		},
+		{
+			name:    "cgroup v2 kubernetes cgroupfs kubepods",
+			content: "0::/kubepods/besteffort/pod99887766/" + cid + "\n",
+		},
+		{
+			name:    "cgroup v2 podman rootful scope",
+			content: "0::/machine.slice/libpod-" + cid + ".scope\n",
+		},
+		{
+			name:    "cgroup v2 podman rootless scope with container leaf",
+			content: "0::/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-" + cid + ".scope/container\n",
+		},
+		{
+			name:    "cgroup v1 podman cgroupfs",
+			content: "10:memory:/libpod_parent/libpod-" + cid + "\n",
+		},
+	}
+	for _, tc := range positiveCases {
+		t.Run("container/"+tc.name, func(t *testing.T) {
+			if !isContainerCgroup(tc.content) {
+				t.Fatalf("expected %s to match as container cgroup, content=%q", tc.name, tc.content)
+			}
+		})
+	}
+
+	negativeCases := []struct {
+		name    string
+		content string
+	}{
+		{
+			name:    "host docker.service cgroup v2",
+			content: "0::/system.slice/docker.service\n",
+		},
+		{
+			name:    "host containerd.service cgroup v2",
+			content: "0::/system.slice/containerd.service\n",
+		},
+		{
+			name:    "attacker docker-update.service cgroup v2",
+			content: "0::/system.slice/docker-update.service\n",
+		},
+		{
+			name:    "attacker docker-update.service cgroup v1",
+			content: "12:pids:/system.slice/docker-update.service\n1:name=systemd:/system.slice/docker-update.service\n",
+		},
+		{
+			name:    "host libpod service lookalike",
+			content: "0::/system.slice/libpod-helper.service\n",
+		},
+		{
+			name:    "short non-64-hex docker scope",
+			content: "0::/system.slice/docker-0123456789abcdef.scope\n",
+		},
+		{
+			name:    "kubepods parent slice without container id",
+			content: "0::/kubepods.slice/kubepods-burstable.slice\n",
+		},
+		{
+			name:    "kubepods non-hex trailing segment",
+			content: "0::/kubepods/burstable/pod1234/backdoor.service\n",
+		},
+		{
+			name:    "docker path with non-hex name",
+			content: "0::/docker/not-a-real-container-id\n",
+		},
+	}
+	for _, tc := range negativeCases {
+		t.Run("host/"+tc.name, func(t *testing.T) {
+			if isContainerCgroup(tc.content) {
+				t.Fatalf("expected %s NOT to match as container cgroup, content=%q", tc.name, tc.content)
+			}
+		})
+	}
+}
+
+func TestCollectUnmanagedListenersCatchesBackdoorInDockerUpdateService(t *testing.T) {
+	env := &fakeHealthEnv{
+		bins: map[string]string{
+			"dpkg": "/usr/bin/dpkg",
+		},
+		links: map[string]string{
+			"/proc/301/exe": "/usr/bin/docker-proxy",
+			"/proc/302/exe": "/usr/local/bin/docker-update-backdoor",
+		},
+		files: map[string]string{
+			"/proc/301/cgroup": "0::/system.slice/docker.service\n",
+			"/proc/302/cgroup": "0::/system.slice/docker-update.service\n",
+		},
+		runs: map[string]struct{ out string; err error }{
+			"/usr/bin/dpkg -S /usr/bin/docker-proxy /bin/docker-proxy /usr/local/bin/docker-update-backdoor": {
+				out: strings.Join([]string{
+					"docker-ce: /usr/bin/docker-proxy",
+					"dpkg-query: no path found matching pattern /bin/docker-proxy",
+					"dpkg-query: no path found matching pattern /usr/local/bin/docker-update-backdoor",
+				}, "\n"),
+				err: errors.New("exit status 1"),
+			},
+		},
+	}
+
+	facts := &shared.HealthFacts{
+		OSFamily: "ubuntu",
+		Exposure: &shared.HealthExposureFacts{
+			ListenersChecked: true,
+			Listeners: []shared.IDSListenPort{
+				{Proto: "tcp", Address: "0.0.0.0", Port: 8080, Process: "docker-proxy", PID: 301},
+				{Proto: "tcp", Address: "0.0.0.0", Port: 31337, Process: "docker-update", PID: 302},
+			},
+		},
+		Errors: map[string]string{},
+	}
+	apps := &shared.HealthAppsFacts{}
+	collectUnmanagedListeners(context.Background(), env, facts, apps, func(k string, e error) {
+		facts.Errors[k] = e.Error()
+	})
+
+	byProc := map[string]shared.HealthListenerProcess{}
+	for _, l := range apps.Listeners {
+		byProc[l.Process] = l
+	}
+	if got := byProc["docker-proxy"]; got.Owner != shared.ListenerOwnerPackage || got.Package != "docker-ce" {
+		t.Fatalf("docker-proxy under docker.service should fall through to dpkg-owned docker-ce: %+v", got)
+	}
+	if got := byProc["docker-update"]; got.Owner != shared.ListenerOwnerNone || got.Path != "/usr/local/bin/docker-update-backdoor" {
+		t.Fatalf("backdoor under docker-update.service MUST be reported as owner=none, got: %+v", got)
+	}
+}
+
+func TestSelectNonLoopbackAddrFromInterfaces(t *testing.T) {
+	ifaces := []localIfaceAddrs{
+		{
+			Name:  "lo",
+			Flags: net.FlagUp | net.FlagLoopback,
+			Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("::1")},
+		},
+		{
+			Name:  "eth1",
+			Flags: 0, // down
+			Addrs: []netip.Addr{netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("2001:db8::1")},
+		},
+		{
+			Name:  "docker0",
+			Flags: net.FlagUp,
+			Addrs: []netip.Addr{netip.MustParseAddr("172.17.0.1"), netip.MustParseAddr("fd00:dead::1")},
+		},
+		{
+			Name:  "eth0",
+			Flags: net.FlagUp,
+			Addrs: []netip.Addr{
+				netip.MustParseAddr("169.254.1.2"),
+				netip.MustParseAddr("::ffff:192.168.10.5"), // 4-in-6 form as returned by net.IP
+				netip.MustParseAddr("fe80::1"),
+				netip.MustParseAddr("fd12:3456::10"),
+				netip.MustParseAddr("2001:db8:1::20"),
+			},
+		},
+	}
+	if got := selectNonLoopbackAddrFromInterfaces(ifaces, false); got != "192.168.10.5" {
+		t.Fatalf("IPv4 selection: want 192.168.10.5 (prefer primary eth0 over docker0), got %q", got)
+	}
+	if got := selectNonLoopbackAddrFromInterfaces(ifaces, true); got != "2001:db8:1::20" {
+		t.Fatalf("IPv6 selection: want 2001:db8:1::20 (prefer global over ULA and skip fe80/4in6), got %q", got)
+	}
+
+	// Loopback + link-local only -> empty string.
+	onlyLocal := []localIfaceAddrs{
+		{Name: "lo", Flags: net.FlagUp | net.FlagLoopback, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("::1")}},
+		{Name: "eth0", Flags: net.FlagUp, Addrs: []netip.Addr{netip.MustParseAddr("169.254.1.2"), netip.MustParseAddr("fe80::1")}},
+	}
+	if got := selectNonLoopbackAddrFromInterfaces(onlyLocal, false); got != "" {
+		t.Fatalf("IPv4 loopback/link-local only: want empty, got %q", got)
+	}
+	if got := selectNonLoopbackAddrFromInterfaces(onlyLocal, true); got != "" {
+		t.Fatalf("IPv6 loopback/link-local only: want empty, got %q", got)
+	}
+}
+
 func TestProbeRedisTCPResponsesAndOnlySendsPing(t *testing.T) {
 	startFakeRedis := func(t *testing.T, reply string) (int, func() string) {
 		t.Helper()
@@ -349,30 +562,287 @@ func TestProbeRedisTCPResponsesAndOnlySendsPing(t *testing.T) {
 
 	// 1. +PONG -> noauth
 	portPong, gotPong := startFakeRedis(t, "+PONG\r\n")
-	if res := probeRedisTCP(context.Background(), "127.0.0.1", portPong); res != shared.RedisAuthNone {
+	if res := probeRedisTCPFrom(context.Background(), "127.0.0.1", "127.0.0.1", portPong); res != shared.RedisAuthNone {
 		t.Fatalf("+PONG: want %s, got %s", shared.RedisAuthNone, res)
 	}
 	if req := gotPong(); req != "PING\r\n" {
 		t.Fatalf("+PONG server received %q, want exact %q", req, "PING\\r\\n")
 	}
 
-	// 2. -NOAUTH -> auth_required
+	// 2. -DENIED -> protected
+	portDenied, gotDenied := startFakeRedis(t, "-DENIED Redis is running in protected mode because protected mode is enabled.\r\n")
+	if res := probeRedisTCPFrom(context.Background(), "127.0.0.1", "127.0.0.1", portDenied); res != shared.RedisAuthProtected {
+		t.Fatalf("-DENIED: want %s, got %s", shared.RedisAuthProtected, res)
+	}
+	if req := gotDenied(); req != "PING\r\n" {
+		t.Fatalf("-DENIED server received %q, want exact %q", req, "PING\\r\\n")
+	}
+
+	// 3. -NOAUTH -> auth_required
 	portNoAuth, gotNoAuth := startFakeRedis(t, "-NOAUTH Authentication required.\r\n")
-	if res := probeRedisTCP(context.Background(), "127.0.0.1", portNoAuth); res != shared.RedisAuthRequired {
+	if res := probeRedisTCPFrom(context.Background(), "127.0.0.1", "127.0.0.1", portNoAuth); res != shared.RedisAuthRequired {
 		t.Fatalf("-NOAUTH: want %s, got %s", shared.RedisAuthRequired, res)
 	}
 	if req := gotNoAuth(); req != "PING\r\n" {
 		t.Fatalf("-NOAUTH server received %q, want exact %q", req, "PING\\r\\n")
 	}
 
-	// 3. Immediate close without reply -> unknown
+	// 4. Immediate close without reply -> unknown
 	portSilent, gotSilent := startFakeRedis(t, "")
-	if res := probeRedisTCP(context.Background(), "127.0.0.1", portSilent); res != shared.RedisAuthUnknown {
+	if res := probeRedisTCPFrom(context.Background(), "127.0.0.1", "127.0.0.1", portSilent); res != shared.RedisAuthUnknown {
 		t.Fatalf("empty reply: want %s, got %s", shared.RedisAuthUnknown, res)
 	}
 	if req := gotSilent(); req != "PING\r\n" {
 		t.Fatalf("silent server received %q, want exact %q", req, "PING\\r\\n")
 	}
+}
+
+func TestCollectRedisProbesDualSourceAndProtectedMode(t *testing.T) {
+	// Helper: start a local TCP fake Redis server accepting multiple connections,
+	// recording every received payload so we can assert EVERY connection sent ONLY "PING\r\n".
+	startMultiFakeRedis := func(t *testing.T, network, addr string, respond func(remoteIP net.IP) string) (int, func() []string, func()) {
+		t.Helper()
+		ln, err := net.Listen(network, addr)
+		if err != nil {
+			t.Skipf("TCP listen %s %s unavailable: %v", network, addr, err)
+		}
+		var mu sync.Mutex
+		var reqs []string
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				func(c net.Conn) {
+					defer c.Close()
+					_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+					buf := make([]byte, 128)
+					n, _ := c.Read(buf)
+					mu.Lock()
+					reqs = append(reqs, string(buf[:n]))
+					mu.Unlock()
+					var ip net.IP
+					if ta, ok := c.RemoteAddr().(*net.TCPAddr); ok {
+						ip = ta.IP
+					}
+					if reply := respond(ip); reply != "" {
+						_, _ = io.WriteString(c, reply)
+					}
+				}(conn)
+			}
+		}()
+		return ln.Addr().(*net.TCPAddr).Port, func() []string {
+				mu.Lock()
+				defer mu.Unlock()
+				cp := make([]string, len(reqs))
+				copy(cp, reqs)
+				return cp
+			}, func() {
+				_ = ln.Close()
+				<-done
+			}
+	}
+
+	// 1. Deterministic dual-probe test using injectable nonLoopbackAddr (no reliance on host NICs):
+	//    loopback -> +PONG, external -> -DENIED, verifying real TCP PING on both connections.
+	t.Run("protected mode via injected non-loopback addr", func(t *testing.T) {
+		loopPort, loopReqs, stopLoop := startMultiFakeRedis(t, "tcp4", "127.0.0.1:0", func(net.IP) string {
+			return "+PONG\r\n"
+		})
+		defer stopLoop()
+		extPort, extReqs, stopExt := startMultiFakeRedis(t, "tcp4", "127.0.0.1:0", func(net.IP) string {
+			return "-DENIED Redis is running in protected mode\r\n"
+		})
+		defer stopExt()
+
+		var calls []string
+		env := &fakeHealthEnv{
+			nonLoopbackAddr: func(ipv6 bool) string {
+				if ipv6 {
+					return ""
+				}
+				return "198.51.100.10"
+			},
+			probeRedis: func(ctx context.Context, localAddr, targetAddr string, port int) string {
+				calls = append(calls, fmt.Sprintf("%s->%s:%d", localAddr, targetAddr, port))
+				if isLoopbackAddrString(localAddr) {
+					return probeRedisTCPFrom(ctx, "127.0.0.1", "127.0.0.1", loopPort)
+				}
+				return probeRedisTCPFrom(ctx, "127.0.0.1", "127.0.0.1", extPort)
+			},
+		}
+
+		probes := collectRedisProbes(context.Background(), env, []shared.IDSListenPort{
+			{Proto: "tcp", Address: "0.0.0.0", Port: 6379, Process: "redis-server"},
+		}, nil)
+		if len(probes) != 1 {
+			t.Fatalf("expected 1 probe, got %+v", probes)
+		}
+		p := probes[0]
+		if p.LoopbackResult != shared.RedisAuthNone || p.ExternalResult != shared.RedisAuthProtected || p.ExternalAddr != "198.51.100.10" {
+			t.Fatalf("unexpected protected-mode dual probe: %+v", p)
+		}
+		if len(calls) != 2 || calls[0] != "127.0.0.1->127.0.0.1:6379" || calls[1] != "198.51.100.10->198.51.100.10:6379" {
+			t.Fatalf("unexpected probe dial sequence: %v", calls)
+		}
+		for _, r := range append(loopReqs(), extReqs()...) {
+			if r != "PING\r\n" {
+				t.Fatalf("connection received %q, want exact PING\\r\\n", r)
+			}
+		}
+	})
+
+	// 2. Both loopback and external return +PONG -> both noauth.
+	t.Run("both probes return PONG", func(t *testing.T) {
+		pongPort, pongReqs, stopPong := startMultiFakeRedis(t, "tcp4", "127.0.0.1:0", func(net.IP) string {
+			return "+PONG\r\n"
+		})
+		defer stopPong()
+
+		env := &fakeHealthEnv{
+			nonLoopbackAddr: func(ipv6 bool) string { return "198.51.100.20" },
+			probeRedis: func(ctx context.Context, localAddr, targetAddr string, port int) string {
+				return probeRedisTCPFrom(ctx, "127.0.0.1", "127.0.0.1", pongPort)
+			},
+		}
+		probes := collectRedisProbes(context.Background(), env, []shared.IDSListenPort{
+			{Proto: "tcp", Address: "0.0.0.0", Port: 6379, Process: "redis-server"},
+		}, nil)
+		if len(probes) != 1 || probes[0].LoopbackResult != shared.RedisAuthNone || probes[0].ExternalResult != shared.RedisAuthNone {
+			t.Fatalf("expected both noauth, got %+v", probes)
+		}
+		reqs := pongReqs()
+		if len(reqs) != 2 {
+			t.Fatalf("expected 2 TCP PING connections, got %d", len(reqs))
+		}
+		for _, r := range reqs {
+			if r != "PING\r\n" {
+				t.Fatalf("connection received %q, want exact PING\\r\\n", r)
+			}
+		}
+	})
+
+	// 3. No non-loopback address available -> ExternalResult is unknown (IPv4 and IPv6).
+	t.Run("no non-loopback addr yields external unknown", func(t *testing.T) {
+		env := &fakeHealthEnv{
+			nonLoopbackAddr: func(ipv6 bool) string { return "" },
+			probeRedis: func(ctx context.Context, localAddr, targetAddr string, port int) string {
+				if isLoopbackAddrString(localAddr) {
+					return shared.RedisAuthNone
+				}
+				t.Fatalf("external probe must not be called when nonLoopbackAddr is empty: %s->%s", localAddr, targetAddr)
+				return shared.RedisAuthUnknown
+			},
+		}
+		probes := collectRedisProbes(context.Background(), env, []shared.IDSListenPort{
+			{Proto: "tcp", Address: "0.0.0.0", Port: 6379, Process: "redis-server"},
+			{Proto: "tcp", Address: "::", Port: 6379, Process: "redis-server"},
+		}, nil)
+		if len(probes) != 2 {
+			t.Fatalf("expected 2 probes, got %+v", probes)
+		}
+		for _, p := range probes {
+			if p.LoopbackResult != shared.RedisAuthNone || p.ExternalResult != shared.RedisAuthUnknown || p.ExternalAddr != "" {
+				t.Fatalf("expected loopback=noauth external=unknown when no non-loopback addr, got %+v", p)
+			}
+		}
+	})
+
+	// 4. Specific non-loopback IP and loopback-only listener & Docker published port.
+	t.Run("specific IP, loopback-only, and Docker host port", func(t *testing.T) {
+		var calls []string
+		env := &fakeHealthEnv{
+			nonLoopbackAddr: func(ipv6 bool) string {
+				if ipv6 {
+					return "2001:db8::9"
+				}
+				return "198.51.100.9"
+			},
+			probeRedis: func(ctx context.Context, localAddr, targetAddr string, port int) string {
+				calls = append(calls, fmt.Sprintf("%s->%s:%d", localAddr, targetAddr, port))
+				if isLoopbackAddrString(localAddr) {
+					return shared.RedisAuthNone
+				}
+				return shared.RedisAuthProtected
+			},
+		}
+		docker := &shared.HealthDockerFacts{
+			DockerPresent: true,
+			Containers: []shared.HealthDockerContainer{{
+				Name:  "redis-cache",
+				Image: "redis:7",
+				Ports: []shared.HealthDockerPort{{HostIP: "0.0.0.0", HostPort: 6380, ContainerPort: 6379, Proto: "tcp"}},
+			}},
+		}
+		probes := collectRedisProbes(context.Background(), env, []shared.IDSListenPort{
+			{Proto: "tcp", Address: "127.0.0.1", Port: 6379, Process: "redis-server"},
+			{Proto: "tcp", Address: "10.20.30.40", Port: 6381, Process: "redis-server"},
+		}, docker)
+		if len(probes) != 3 {
+			t.Fatalf("expected 3 probes, got %+v", probes)
+		}
+		// Docker 0.0.0.0:6380 -> dual probe
+		if probes[0].ContainerName != "redis-cache" || probes[0].LoopbackResult != shared.RedisAuthNone || probes[0].ExternalResult != shared.RedisAuthProtected || probes[0].ExternalAddr != "198.51.100.9" {
+			t.Fatalf("docker probe unexpected: %+v", probes[0])
+		}
+		// Loopback 127.0.0.1:6379 -> loopback only
+		if probes[1].LoopbackResult != shared.RedisAuthNone || probes[1].ExternalResult != "" {
+			t.Fatalf("loopback-only probe unexpected: %+v", probes[1])
+		}
+		// Specific IP 10.20.30.40:6381 -> external only
+		if probes[2].LoopbackResult != "" || probes[2].ExternalResult != shared.RedisAuthProtected || probes[2].ExternalAddr != "10.20.30.40" {
+			t.Fatalf("specific-IP probe unexpected: %+v", probes[2])
+		}
+	})
+
+	// 5. Real source-IP distinguishing TCP server on 0.0.0.0 when host has a usable non-loopback IPv4:
+	//    verifies actual net.Dialer.LocalAddr binding delivers a non-loopback RemoteAddr to the peer.
+	t.Run("real TCP server distinguishes loopback vs non-loopback RemoteAddr", func(t *testing.T) {
+		hostIP := selectLocalNonLoopbackAddr(false)
+		if hostIP == "" {
+			t.Skip("host has no non-loopback IPv4 interface; covered by injected non-loopback test")
+		}
+		port, getReqs, stop := startMultiFakeRedis(t, "tcp4", "0.0.0.0:0", func(remoteIP net.IP) string {
+			if remoteIP != nil && remoteIP.IsLoopback() {
+				return "+PONG\r\n"
+			}
+			return "-DENIED Redis is running in protected mode\r\n"
+		})
+		defer stop()
+
+		// Confirm self-dial to hostIP works in this network environment before asserting.
+		probeRes := probeRedisTCPFrom(context.Background(), hostIP, hostIP, port)
+		if probeRes == shared.RedisAuthUnknown {
+			t.Skipf("host network blocked self-dial to %s:%d; covered by injected non-loopback test", hostIP, port)
+		}
+		if probeRes != shared.RedisAuthProtected {
+			t.Fatalf("expected non-loopback self-dial from %s to get protected (-DENIED), got %s", hostIP, probeRes)
+		}
+
+		env := &fakeHealthEnv{
+			nonLoopbackAddr: func(ipv6 bool) string {
+				if ipv6 {
+					return ""
+				}
+				return hostIP
+			},
+			// Nil probeRedis -> uses real probeRedisTCPFrom!
+		}
+		probes := collectRedisProbes(context.Background(), env, []shared.IDSListenPort{
+			{Proto: "tcp", Address: "0.0.0.0", Port: port, Process: "redis-server"},
+		}, nil)
+		if len(probes) != 1 || probes[0].LoopbackResult != shared.RedisAuthNone || probes[0].ExternalResult != shared.RedisAuthProtected {
+			t.Fatalf("real source-IP dual probe unexpected: %+v", probes)
+		}
+		for _, r := range getReqs() {
+			if r != "PING\r\n" {
+				t.Fatalf("real TCP server received %q, want exact PING\\r\\n", r)
+			}
+		}
+	})
 }
 
 func TestTrimHealthUploadPhaseB2OrderAndCap(t *testing.T) {

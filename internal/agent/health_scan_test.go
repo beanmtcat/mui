@@ -425,9 +425,10 @@ type fakeHealthEnv struct {
 	openRC       bool
 	procs        []string
 	links        map[string]string
-	selfExe      string
-	dockerSocket string
-	probeRedis   func(ctx context.Context, addr string, port int) string
+	selfExe         string
+	dockerSocket    string
+	nonLoopbackAddr func(ipv6 bool) string
+	probeRedis      func(ctx context.Context, localAddr, targetAddr string, port int) string
 }
 
 type fakeHealthRunCall struct {
@@ -579,11 +580,17 @@ func (f *fakeHealthEnv) SelfExePath() string { return f.selfExe }
 func (f *fakeHealthEnv) FindDockerSocket() string {
 	return f.dockerSocket
 }
-func (f *fakeHealthEnv) ProbeRedis(ctx context.Context, addr string, port int) string {
-	if f.probeRedis != nil {
-		return f.probeRedis(ctx, addr, port)
+func (f *fakeHealthEnv) NonLoopbackAddr(ipv6 bool) string {
+	if f.nonLoopbackAddr != nil {
+		return f.nonLoopbackAddr(ipv6)
 	}
-	return probeRedisTCP(ctx, addr, port)
+	return ""
+}
+func (f *fakeHealthEnv) ProbeRedis(ctx context.Context, localAddr, targetAddr string, port int) string {
+	if f.probeRedis != nil {
+		return f.probeRedis(ctx, localAddr, targetAddr, port)
+	}
+	return probeRedisTCPFrom(ctx, localAddr, targetAddr, port)
 }
 
 func TestCollectHealthFactsCommandErrorsAndAlpine(t *testing.T) {

@@ -1173,15 +1173,32 @@ func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
 		if len(f.Apps.RedisProbes) > 10 {
 			f.Apps.RedisProbes = f.Apps.RedisProbes[:10]
 		}
+		sanitizeRedisResult := func(v string) string {
+			switch v {
+			case shared.RedisAuthNone, shared.RedisAuthProtected, shared.RedisAuthRequired, shared.RedisAuthUnknown:
+				return v
+			default:
+				return shared.RedisAuthUnknown
+			}
+		}
 		for i := range f.Apps.RedisProbes {
 			rp := &f.Apps.RedisProbes[i]
 			rp.ConnectAddr = shared.SanitizeHealthField(rp.ConnectAddr, 64)
 			rp.ListenAddr = shared.SanitizeHealthField(rp.ListenAddr, 64)
+			rp.ExternalAddr = shared.SanitizeHealthField(rp.ExternalAddr, 64)
 			rp.ContainerName = shared.SanitizeHealthField(rp.ContainerName, 128)
-			switch rp.Result {
-			case shared.RedisAuthNone, shared.RedisAuthRequired, shared.RedisAuthUnknown:
-			default:
-				rp.Result = shared.RedisAuthUnknown
+			if rp.LoopbackResult != "" || rp.ExternalResult != "" {
+				if rp.LoopbackResult != "" {
+					rp.LoopbackResult = sanitizeRedisResult(rp.LoopbackResult)
+				}
+				if rp.ExternalResult != "" {
+					rp.ExternalResult = sanitizeRedisResult(rp.ExternalResult)
+				}
+				if rp.Result != "" {
+					rp.Result = sanitizeRedisResult(rp.Result)
+				}
+			} else {
+				rp.Result = sanitizeRedisResult(rp.Result)
 			}
 		}
 	}

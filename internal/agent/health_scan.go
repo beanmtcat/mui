@@ -76,7 +76,8 @@ type healthEnv interface {
 	ReadLink(path string) (string, error)
 	SelfExePath() string
 	FindDockerSocket() string
-	ProbeRedis(ctx context.Context, addr string, port int) string
+	NonLoopbackAddr(ipv6 bool) string
+	ProbeRedis(ctx context.Context, localAddr, targetAddr string, port int) string
 }
 
 func collectHealthFacts(parent context.Context, env healthEnv) shared.HealthFacts {

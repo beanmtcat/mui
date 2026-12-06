@@ -403,3 +403,186 @@ func TestPhaseB2EndToEndUploadReportSoftwareVersionsAndIgnore(t *testing.T) {
 		t.Fatalf("ignore docker.privileged: want 200, got %d %s", code, igBody)
 	}
 }
+
+func TestEvalAppRedisNoAuthDualProbeAndProtectedMode(t *testing.T) {
+	// 1. Loopback +PONG, external -DENIED (protected mode) -> medium (NOT critical!), with protected-mode warning.
+	rProt := evalAppRedisNoAuth(shared.HealthFacts{Apps: &shared.HealthAppsFacts{
+		RedisProbes: []shared.HealthRedisProbe{{
+			Port:           6379,
+			ConnectAddr:    "127.0.0.1",
+			ListenAddr:     "0.0.0.0",
+			ExternalAddr:   "192.168.1.10",
+			LoopbackResult: shared.RedisAuthNone,
+			ExternalResult: shared.RedisAuthProtected,
+		}},
+	}})
+	if rProt.Status != shared.HealthStatusFail || rProt.Severity != shared.HealthSeverityMedium {
+		t.Fatalf("protected mode must be fail/medium, got %+v", rProt)
+	}
+	if rProt.Summary != "Redis 未设密码，本机任何用户和进程都能访问" {
+		t.Fatalf("unexpected protected-mode summary: %q", rProt.Summary)
+	}
+	if !strings.Contains(rProt.Actual, "已开启保护模式") ||
+		!strings.Contains(rProt.Actual, "目前靠保护模式阻止外部访问，修改配置时容易失效，建议设置密码") {
+		t.Fatalf("protected-mode actual missing required wording: %q", rProt.Actual)
+	}
+
+	// 2. Both loopback and external +PONG -> critical.
+	rExt := evalAppRedisNoAuth(shared.HealthFacts{Apps: &shared.HealthAppsFacts{
+		RedisProbes: []shared.HealthRedisProbe{{
+			Port:           6379,
+			ConnectAddr:    "127.0.0.1",
+			ListenAddr:     "0.0.0.0",
+			ExternalAddr:   "192.168.1.10",
+			ContainerName:  "redis-open",
+			LoopbackResult: shared.RedisAuthNone,
+			ExternalResult: shared.RedisAuthNone,
+		}},
+	}})
+	if rExt.Status != shared.HealthStatusFail || rExt.Severity != shared.HealthSeverityCritical {
+		t.Fatalf("both noauth must be fail/critical, got %+v", rExt)
+	}
+	if rExt.Summary != "Redis 对外开放且无需密码" {
+		t.Fatalf("unexpected critical summary: %q", rExt.Summary)
+	}
+	if !strings.Contains(rExt.Actual, "UFW") || !strings.Contains(rExt.Actual, "192.168.1.10") {
+		t.Fatalf("critical actual unexpected: %q", rExt.Actual)
+	}
+
+	// 3. Loopback-only noauth (ExternalResult empty) -> medium, no protected-mode warning.
+	rLoopOnly := evalAppRedisNoAuth(shared.HealthFacts{Apps: &shared.HealthAppsFacts{
+		RedisProbes: []shared.HealthRedisProbe{{
+			Port:           6379,
+			ConnectAddr:    "127.0.0.1",
+			ListenAddr:     "127.0.0.1",
+			LoopbackResult: shared.RedisAuthNone,
+		}},
+	}})
+	if rLoopOnly.Status != shared.HealthStatusFail || rLoopOnly.Severity != shared.HealthSeverityMedium || rLoopOnly.Summary != "Redis 未设密码，本机任何用户和进程都能访问" {
+		t.Fatalf("loopback-only noauth unexpected: %+v", rLoopOnly)
+	}
+	if strings.Contains(rLoopOnly.Actual, "目前靠保护模式") {
+		t.Fatalf("loopback-only should not claim protected-mode block: %q", rLoopOnly.Actual)
+	}
+
+	// 4. Loopback noauth + external auth_required -> medium.
+	rLoopAuth := evalAppRedisNoAuth(shared.HealthFacts{Apps: &shared.HealthAppsFacts{
+		RedisProbes: []shared.HealthRedisProbe{{
+			Port:           6379,
+			ConnectAddr:    "127.0.0.1",
+			ListenAddr:     "0.0.0.0",
+			LoopbackResult: shared.RedisAuthNone,
+			ExternalResult: shared.RedisAuthRequired,
+		}},
+	}})
+	if rLoopAuth.Status != shared.HealthStatusFail || rLoopAuth.Severity != shared.HealthSeverityMedium {
+		t.Fatalf("loopback noauth + external auth_required unexpected: %+v", rLoopAuth)
+	}
+
+	// 5. Loopback noauth + external unknown -> medium with external-unknown note.
+	rLoopUnk := evalAppRedisNoAuth(shared.HealthFacts{Apps: &shared.HealthAppsFacts{
+		RedisProbes: []shared.HealthRedisProbe{{
+			Port:           6379,
+			ConnectAddr:    "127.0.0.1",
+			ListenAddr:     "0.0.0.0",
+			LoopbackResult: shared.RedisAuthNone,
+			ExternalResult: shared.RedisAuthUnknown,
+		}},
+	}})
+	if rLoopUnk.Status != shared.HealthStatusFail || rLoopUnk.Severity != shared.HealthSeverityMedium || !strings.Contains(rLoopUnk.Actual, "外部探测未知") {
+		t.Fatalf("loopback noauth + external unknown unexpected: %+v", rLoopUnk)
+	}
+
+	// 6. Both protected -> pass showing protected mode.
+	rAllProt := evalAppRedisNoAuth(shared.HealthFacts{Apps: &shared.HealthAppsFacts{
+		RedisProbes: []shared.HealthRedisProbe{{
+			Port:           6379,
+			ConnectAddr:    "127.0.0.1",
+			ListenAddr:     "0.0.0.0",
+			LoopbackResult: shared.RedisAuthProtected,
+			ExternalResult: shared.RedisAuthProtected,
+		}},
+	}})
+	if rAllProt.Status != shared.HealthStatusPass || !strings.Contains(rAllProt.Summary, "已开启保护模式") {
+		t.Fatalf("both protected unexpected: %+v", rAllProt)
+	}
+
+	// 7. Neither noauth, external unknown -> unknown.
+	rUnk := evalAppRedisNoAuth(shared.HealthFacts{Apps: &shared.HealthAppsFacts{
+		RedisProbes: []shared.HealthRedisProbe{{
+			Port:           6379,
+			ConnectAddr:    "::1",
+			ListenAddr:     "::",
+			LoopbackResult: shared.RedisAuthRequired,
+			ExternalResult: shared.RedisAuthUnknown,
+		}},
+	}})
+	if rUnk.Status != shared.HealthStatusUnknown || !strings.Contains(rUnk.Actual, "外部探测未知") {
+		t.Fatalf("external unknown unexpected: %+v", rUnk)
+	}
+
+	// 8. Sanitizer preserves dual-probe protected status and ExternalAddr without clobbering empty Result.
+	facts := shared.HealthFacts{
+		Apps: &shared.HealthAppsFacts{
+			RedisProbes: []shared.HealthRedisProbe{{
+				Port:           6379,
+				ConnectAddr:    "127.0.0.1",
+				ListenAddr:     "0.0.0.0",
+				ExternalAddr:   "192.168.1.10\x1b[31m",
+				LoopbackResult: shared.RedisAuthNone,
+				ExternalResult: shared.RedisAuthProtected,
+			}},
+		},
+	}
+	sanitizeIncomingHealthFacts(&facts)
+	got := facts.Apps.RedisProbes[0]
+	if got.ExternalAddr != "192.168.1.10" || got.LoopbackResult != shared.RedisAuthNone || got.ExternalResult != shared.RedisAuthProtected || got.Result != "" {
+		t.Fatalf("sanitizeIncomingHealthFacts mangled dual Redis probe: %+v", got)
+	}
+}
+
+func TestEvalDockerLatestTagAllowsDigestPinnedImagesAndImageIDs(t *testing.T) {
+	const digest = "4f8c9a12b3e4567890abcdef1234567890abcdef1234567890abcdef12345678"
+
+	pinned := shared.HealthFacts{
+		Docker: &shared.HealthDockerFacts{
+			DockerPresent: true,
+			Containers: []shared.HealthDockerContainer{
+				{Name: "c-digest", Image: "nginx@sha256:" + digest},
+				{Name: "c-latest-digest", Image: "nginx:latest@sha256:" + digest},
+				{Name: "c-reg-digest", Image: "registry:5000/org/app@sha256:" + digest},
+				{Name: "c-image-id", Image: "sha256:" + digest},
+			},
+		},
+	}
+	if r := evalDockerLatestTag(pinned); r.Status != shared.HealthStatusPass {
+		t.Fatalf("digest-pinned images and image IDs must pass docker.latest_tag, got %+v", r)
+	}
+
+	// Bare image ID must NOT treat the digest hash as a version tag in software versions.
+	if v := dockerContainerResolvedVersion(shared.HealthDockerContainer{Name: "c-image-id", Image: "sha256:" + digest}); v != "未知" {
+		t.Fatalf("bare sha256 image ID version: want 未知, got %q", v)
+	}
+
+	// Malformed digests and unpinned latest/empty tags still fail when VersionEnv is empty.
+	unpinned := shared.HealthFacts{
+		Docker: &shared.HealthDockerFacts{
+			DockerPresent: true,
+			Containers: []shared.HealthDockerContainer{
+				{Name: "c-bad-digest", Image: "nginx@sha256:nothex"},
+				{Name: "c-empty-digest", Image: "nginx@sha256:"},
+				{Name: "c-latest", Image: "nginx:latest"},
+				{Name: "c-notag", Image: "nginx"},
+			},
+		},
+	}
+	r := evalDockerLatestTag(unpinned)
+	if r.Status != shared.HealthStatusFail || r.Severity != shared.HealthSeverityInfo {
+		t.Fatalf("malformed/unpinned images must fail docker.latest_tag, got %+v", r)
+	}
+	for _, want := range []string{"c-bad-digest", "c-empty-digest", "c-latest", "c-notag"} {
+		if !strings.Contains(r.Actual, want) {
+			t.Fatalf("expected %s in docker.latest_tag failure actual, got %q", want, r.Actual)
+		}
+	}
+}

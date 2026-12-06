@@ -300,14 +300,56 @@ func lookupSimUpdate(simUpdates map[string]parsedSimUpdate, pkgName string) (par
 	return parsedSimUpdate{}, false
 }
 
+var (
+	// Matches systemd container scopes with an exact 64-hex container ID:
+	//   /system.slice/docker-<64hex>.scope
+	//   .../cri-containerd-<64hex>.scope
+	//   .../libpod-<64hex>.scope (and Podman cgroup v2 .../libpod-<64hex>.scope/container)
+	//   .../crio-<64hex>.scope
+	// Never matches host unit services such as docker.service, containerd.service,
+	// or docker-update.service.
+	cgroupContainerScopeRe = regexp.MustCompile(`/(?:docker|cri-containerd|libpod|crio)-[0-9a-f]{64}\.scope(?:/.*)?$`)
+
+	// Matches Docker cgroupfs paths: /docker/<64hex> (with optional nested sub-cgroup).
+	cgroupDockerFSRe = regexp.MustCompile(`(?:^|/)docker/[0-9a-f]{64}(?:/.*)?$`)
+
+	// Matches Podman cgroupfs paths: .../libpod_parent/libpod-<64hex>.
+	cgroupLibpodFSRe = regexp.MustCompile(`/libpod_parent/libpod-[0-9a-f]{64}$`)
+
+	// Matches Kubernetes kubepods paths whose final segment is an exact 64-hex container ID.
+	cgroupKubepodsRe = regexp.MustCompile(`(?:^|/)kubepods(?:\.slice)?/(?:.+/)?[0-9a-f]{64}$`)
+)
+
+func isContainerCgroupPath(cgPath string) bool {
+	p := strings.TrimRight(strings.TrimSpace(cgPath), "/")
+	if !strings.HasPrefix(p, "/") {
+		return false
+	}
+	return cgroupContainerScopeRe.MatchString(p) ||
+		cgroupDockerFSRe.MatchString(p) ||
+		cgroupLibpodFSRe.MatchString(p) ||
+		cgroupKubepodsRe.MatchString(p)
+}
+
 // isContainerCgroup reports whether /proc/<pid>/cgroup content indicates a
-// containerized process (Docker, containerd, Kubernetes, Podman/libpod).
+// process running inside a real container (Docker, containerd, Podman, or
+// Kubernetes) across cgroup v1 and v2 by checking the third colon-delimited
+// field of each line against exact 64-hex container ID patterns.
 func isContainerCgroup(content string) bool {
-	lower := strings.ToLower(content)
-	return strings.Contains(lower, "docker") ||
-		strings.Contains(lower, "containerd") ||
-		strings.Contains(lower, "kubepods") ||
-		strings.Contains(lower, "libpod")
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, ":", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		if isContainerCgroupPath(parts[2]) {
+			return true
+		}
+	}
+	return false
 }
 
 // usrmergeAlternatePath returns the alternate path under Debian/Ubuntu usrmerge
@@ -858,6 +900,128 @@ type redisProbeTarget struct {
 	containerName string
 }
 
+type localIfaceAddrs struct {
+	Name  string
+	Flags net.Flags
+	Addrs []netip.Addr
+}
+
+func isVirtualNonPrimaryIface(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, prefix := range []string{
+		"docker", "br-", "veth", "virbr", "cni", "flannel", "cali",
+		"kube", "podman", "tun", "tap", "wg", "tailscale", "utun", "dummy",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// selectNonLoopbackAddrFromInterfaces selects a non-loopback host IPv4 address
+// (or a non-loopback, non-link-local IPv6 address when ipv6 is true) from up,
+// non-loopback interfaces, preferring primary host NICs over virtual bridges/tunnels.
+func selectNonLoopbackAddrFromInterfaces(ifaces []localIfaceAddrs, ipv6 bool) string {
+	bestTier := 99
+	bestAddr := ""
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		virt := isVirtualNonPrimaryIface(iface.Name)
+		for _, raw := range iface.Addrs {
+			if !raw.IsValid() {
+				continue
+			}
+			addr := raw.Unmap()
+			if ipv6 {
+				if !addr.Is6() || raw.Is4In6() {
+					continue
+				}
+			} else {
+				if !addr.Is4() {
+					continue
+				}
+			}
+			if addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+				continue
+			}
+			tier := 0
+			if virt {
+				tier += 2
+			}
+			if ipv6 && addr.IsPrivate() {
+				// Prefer global unicast IPv6 over ULA (fc00::/7), while allowing ULA when no global IPv6 exists.
+				tier++
+			}
+			s := addr.String()
+			if tier < bestTier || (tier == bestTier && (bestAddr == "" || s < bestAddr)) {
+				bestTier = tier
+				bestAddr = s
+			}
+		}
+	}
+	return bestAddr
+}
+
+func selectLocalNonLoopbackAddr(ipv6 bool) string {
+	netIfaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	list := make([]localIfaceAddrs, 0, len(netIfaces))
+	for _, nif := range netIfaces {
+		if nif.Flags&net.FlagUp == 0 || nif.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		rawAddrs, err := nif.Addrs()
+		if err != nil {
+			continue
+		}
+		var addrs []netip.Addr
+		for _, a := range rawAddrs {
+			var ip net.IP
+			switch v := a.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if ip == nil {
+				continue
+			}
+			if parsed, ok := netip.AddrFromSlice(ip); ok {
+				addrs = append(addrs, parsed)
+			}
+		}
+		list = append(list, localIfaceAddrs{
+			Name:  nif.Name,
+			Flags: nif.Flags,
+			Addrs: addrs,
+		})
+	}
+	return selectNonLoopbackAddrFromInterfaces(list, ipv6)
+}
+
+func normalizeRedisProbeResult(res string) string {
+	switch res {
+	case shared.RedisAuthNone, shared.RedisAuthProtected, shared.RedisAuthRequired, shared.RedisAuthUnknown:
+		return res
+	default:
+		return shared.RedisAuthUnknown
+	}
+}
+
+func isWildcardIPv4Addr(s string) bool {
+	trimmed := strings.TrimSpace(strings.Trim(s, "[]"))
+	return trimmed == "" || trimmed == "*" || trimmed == "0.0.0.0"
+}
+
+func isWildcardIPv6Addr(s string) bool {
+	return strings.TrimSpace(strings.Trim(s, "[]")) == "::"
+}
+
 func collectRedisProbes(
 	ctx context.Context,
 	env healthEnv,
@@ -935,29 +1099,73 @@ func collectRedisProbes(
 	probes := make([]shared.HealthRedisProbe, 0, len(order))
 	for _, key := range order {
 		t := byKey[key]
-		result := env.ProbeRedis(ctx, t.connectAddr, t.port)
-		switch result {
-		case shared.RedisAuthNone, shared.RedisAuthRequired, shared.RedisAuthUnknown:
-		default:
-			result = shared.RedisAuthUnknown
-		}
-		probes = append(probes, shared.HealthRedisProbe{
+		p := shared.HealthRedisProbe{
 			Port:          t.port,
 			ConnectAddr:   t.connectAddr,
 			ListenAddr:    t.listenAddr,
 			ContainerName: t.containerName,
-			Result:        result,
-		})
+		}
+		switch {
+		case isLoopbackAddrString(t.listenAddr):
+			// Loopback-only listener: probe from loopback only.
+			p.LoopbackResult = normalizeRedisProbeResult(env.ProbeRedis(ctx, t.connectAddr, t.connectAddr, t.port))
+		case isWildcardIPv4Addr(t.listenAddr):
+			// Wildcard IPv4 (0.0.0.0 / *): probe loopback and a host non-loopback IPv4 source/target.
+			p.LoopbackResult = normalizeRedisProbeResult(env.ProbeRedis(ctx, "127.0.0.1", "127.0.0.1", t.port))
+			extIP := strings.TrimSpace(env.NonLoopbackAddr(false))
+			if extIP == "" {
+				p.ExternalResult = shared.RedisAuthUnknown
+			} else {
+				p.ExternalAddr = shared.SanitizeHealthField(extIP, 64)
+				p.ExternalResult = normalizeRedisProbeResult(env.ProbeRedis(ctx, extIP, extIP, t.port))
+			}
+		case isWildcardIPv6Addr(t.listenAddr):
+			// Wildcard IPv6 (::): probe ::1 and a host non-loopback, non-link-local IPv6 source/target.
+			p.LoopbackResult = normalizeRedisProbeResult(env.ProbeRedis(ctx, "::1", "::1", t.port))
+			extIP := strings.TrimSpace(env.NonLoopbackAddr(true))
+			if extIP == "" {
+				p.ExternalResult = shared.RedisAuthUnknown
+			} else {
+				p.ExternalAddr = shared.SanitizeHealthField(extIP, 64)
+				p.ExternalResult = normalizeRedisProbeResult(env.ProbeRedis(ctx, extIP, extIP, t.port))
+			}
+		default:
+			// Specific non-loopback IP: connect directly to that IP with that IP as non-loopback source.
+			extIP := strings.TrimSpace(strings.Trim(t.listenAddr, "[]"))
+			p.ExternalAddr = shared.SanitizeHealthField(extIP, 64)
+			p.ExternalResult = normalizeRedisProbeResult(env.ProbeRedis(ctx, extIP, extIP, t.port))
+		}
+		probes = append(probes, p)
 	}
 	return probes
 }
 
-// probeRedisTCP performs a strictly read-only unauthenticated PING check:
-// dials with 2s timeout, sends ONLY "PING\r\n", reads at most 64 bytes, closes
-// immediately, and NEVER returns raw response bytes.
-func probeRedisTCP(ctx context.Context, addr string, port int) string {
-	target := net.JoinHostPort(addr, strconv.Itoa(port))
+func classifyRedisPingReply(resp []byte) string {
+	if len(resp) == 0 {
+		return shared.RedisAuthUnknown
+	}
+	if bytes.HasPrefix(resp, []byte("+PONG")) {
+		return shared.RedisAuthNone
+	}
+	if len(resp) >= 7 && strings.EqualFold(string(resp[:7]), "-DENIED") &&
+		(len(resp) == 7 || resp[7] == ' ' || resp[7] == '\r' || resp[7] == '\n' || resp[7] == ':') {
+		return shared.RedisAuthProtected
+	}
+	return shared.RedisAuthRequired
+}
+
+// probeRedisTCPFrom performs a strictly read-only unauthenticated PING check:
+// dials targetAddr:port (binding localAddr as source IP when non-empty) with 2s
+// timeout, sends ONLY "PING\r\n", reads at most 64 bytes, closes immediately,
+// and NEVER returns raw response bytes.
+func probeRedisTCPFrom(ctx context.Context, localAddr, targetAddr string, port int) string {
+	target := net.JoinHostPort(strings.TrimSpace(strings.Trim(targetAddr, "[]")), strconv.Itoa(port))
 	dialer := net.Dialer{Timeout: healthRedisProbeTimeout}
+	if cleanedLocal := strings.TrimSpace(strings.Trim(localAddr, "[]")); cleanedLocal != "" {
+		if ip := net.ParseIP(cleanedLocal); ip != nil {
+			dialer.LocalAddr = &net.TCPAddr{IP: ip}
+		}
+	}
 	dialCtx, cancel := context.WithTimeout(ctx, healthRedisProbeTimeout)
 	defer cancel()
 
@@ -976,11 +1184,5 @@ func probeRedisTCP(ctx context.Context, addr string, port int) string {
 	if n == 0 && err != nil {
 		return shared.RedisAuthUnknown
 	}
-	if n > 0 && bytes.HasPrefix(buf[:n], []byte("+PONG")) {
-		return shared.RedisAuthNone
-	}
-	if n > 0 {
-		return shared.RedisAuthRequired
-	}
-	return shared.RedisAuthUnknown
+	return classifyRedisPingReply(buf[:n])
 }

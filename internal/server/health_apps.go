@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"path"
 	"regexp"
@@ -16,8 +17,9 @@ import (
 const dockerStaleImageAge = 180 * 24 * time.Hour
 
 var (
-	singBoxSemverRe = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$`)
-	safeDockerArgRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+	singBoxSemverRe      = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$`)
+	safeDockerArgRe      = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+	dockerSHA256DigestRe = regexp.MustCompile(`^[0-9a-fA-F]{12,64}$`)
 )
 
 func parseSimpleSemver(raw string) (major, minor, patch int, ok bool) {
@@ -148,52 +150,127 @@ func evalAppRedisNoAuth(facts shared.HealthFacts) shared.HealthCheckResult {
 		return res
 	}
 
-	var extNoAuth []shared.HealthRedisProbe
-	var localNoAuth []shared.HealthRedisProbe
-	var unknownProbes []shared.HealthRedisProbe
+	type redisProbeIssue struct {
+		probe  shared.HealthRedisProbe
+		reason string
+	}
+
+	var extNoAuth []redisProbeIssue
+	var localNoAuth []redisProbeIssue
+	var unknownProbes []redisProbeIssue
+	var passNotes []string
 	var anyDockerExt bool
+	var anyProtectedBlock bool
+	var anyLocalUnknownExt bool
+	var anyProtectedPass bool
+
+	formatProbe := func(p shared.HealthRedisProbe) string {
+		listen := p.ListenAddr
+		if listen == "" {
+			listen = "0.0.0.0"
+		}
+		endpoint := net.JoinHostPort(strings.Trim(listen, "[]"), strconv.Itoa(p.Port))
+		if p.ContainerName != "" {
+			return fmt.Sprintf("容器 %s (%s)", p.ContainerName, endpoint)
+		}
+		return endpoint
+	}
+
 	for _, p := range probes {
+		isDual := p.LoopbackResult != "" || p.ExternalResult != ""
+		if isDual {
+			if p.ExternalResult == shared.RedisAuthNone {
+				reason := "外部探测无需密码"
+				if p.ExternalAddr != "" {
+					reason = fmt.Sprintf("外部探测 %s 无需密码", p.ExternalAddr)
+				}
+				extNoAuth = append(extNoAuth, redisProbeIssue{probe: p, reason: reason})
+				if p.ContainerName != "" {
+					anyDockerExt = true
+				}
+				continue
+			}
+			if p.LoopbackResult == shared.RedisAuthNone {
+				switch p.ExternalResult {
+				case shared.RedisAuthProtected:
+					anyProtectedBlock = true
+					localNoAuth = append(localNoAuth, redisProbeIssue{probe: p, reason: "回环无需密码，外部连接已开启保护模式"})
+				case shared.RedisAuthRequired:
+					localNoAuth = append(localNoAuth, redisProbeIssue{probe: p, reason: "回环无需密码，外部需要认证"})
+				case shared.RedisAuthUnknown:
+					anyLocalUnknownExt = true
+					localNoAuth = append(localNoAuth, redisProbeIssue{probe: p, reason: "回环无需密码，外部探测未知"})
+				default:
+					localNoAuth = append(localNoAuth, redisProbeIssue{probe: p, reason: "仅回环监听，无需密码"})
+				}
+				continue
+			}
+			var unknownParts []string
+			if p.LoopbackResult == shared.RedisAuthUnknown {
+				unknownParts = append(unknownParts, "回环探测未知")
+			}
+			if p.ExternalResult == shared.RedisAuthUnknown {
+				unknownParts = append(unknownParts, "外部探测未知")
+			}
+			if len(unknownParts) > 0 {
+				unknownProbes = append(unknownProbes, redisProbeIssue{probe: p, reason: strings.Join(unknownParts, "、")})
+				continue
+			}
+			if p.ExternalResult == shared.RedisAuthProtected || p.LoopbackResult == shared.RedisAuthProtected {
+				anyProtectedPass = true
+				passNotes = append(passNotes, formatProbe(p)+"（已开启保护模式）")
+			} else {
+				passNotes = append(passNotes, formatProbe(p)+"（需要密码认证）")
+			}
+			continue
+		}
+
+		// Backward compatibility for legacy single-Result reports.
 		switch p.Result {
 		case shared.RedisAuthNone:
 			if !isLoopbackListenAddr(p.ListenAddr) {
-				extNoAuth = append(extNoAuth, p)
+				extNoAuth = append(extNoAuth, redisProbeIssue{probe: p, reason: "对外监听，无需认证"})
 				if p.ContainerName != "" {
 					anyDockerExt = true
 				}
 			} else {
-				localNoAuth = append(localNoAuth, p)
+				localNoAuth = append(localNoAuth, redisProbeIssue{probe: p, reason: "仅回环监听，无需认证"})
 			}
+		case shared.RedisAuthProtected:
+			anyProtectedPass = true
+			passNotes = append(passNotes, formatProbe(p)+"（已开启保护模式）")
 		case shared.RedisAuthUnknown:
-			unknownProbes = append(unknownProbes, p)
+			unknownProbes = append(unknownProbes, redisProbeIssue{probe: p, reason: "探测失败"})
+		default:
+			passNotes = append(passNotes, formatProbe(p)+"（需要密码认证）")
 		}
 	}
 
 	if len(extNoAuth) > 0 || len(localNoAuth) > 0 {
 		res.Status = shared.HealthStatusFail
-		formatProbe := func(p shared.HealthRedisProbe) string {
-			listen := p.ListenAddr
-			if listen == "" {
-				listen = "0.0.0.0"
-			}
-			if p.ContainerName != "" {
-				return fmt.Sprintf("容器 %s (%s:%d)", p.ContainerName, listen, p.Port)
-			}
-			return fmt.Sprintf("%s:%d", listen, p.Port)
-		}
 		var details []string
-		for _, p := range extNoAuth {
-			details = append(details, formatProbe(p)+"（对外监听，无需认证）")
+		for _, item := range extNoAuth {
+			details = append(details, fmt.Sprintf("%s（%s）", formatProbe(item.probe), item.reason))
 		}
-		for _, p := range localNoAuth {
-			details = append(details, formatProbe(p)+"（仅回环监听，无需认证）")
+		for _, item := range localNoAuth {
+			details = append(details, fmt.Sprintf("%s（%s）", formatProbe(item.probe), item.reason))
 		}
 		actual := strings.Join(details, "；")
+		if anyProtectedBlock {
+			actual += "。目前靠保护模式阻止外部访问，修改配置时容易失效，建议设置密码"
+		}
+		if anyLocalUnknownExt && len(extNoAuth) == 0 {
+			actual += "。部分端口未能完成非回环源地址探测，无法确认外部是否可连，建议核查绑定地址并设置密码"
+		}
 		if anyDockerExt {
 			actual += "。注意：Docker 发布的非回环端口直接写入 iptables，会绕过 UFW 规则，视为对公网开放"
 		}
+		if len(unknownProbes) > 0 {
+			actual += fmt.Sprintf("；另有 %d 个端口未能完成探测", len(unknownProbes))
+		}
 		res.Actual = actual
 
-		firstTarget := append(extNoAuth, localNoAuth...)[0]
+		firstTarget := append(extNoAuth, localNoAuth...)[0].probe
 		viewCmd := fmt.Sprintf("ss -ltnp | grep ':%d\\b'", firstTarget.Port)
 		if firstTarget.ContainerName != "" {
 			viewCmd = fmt.Sprintf("docker inspect %s && ss -ltnp | grep ':%d\\b'", safeDockerNameArg(firstTarget.ContainerName), firstTarget.Port)
@@ -205,29 +282,38 @@ func evalAppRedisNoAuth(facts shared.HealthFacts) shared.HealthCheckResult {
 
 		if len(extNoAuth) > 0 {
 			res.Severity = shared.HealthSeverityCritical
-			res.Summary = fmt.Sprintf("发现 %d 个对外监听的 Redis 端口无需密码认证", len(extNoAuth))
+			res.Summary = "Redis 对外开放且无需密码"
 			res.Risk = "未设置密码且对外暴露的 Redis 可被远程读取/篡改数据，并常被直接利用写入 SSH 公钥或定时任务获取主机权限；Docker 发布的非回环端口会绕过 UFW 直接暴露。"
 		} else {
 			res.Severity = shared.HealthSeverityMedium
-			res.Summary = fmt.Sprintf("发现 %d 个仅监听回环地址的 Redis 端口无需密码认证", len(localNoAuth))
-			res.Risk = "即使仅监听本机回环地址，未启用认证的 Redis 仍可能被本机低权限进程或 SSRF 漏洞直接访问与利用。"
+			res.Summary = "Redis 未设密码，本机任何用户和进程都能访问"
+			if anyProtectedBlock {
+				res.Risk = "未设置密码的 Redis 可被本机任意低权限用户或进程直接访问；目前仅依赖保护模式拦截外部连接，一旦修改配置极易导致对外暴露。"
+			} else {
+				res.Risk = "即使仅监听本机回环地址，未启用认证的 Redis 仍可能被本机低权限进程或 SSRF 漏洞直接访问与利用。"
+			}
 		}
 		return res
 	}
 
 	if len(unknownProbes) > 0 {
 		res.Status = shared.HealthStatusUnknown
-		res.Summary = fmt.Sprintf("无法连接检测 %d 个 Redis 端口的认证状态", len(unknownProbes))
+		res.Summary = fmt.Sprintf("无法完整检测 %d 个 Redis 端口的认证状态", len(unknownProbes))
 		var parts []string
-		for _, p := range unknownProbes {
-			parts = append(parts, fmt.Sprintf("%s:%d", p.ListenAddr, p.Port))
+		for _, item := range unknownProbes {
+			parts = append(parts, fmt.Sprintf("%s（%s）", formatProbe(item.probe), item.reason))
 		}
 		res.Actual = "探测失败：" + strings.Join(parts, "、")
 		return res
 	}
 
 	res.Status = shared.HealthStatusPass
-	res.Summary = fmt.Sprintf("已检测 %d 个 Redis 端口，均要求密码认证", len(probes))
+	if anyProtectedPass {
+		res.Summary = fmt.Sprintf("已检测 %d 个 Redis 端口，均要求认证或已开启保护模式", len(probes))
+		res.Actual = strings.Join(passNotes, "；")
+	} else {
+		res.Summary = fmt.Sprintf("已检测 %d 个 Redis 端口，均要求密码认证", len(probes))
+	}
 	return res
 }
 
@@ -486,12 +572,33 @@ func evalDockerStaleImage(facts shared.HealthFacts, ctx healthEvalContext) share
 	return res
 }
 
+// isDigestPinnedDockerImage reports whether ref is pinned by an immutable
+// @sha256:<hex> digest or is itself a bare image ID (sha256:<hex>).
+func isDigestPinnedDockerImage(ref string) bool {
+	s := strings.TrimSpace(ref)
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "sha256:") {
+		return dockerSHA256DigestRe.MatchString(s[len("sha256:"):])
+	}
+	if idx := strings.Index(lower, "@sha256:"); idx > 0 {
+		return dockerSHA256DigestRe.MatchString(s[idx+len("@sha256:"):])
+	}
+	return false
+}
+
 // parseDockerImageRef splits an image reference such as
 // "registry:5000/org/nginx:1.27.3@sha256:..." into (repo, tag).
+// Bare image IDs ("sha256:...") return (ref, "") so the digest is never misread as a tag.
 func parseDockerImageRef(ref string) (repo, tag string) {
 	s := strings.TrimSpace(ref)
 	if s == "" {
 		return "", ""
+	}
+	if strings.HasPrefix(strings.ToLower(s), "sha256:") {
+		return s, ""
 	}
 	// Strip digest suffix if present.
 	if at := strings.IndexByte(s, '@'); at >= 0 {
@@ -521,6 +628,9 @@ func evalDockerLatestTag(facts shared.HealthFacts) shared.HealthCheckResult {
 	var firstName string
 	for _, c := range facts.Docker.Containers {
 		if c.InspectError != "" && c.Image == "" {
+			continue
+		}
+		if isDigestPinnedDockerImage(c.Image) {
 			continue
 		}
 		_, tag := parseDockerImageRef(c.Image)
@@ -560,7 +670,7 @@ func evalDockerLatestTag(facts shared.HealthFacts) shared.HealthCheckResult {
 	if len(facts.Docker.Containers) == 0 {
 		res.Summary = "当前无运行中的 Docker 容器"
 	} else {
-		res.Summary = fmt.Sprintf("已检查 %d 个运行中容器，均已固定版本标签或提供版本变量", len(facts.Docker.Containers))
+		res.Summary = fmt.Sprintf("已检查 %d 个运行中容器，均已固定版本标签、镜像摘要或提供版本变量", len(facts.Docker.Containers))
 	}
 	return res
 }

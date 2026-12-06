@@ -121,8 +121,12 @@ func (e *linuxHealthEnv) FindDockerSocket() string {
 	return findDockerSocketOS()
 }
 
-func (e *linuxHealthEnv) ProbeRedis(ctx context.Context, addr string, port int) string {
-	return probeRedisTCP(ctx, addr, port)
+func (e *linuxHealthEnv) NonLoopbackAddr(ipv6 bool) string {
+	return selectLocalNonLoopbackAddr(ipv6)
+}
+
+func (e *linuxHealthEnv) ProbeRedis(ctx context.Context, localAddr, targetAddr string, port int) string {
+	return probeRedisTCPFrom(ctx, localAddr, targetAddr, port)
 }
 
 func (e *linuxHealthEnv) RunningProcesses() ([]string, error) {

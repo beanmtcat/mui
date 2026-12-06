@@ -61,9 +61,10 @@ const (
 	ListenerOwnerNone      = "none"
 	ListenerOwnerUnknown   = "unknown"
 
-	RedisAuthNone     = "noauth"
-	RedisAuthRequired = "auth_required"
-	RedisAuthUnknown  = "unknown"
+	RedisAuthNone      = "noauth"
+	RedisAuthProtected = "protected"
+	RedisAuthRequired  = "auth_required"
+	RedisAuthUnknown   = "unknown"
 )
 
 // DockerAllowedVersionEnvVars lists the ONLY container/image environment
@@ -299,13 +300,18 @@ type HealthListenerProcess struct {
 	Deleted bool   `json:"deleted,omitempty"`
 }
 
-// HealthRedisProbe records the unauthenticated PING probe outcome for one Redis listener.
+// HealthRedisProbe records the unauthenticated PING probe outcomes for one Redis listener.
+// New Agents populate LoopbackResult and (for non-loopback listeners) ExternalResult / ExternalAddr;
+// Result is retained for backward compatibility with older single-probe reports.
 type HealthRedisProbe struct {
-	Port          int    `json:"port"`
-	ConnectAddr   string `json:"connectAddr"`
-	ListenAddr    string `json:"listenAddr"`
-	ContainerName string `json:"containerName,omitempty"`
-	Result        string `json:"result"` // noauth | auth_required | unknown
+	Port           int    `json:"port"`
+	ConnectAddr    string `json:"connectAddr"`
+	ListenAddr     string `json:"listenAddr"`
+	ContainerName  string `json:"containerName,omitempty"`
+	Result         string `json:"result,omitempty"`         // Legacy single-probe result: noauth | protected | auth_required | unknown
+	LoopbackResult string `json:"loopbackResult,omitempty"` // Loopback probe: noauth | protected | auth_required | unknown
+	ExternalResult string `json:"externalResult,omitempty"` // Non-loopback-source probe: noauth | protected | auth_required | unknown
+	ExternalAddr   string `json:"externalAddr,omitempty"`   // Non-loopback host/listen IP used for ExternalResult
 }
 
 // HealthAppsFacts holds watched OS package versions, panel forwarder version,
