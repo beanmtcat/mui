@@ -12,6 +12,7 @@ func CallHelper(string, shared.DesiredState) error { return errors.New("Linux on
 func CallHelperJob(shared.Job) error               { return errors.New("Linux only") }
 func QueryHostStatus() HostStatus                  { return HostStatus{UFW: "unsupported", Supported: false} }
 func QueryIDSPoll() (shared.IDSReport, error)      { return shared.IDSReport{}, errors.New("Linux only") }
+func QueryHealthScan() (shared.HealthFacts, error) { return shared.HealthFacts{}, errors.New("Linux only") }
 func ReadCurrent() shared.DesiredState             { return shared.DesiredState{} }
 func CoreVersion() string                          { return "unavailable" }
 func CheckCoreBuild() error                        { return errors.New("Linux only") }

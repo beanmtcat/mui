@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   api, list, mutation, bytes, canHostNodes,
   type Certificate, type ConnectionIP, type Customer, type FirewallRule, type ForwardRule, type InstallGuide,
-  type Node, type NodeTemplate, type Operation, type Route, type Server, type Subscription, type SurgeTemplate, type TelegramSettings,
+  type Node, type NodeTemplate, type Operation, type Route, type Server, type ServerHealthSummary, type Subscription, type SurgeTemplate, type TelegramSettings,
 } from "../api";
 import { MemoSecretField as SecretField, MemoSecretTextarea as SecretTextarea, MemoMaskedValue as MaskedValue } from "../components/secrets";
 import CertificateFileField from "../components/CertificateFileField";
@@ -22,7 +22,7 @@ export type { Notice };
 export type ModalSpec =
   | { kind: "relay"; from?: string; to: string; routeId?: string }
   | { kind: "serverFault"; serverId: string }
-  | { kind: "serverIDS"; serverId: string }
+  | { kind: "serverIDS"; serverId: string; tab?: "ids" | "health" }
   | { kind: "server"; form: ServerForm }
   | { kind: "node"; form: NodeForm; templateId: string }
   | { kind: "template"; form: TemplateForm }
@@ -72,6 +72,7 @@ export function useAppState() {
     [operations, setOperations] = useState<Operation[]>([]),
     [agentReleases, setAgentReleases] = useState<Record<string, string>>({}),
     [coreReleases, setCoreReleases] = useState<Record<string, string>>({}),
+    [healthSummaries, setHealthSummaries] = useState<Record<string, ServerHealthSummary>>({}),
     [trafficLimitThreshold, setTrafficLimitThreshold] = useState(80);
   const trafficThresholdLoaded = useRef(false);
   const trafficThresholdLoading = useRef(false);
@@ -139,6 +140,17 @@ export function useAppState() {
         trafficThresholdLoading.current = false;
       });
   }, [syncTrafficLimitThreshold]);
+
+  const reloadHealth = useCallback(async () => {
+    try {
+      const items = await api<ServerHealthSummary[]>("/api/health");
+      const next: Record<string, ServerHealthSummary> = {};
+      for (const item of items) next[item.serverId] = item;
+      setHealthSummaries(next);
+    } catch {
+      // Keep previous health summary snapshot if polling fails transiently.
+    }
+  }, []);
 
   const loadDashboardTraffic = useCallback(async (
     onFailure?: (msg: string) => void,
@@ -212,6 +224,7 @@ export function useAppState() {
         load<Customer>("/api/customers", setCustomers),
         api<Record<string, string>>("/api/agent/release").then(setAgentReleases).catch(() => setAgentReleases({})),
         api<Record<string, string>>("/api/core/release").then(setCoreReleases).catch(() => setCoreReleases({})),
+        reloadHealth(),
         ...(withTraffic ? [loadDashboardTraffic(recordFailure)] : []),
       ]);
       if (!withTraffic && tabRef.current === "dashboard") {
@@ -230,7 +243,7 @@ export function useAppState() {
         void refreshRef.current();
       }
     }
-  }, [loadAll, loadDashboardTraffic]);
+  }, [loadAll, loadDashboardTraffic, reloadHealth]);
 
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
@@ -290,9 +303,11 @@ export function useAppState() {
           setSubs(u);
           break;
         }
-        case "servers":
-          setServers(await loadAll<Server>("/api/servers"));
+        case "servers": {
+          const [s] = await Promise.all([loadAll<Server>("/api/servers"), reloadHealth()]);
+          setServers(s);
           break;
+        }
         case "globe": {
           const [s, n, r] = await Promise.all([loadAll<Server>("/api/servers"), loadAll<Node>("/api/nodes"), loadAll<Route>("/api/routes")]);
           setServers(s);
@@ -383,7 +398,7 @@ export function useAppState() {
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("mui:watch", onWatch);
     };
-  }, [authed, tab, loadAll, loadDashboardTraffic]);
+  }, [authed, tab, loadAll, loadDashboardTraffic, reloadHealth]);
 
   const activeNodes = useMemo(() => nodes.filter((n) => n.status === "active" && n.enabled), [nodes]);
   const onlineServers = useMemo(() => servers.filter((s) => s.status === "online"), [servers]);
@@ -689,7 +704,7 @@ export function useAppState() {
 
   return useMemo(() => ({
     refreshing, screenshotMode, setScreenshotMode, theme, setTheme, authed, setAuthed, totpEnabled, setTotpEnabled, tab, currentServerId,
-    servers, applyServerWeights, nodes, templates, certificates, rules, forwards, routes, subs, surgeTemplates, surgeTemplatesStatus, customers, operations, agentReleases, coreReleases, trafficLimitThreshold, ensureTrafficLimitThreshold, syncTrafficLimitThreshold,
+    servers, applyServerWeights, healthSummaries, reloadHealth, nodes, templates, certificates, rules, forwards, routes, subs, surgeTemplates, surgeTemplatesStatus, customers, operations, agentReleases, coreReleases, trafficLimitThreshold, ensureTrafficLimitThreshold, syncTrafficLimitThreshold,
     refreshTick, pollTick, modal, confirmation, setConfirmation, batch, setBatch,
     installInfo, setInstallInfo, installMethod, setInstallMethod, installArch, setInstallArch, issued, setIssued, preview, setPreview,
     trafficNode, setTrafficNode, trafficSub, setTrafficSub, agentDownloads, setAgentDownloads, offlineServer, setOfflineServer,
@@ -700,7 +715,7 @@ export function useAppState() {
     onlySharedSubNodes, routePath, restartNotice, surgeImportHelp, protect, redactScreenshot, expiring,
   }), [
     refreshing, screenshotMode, theme, authed, totpEnabled, tab, currentServerId,
-    servers, applyServerWeights, nodes, templates, certificates, rules, forwards, routes, subs, surgeTemplates, surgeTemplatesStatus, customers, operations, agentReleases, coreReleases, trafficLimitThreshold, ensureTrafficLimitThreshold, syncTrafficLimitThreshold,
+    servers, applyServerWeights, healthSummaries, reloadHealth, nodes, templates, certificates, rules, forwards, routes, subs, surgeTemplates, surgeTemplatesStatus, customers, operations, agentReleases, coreReleases, trafficLimitThreshold, ensureTrafficLimitThreshold, syncTrafficLimitThreshold,
     refreshTick, pollTick, modal, confirmation, batch,
     installInfo, installMethod, installArch, issued, preview,
     trafficNode, trafficSub, agentDownloads, offlineServer,

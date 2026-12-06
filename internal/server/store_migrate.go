@@ -344,6 +344,13 @@ ARM64 服务器将 amd64 换成 arm64。已是当前构建、Agent 不支持自�
 		`CREATE TABLE IF NOT EXISTS mui_ids_state (server_id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_ms BIGINT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS mui_ids_allowed_ports (server_id TEXT NOT NULL, proto TEXT NOT NULL, port INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '', created_ms BIGINT NOT NULL, PRIMARY KEY(server_id, proto, port))`,
 	},
+	{
+		`CREATE TABLE IF NOT EXISTS mui_health_reports (server_id TEXT PRIMARY KEY, scanned_at BIGINT NOT NULL, agent_version TEXT NOT NULL DEFAULT '', facts TEXT NOT NULL, errors TEXT NOT NULL DEFAULT '{}')`,
+		`CREATE TABLE IF NOT EXISTS mui_health_results (server_id TEXT NOT NULL, check_id TEXT NOT NULL, status TEXT NOT NULL, severity TEXT NOT NULL, detail TEXT NOT NULL, first_failed_at BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(server_id, check_id))`,
+		`CREATE INDEX IF NOT EXISTS mui_idx_health_results_server ON mui_health_results(server_id)`,
+		`CREATE TABLE IF NOT EXISTS mui_health_baselines (server_id TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, accepted_at BIGINT NOT NULL, PRIMARY KEY(server_id, kind, value))`,
+		`CREATE INDEX IF NOT EXISTS mui_idx_health_baselines_server_kind ON mui_health_baselines(server_id, kind)`,
+	},
 }
 
 var dataMigrations = map[int64]func(*sql.Tx, string) error{

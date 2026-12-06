@@ -517,6 +517,14 @@ func (a *App) notifyHostSecurity(key, title, serverLabel, ip, detail string, at 
 	a.notify("hostSecurity", key, b.String())
 }
 
+func idsBruteForceThreshold(hostSec TelegramHostSecurityEvent) int64 {
+	threshold := int64(hostSec.BruteForceThreshold)
+	if threshold < 3 {
+		return 10
+	}
+	return threshold
+}
+
 // agentIDS handles POST /agent/ids without acquiring lockServer or touching
 // mui_servers documents, keeping host IDS isolated from heartbeats and jobs.
 func (a *App) agentIDS(w http.ResponseWriter, r *http.Request) {
@@ -558,10 +566,7 @@ func (a *App) agentIDS(w http.ResponseWriter, r *http.Request) {
 		tgStored = defaultStoredTelegramSettings()
 	}
 	hostSec := tgStored.Events.HostSecurity
-	threshold := int64(hostSec.BruteForceThreshold)
-	if threshold < 3 {
-		threshold = 10
-	}
+	threshold := idsBruteForceThreshold(hostSec)
 
 	// 1. Process SSH failures FIRST so failures in the same batch are counted
 	// before checking whether a subsequent login is a suspected compromise.

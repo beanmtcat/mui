@@ -3,6 +3,7 @@ import { api, mutation, type IDSEvent, type IDSListenPort, type ServerIDSDetail 
 import { useApp } from "../app/context";
 import { useBusy } from "../app/ui";
 import { Dialog } from "./Dialog";
+import ServerHealthTab from "./ServerHealthTab";
 
 function eventBadge(ev: IDSEvent): { label: string; cls: string } {
   switch (ev.kind) {
@@ -22,12 +23,18 @@ function formatPortLabel(p: IDSListenPort): string {
   return `${p.proto}/${p.port} (${p.address || "*"})${proc}`;
 }
 
-export default function ServerIDSDialog({ serverId }: { serverId: string }) {
+export default function ServerIDSDialog({ serverId, initialTab = "ids" }: { serverId: string; initialTab?: "ids" | "health" }) {
   const { act, servers } = useApp();
   const server = servers.find((s) => s.id === serverId);
+  const [activeTab, setActiveTab] = useState<"ids" | "health">(initialTab);
   const [detail, setDetail] = useState<ServerIDSDetail | null>(null);
   const [loadError, setLoadError] = useState("");
+  const [healthBusy, setHealthBusy] = useState(false);
   const { busy, run } = useBusy();
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab, serverId]);
 
   const load = useCallback(() => {
     setLoadError("");
@@ -37,8 +44,10 @@ export default function ServerIDSDialog({ serverId }: { serverId: string }) {
   }, [serverId]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (activeTab === "ids" && !detail && !loadError) {
+      load();
+    }
+  }, [activeTab, detail, loadError, load]);
 
   const allowPort = (p: IDSListenPort) => {
     void run(async () => {
@@ -71,10 +80,45 @@ export default function ServerIDSDialog({ serverId }: { serverId: string }) {
       title={server ? `主机安全 · ${server.name}` : "主机安全"}
       value={null}
       initial={null}
-      busy={busy}
+      busy={busy || healthBusy}
       wide
     >
       <div className="idsDialogBody">
+        <div className="healthTabs" role="tablist" aria-label="主机安全标签页">
+          <button
+            type="button"
+            role="tab"
+            id="host-sec-tab-ids"
+            aria-selected={activeTab === "ids"}
+            aria-controls="host-sec-panel-ids"
+            className={activeTab === "ids" ? "active" : ""}
+            onClick={() => setActiveTab("ids")}
+          >
+            入侵告警
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="host-sec-tab-health"
+            aria-selected={activeTab === "health"}
+            aria-controls="host-sec-panel-health"
+            className={activeTab === "health" ? "active" : ""}
+            onClick={() => setActiveTab("health")}
+          >
+            安全体检
+          </button>
+        </div>
+
+        {activeTab === "health" ? (
+          <div id="host-sec-panel-health" role="tabpanel" aria-labelledby="host-sec-tab-health">
+            <ServerHealthTab
+              serverId={serverId}
+              onSwitchToIDS={() => setActiveTab("ids")}
+              onBusyChange={setHealthBusy}
+            />
+          </div>
+        ) : (
+        <div id="host-sec-panel-ids" role="tabpanel" aria-labelledby="host-sec-tab-ids" className="idsTabPanel">
         {loadError ? (
           <div role="alert">
             <p className="bad">{loadError}</p>
@@ -199,6 +243,8 @@ export default function ServerIDSDialog({ serverId }: { serverId: string }) {
               )}
             </section>
           </>
+        )}
+        </div>
         )}
       </div>
     </Dialog>

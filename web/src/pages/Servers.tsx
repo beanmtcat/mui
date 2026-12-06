@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { bytes, canHostNodes, mutation, type InstallGuide, type Server } from "../api";
 import { useApp } from "../app/context";
 import { ServerOrderModal } from "../components/ServerOrderSorter";
+import { buildHealthTooltip, HEALTH_GRADE_META, healthStaleDays } from "../forms/ServerHealthTab";
 import {
   canMarkServerFault,
   countryFlag,
@@ -22,7 +23,7 @@ import { ActionMenu, Empty, HelpTip, parseSort, SortHeader, sortRows, Status, Ta
 import { useUrlParam } from "../app/url";
 
 export default function Servers() {
-  const { openModal, servers, nodes, forwards, operations, agentReleases, coreReleases, upgradingAgentIDs, updatingAgentIDs, serverWarnings, trafficLimitThreshold, ensureTrafficLimitThreshold, goTo, act, copy, runBatch, setConfirmation, setAgentDownloads, setOfflineServer, openServer, showInstall, deleteServer, matches, protect } = useApp();
+  const { openModal, servers, healthSummaries, nodes, forwards, operations, agentReleases, coreReleases, upgradingAgentIDs, updatingAgentIDs, serverWarnings, trafficLimitThreshold, ensureTrafficLimitThreshold, goTo, act, copy, runBatch, setConfirmation, setAgentDownloads, setOfflineServer, openServer, showInstall, deleteServer, matches, protect } = useApp();
   useEffect(() => {
     ensureTrafficLimitThreshold();
   }, [ensureTrafficLimitThreshold]);
@@ -149,6 +150,7 @@ export default function Servers() {
                     <SortHeader sort={sort} id="address" label="公网地址" />
                     <SortHeader sort={sort} id="status" label="Agent" />
                     <th>UFW</th>
+                    <th>体检</th>
                     <SortHeader sort={sort} id="traffic" label="本周期 / 累计流量" title="当前流量周期用量（有限额时展示进度条）及 Agent 采样累计网卡收发量。" />
                     <SortHeader sort={sort} id="nodes" label="节点" />
                     <SortHeader sort={sort} id="forwards" label="转发" title="包含停用和链路自动生成的转发规则；不包含正在删除的规则。" />
@@ -160,7 +162,7 @@ export default function Servers() {
                     <Fragment key={group}>
                       {hasNamedGroups && (
                         <tr className="serverGroupRow">
-                          <td colSpan={10}>
+                          <td colSpan={11}>
                             <div className="serverGroupBar">
                               <strong>{group}</strong>
                               <span>{items.length} 台</span>
@@ -266,6 +268,30 @@ export default function Servers() {
                           <Status value={manualFirewall(s) ? "manual" : s.firewallConflict ? "conflict" : s.ufwStatus} />
                         </button>
                       </td>
+                      <td>
+                        {(() => {
+                          const hs = healthSummaries[s.id];
+                          const fallbackGrade = s.managementMode === "offline" || s.managementMode === "external" ? "unsupported" : "unscanned";
+                          const grade = hs?.grade || fallbackGrade;
+                          const meta = HEALTH_GRADE_META[grade] || HEALTH_GRADE_META.unscanned;
+                          const staleDays = healthStaleDays(hs?.scannedAt);
+                          return (
+                            <div className="serverHealthCell">
+                              <button
+                                type="button"
+                                className={`${meta.cls} idsPillButton`}
+                                title={buildHealthTooltip(hs)}
+                                onClick={() => openModal({ kind: "serverIDS", serverId: s.id, tab: "health" })}
+                              >
+                                {hs?.activeScan ? "体检中…" : meta.label}
+                              </button>
+                              {staleDays > 0 && !hs?.activeScan && (
+                                <small className="serverHealthStale">{staleDays} 天前</small>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </td>
                       <td
                         className="serverTraffic"
                         title={[
@@ -323,9 +349,7 @@ export default function Servers() {
                           {s.managementMode === "offline" && <button onClick={() => setOfflineServer(s)}>离线配置</button>}
                           <ActionMenu>
                           <button type="button" onClick={() => openModal({ kind: "relay", to: s.id })}>作为中转</button>
-                          {(s.managementMode !== "offline" && s.managementMode !== "external" || !!s.idsSummary) && (
-                            <button type="button" onClick={() => openModal({ kind: "serverIDS", serverId: s.id })}>主机安全</button>
-                          )}
+                          <button type="button" onClick={() => openModal({ kind: "serverIDS", serverId: s.id })}>主机安全</button>
                           {(faultEligible || faultActive) && (
                             faultActive ? (
                               <button

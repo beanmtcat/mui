@@ -21,7 +21,7 @@ function EditDialog() {
   switch (modal.kind) {
     case "relay": return <RelayOverrideDialog key={`${modal.from || ""}:${modal.to}`} from={modal.from} to={modal.to} routeId={modal.routeId} />;
     case "serverFault": return <ServerFaultDialog key={modal.serverId} serverId={modal.serverId} />;
-    case "serverIDS": return <ServerIDSDialog key={modal.serverId} serverId={modal.serverId} />;
+    case "serverIDS": return <ServerIDSDialog key={modal.serverId} serverId={modal.serverId} initialTab={modal.tab} />;
     case "server": return <ServerDialog key={modal.form.id || "new"} initial={modal.form} />;
     case "node": return <NodeDialog key={modal.form.id || "new"} initial={modal.form} templateId={modal.templateId} />;
     case "template": return <TemplateDialog initial={modal.form} />;

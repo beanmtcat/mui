@@ -54,10 +54,11 @@ type helperRequest struct {
 }
 
 type helperResponse struct {
-	Error           string            `json:"error,omitempty"`
-	ProtocolVersion int               `json:"protocolVersion,omitempty"`
-	Status          *HostStatus       `json:"status,omitempty"`
-	IDS             *shared.IDSReport `json:"ids,omitempty"`
+	Error           string              `json:"error,omitempty"`
+	ProtocolVersion int                 `json:"protocolVersion,omitempty"`
+	Status          *HostStatus         `json:"status,omitempty"`
+	IDS             *shared.IDSReport   `json:"ids,omitempty"`
+	Health          *shared.HealthFacts `json:"health,omitempty"`
 }
 
 var (
@@ -165,7 +166,7 @@ func handleHelper(conn net.Conn) {
 	// Every write kind runs under the write lock. Status is read-only and
 	// exempt, so status queries keep working while an apply is in flight.
 	switch req.Kind {
-	case "status", "ids.poll":
+	case "status", "ids.poll", "health.scan":
 	case "ufw.ssh":
 		// The periodic SSH check never waits behind an apply, which runs the
 		// same check when it syncs UFW; waiting would stall the agent's
@@ -186,6 +187,9 @@ func handleHelper(conn net.Conn) {
 	case "ids.poll":
 		report := helperIDS().Poll()
 		resp.IDS = &report
+	case "health.scan":
+		facts := runHealthScan()
+		resp.Health = &facts
 	case "ufw.init":
 		err = initUFW()
 	case "ufw.confirm":
@@ -328,6 +332,17 @@ func QueryIDSPoll() (shared.IDSReport, error) {
 		return shared.IDSReport{}, errors.New("empty ids response")
 	}
 	return *resp.IDS, nil
+}
+
+func QueryHealthScan() (shared.HealthFacts, error) {
+	resp, err := callHelper("health.scan", shared.DesiredState{})
+	if err != nil {
+		return shared.HealthFacts{}, err
+	}
+	if resp.Health == nil {
+		return shared.HealthFacts{}, errors.New("empty health scan response")
+	}
+	return *resp.Health, nil
 }
 
 func hostStatus() HostStatus {

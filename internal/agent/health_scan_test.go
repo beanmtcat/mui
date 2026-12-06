@@ -1,0 +1,529 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"mui/internal/shared"
+)
+
+// NOTE: All Debian 12 (Bookworm), Ubuntu 24.04 (Noble), and Alpine 3.22 command
+// and file samples below are CONSTRUCTED according to each distribution's
+// official OpenSSH, shadow/passwd, UFW, iproute2/BusyBox, systemd timedatectl,
+// and OpenRC output formats (no live target hosts were queried during test authoring).
+
+const (
+	// Constructed Debian 12 (OpenSSH 9.2p1) sshd -T sample.
+	sampleDebian12SSHD = `port 22
+addressfamily any
+listenaddress [::]:22
+listenaddress 0.0.0.0:22
+permitrootlogin prohibit-password
+maxauthtries 6
+permitemptypasswords no
+passwordauthentication no
+kbdinteractiveauthentication no
+ciphers chacha20-poly1305@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,aes128-gcm@openssh.com,aes256-gcm@openssh.com
+macs umac-64-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha1-etm@openssh.com,umac-64@openssh.com,umac-128@openssh.com,hmac-sha2-256,hmac-sha2-512,hmac-sha1
+kexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,diffie-hellman-group16-sha512,diffie-hellman-group14-sha256
+`
+
+	// Constructed Ubuntu 24.04 (OpenSSH 9.6p1) sshd -T sample with password auth enabled.
+	sampleUbuntu2404SSHD = `port 22
+permitrootlogin yes
+maxauthtries 8
+permitemptypasswords no
+passwordauthentication yes
+kbdinteractiveauthentication no
+ciphers chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-cbc
+macs hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com
+kexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256
+`
+
+	// Constructed Alpine 3.22 (OpenSSH 10.0p1) sshd -T sample.
+	sampleAlpine322SSHD = `port 22
+permitrootlogin prohibit-password
+maxauthtries 4
+permitemptypasswords no
+passwordauthentication no
+kbdinteractiveauthentication no
+ciphers chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes256-gcm@openssh.com
+macs umac-128-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com
+kexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256
+`
+
+	// Constructed Debian 12 /etc/passwd sample.
+	sampleDebian12Passwd = `root:x:0:0:root:/root:/bin/bash
+daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin
+sync:x:4:65534:sync:/bin:/bin/sync
+sshd:x:105:65534::/run/sshd:/usr/sbin/nologin
+mui-agent:x:998:998::/var/lib/mui-agent:/usr/sbin/nologin
+debian:x:1000:1000:Debian:/home/debian:/bin/bash
+`
+
+	// Constructed Ubuntu 24.04 /etc/passwd sample.
+	sampleUbuntu2404Passwd = `root:x:0:0:root:/root:/bin/bash
+nobody:x:65534:65534:nonexistent:/nonexistent:/usr/sbin/nologin
+_apt:x:42:65534::/nonexistent:/usr/sbin/nologin
+ubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash
+`
+
+	// Constructed Alpine 3.22 /etc/passwd sample.
+	sampleAlpine322Passwd = `root:x:0:0:root:/root:/bin/ash
+bin:x:1:1:bin:/bin:/sbin/nologin
+daemon:x:2:2:daemon:/sbin:/sbin/nologin
+nobody:x:65534:65534:nobody:/:/sbin/nologin
+ops:x:1000:1000:Ops:/home/ops:/bin/sh
+`
+
+	// Constructed /etc/shadow samples (fake hashes only).
+	sampleDebian12Shadow = `root:$y$j9T$FakeSaltHere$FakeHashShouldNeverLeak1234567890:19800:0:99999:7:::
+daemon:*:19800:0:99999:7:::
+sshd:!:19800::::::
+debian:$6$FakeSalt$FakeHashValue:19800:0:99999:7:::
+`
+	sampleUbuntu2404Shadow = `root:!:19850:0:99999:7:::
+ubuntu:$y$j9T$FakeSalt$FakeHashValue:19850:0:99999:7:::
+guest::19850:0:99999:7:::
+`
+	sampleAlpine322Shadow = `root:$6$FakeAlpineSalt$FakeHashValue:20100:0:::::
+nobody:!:0:0:99999:7:::
+ops::20100:0:99999:7:::
+`
+
+	// Constructed UFW status verbose samples.
+	sampleDebian12UFW = `Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), disabled (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+22/tcp                     ALLOW IN    Anywhere                   # mui-ssh
+443/tcp                    ALLOW IN    Anywhere                   # mui-node-1
+3306/tcp                   ALLOW IN    10.0.0.0/8
+22/tcp (v6)                ALLOW IN    Anywhere (v6)              # mui-ssh
+443/tcp (v6)               ALLOW IN    Anywhere (v6)              # mui-node-1
+`
+	sampleUbuntu2404UFW = `Status: active
+Logging: on (low)
+Default: allow (incoming), allow (outgoing), disabled (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+OpenSSH                    ALLOW IN    Anywhere
+80,443/tcp                 ALLOW IN    Anywhere
+8000:8010/tcp on eth0      ALLOW IN    Anywhere
+6379/tcp                   DENY IN     Anywhere
+3306/tcp                   ALLOW OUT   Anywhere
+Anywhere on lo             ALLOW IN    Anywhere
+`
+	sampleAlpine322UFWInactive = `Status: inactive
+`
+
+	// Constructed timedatectl status samples.
+	sampleDebian12Timedatectl = `               Local time: Sat 2026-12-06 05:00:00 UTC
+           Universal time: Sat 2026-12-06 05:00:00 UTC
+                 RTC time: Sat 2026-12-06 05:00:00
+                Time zone: Etc/UTC (UTC, +0000)
+System clock synchronized: yes
+              NTP service: active
+          RTC in local TZ: no
+`
+	sampleUbuntu2404TimedatectlUnsynced = `               Local time: Sat 2026-12-06 05:00:00 UTC
+           Universal time: Sat 2026-12-06 05:00:00 UTC
+                 RTC time: Sat 2026-12-06 05:00:00
+                Time zone: Etc/UTC (UTC, +0000)
+System clock synchronized: no
+              NTP service: inactive
+          RTC in local TZ: no
+`
+
+	// Constructed BusyBox Alpine 3.22 netstat -lntp sample.
+	sampleAlpine322Netstat = `Active Internet connections (only servers)
+Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name
+tcp        0      0 0.0.0.0:22              0.0.0.0:*               LISTEN      101/sshd: /usr/sbin
+tcp        0      0 127.0.0.1:6379          0.0.0.0:*               LISTEN      202/redis-server
+tcp        0      0 0.0.0.0:3306            0.0.0.0:*               LISTEN      303/mariadbd
+tcp        0      0 :::22                   :::*                    LISTEN      101/sshd: /usr/sbin
+tcp        0      0 :::2375                 :::*                    LISTEN      404/dockerd
+`
+)
+
+func TestParseSSHDTestAcrossDistros(t *testing.T) {
+	t.Run("Debian 12 constructed sample", func(t *testing.T) {
+		m := parseSSHDTest(sampleDebian12SSHD)
+		if m["permitemptypasswords"] != "no" || m["permitrootlogin"] != "prohibit-password" || m["maxauthtries"] != "6" {
+			t.Fatalf("unexpected debian sshd map: %#v", m)
+		}
+		if _, exists := m["port"]; exists {
+			t.Fatalf("irrelevant key 'port' should not be retained: %#v", m)
+		}
+	})
+	t.Run("Ubuntu 24.04 constructed sample", func(t *testing.T) {
+		m := parseSSHDTest(sampleUbuntu2404SSHD)
+		if m["permitrootlogin"] != "yes" || m["passwordauthentication"] != "yes" || m["maxauthtries"] != "8" {
+			t.Fatalf("unexpected ubuntu sshd map: %#v", m)
+		}
+		if !strings.Contains(m["ciphers"], "aes128-cbc") {
+			t.Fatalf("expected weak cipher parsed: %#v", m["ciphers"])
+		}
+	})
+	t.Run("Alpine 3.22 constructed sample", func(t *testing.T) {
+		m := parseSSHDTest(sampleAlpine322SSHD)
+		if m["permitrootlogin"] != "prohibit-password" || m["passwordauthentication"] != "no" || m["maxauthtries"] != "4" {
+			t.Fatalf("unexpected alpine sshd map: %#v", m)
+		}
+	})
+}
+
+func TestParsePasswdAcrossDistros(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		raw       string
+		wantUsers []string
+	}{
+		{"Debian 12", sampleDebian12Passwd, []string{"root", "debian"}},
+		{"Ubuntu 24.04", sampleUbuntu2404Passwd, []string{"root", "ubuntu"}},
+		{"Alpine 3.22", sampleAlpine322Passwd, []string{"root", "ops"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			users, truncated := parsePasswd(tc.raw)
+			if truncated {
+				t.Fatalf("expected non-truncated passwd")
+			}
+			var login []string
+			for _, u := range users {
+				if isInteractiveShell(u.Shell) {
+					login = append(login, u.Name)
+				}
+				if u.Name == "root" && !u.IsRoot {
+					t.Fatalf("expected root.IsRoot=true")
+				}
+			}
+			if strings.Join(login, ",") != strings.Join(tc.wantUsers, ",") {
+				t.Fatalf("login users=%v, want %v", login, tc.wantUsers)
+			}
+		})
+	}
+}
+
+func TestParseShadowEmptyPasswordsNeverLeaksHashes(t *testing.T) {
+	if got := parseShadowEmptyPasswords(sampleDebian12Shadow); len(got) != 0 {
+		t.Fatalf("debian shadow should have 0 empty passwords, got %v", got)
+	}
+	if got := parseShadowEmptyPasswords(sampleUbuntu2404Shadow); len(got) != 1 || got[0] != "guest" {
+		t.Fatalf("ubuntu shadow got %v, want [guest]", got)
+	}
+	if got := parseShadowEmptyPasswords(sampleAlpine322Shadow); len(got) != 1 || got[0] != "ops" {
+		t.Fatalf("alpine shadow got %v, want [ops]", got)
+	}
+}
+
+func TestForgedUsernameSanitization(t *testing.T) {
+	longName := strings.Repeat("a", 120)
+	longCJK := strings.Repeat("测", 80)
+
+	cases := []struct {
+		name      string
+		raw       string
+		wantNoCtl bool
+		maxRunes  int
+	}{
+		{"spaces", "evil   user", true, 64},
+		{"newlines and tabs", "alice\r\nbob\tcharlie", true, 64},
+		{"ansi escape", "\x1b[31mroot\x1b[0m", true, 64},
+		{"nul and bell", "back\x00door\x07\x1f", true, 64},
+		{"overlong ascii", longName, true, 64},
+		{"overlong utf8", longCJK, true, 64},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := shared.SanitizeHealthField(tc.raw, tc.maxRunes)
+			if utf8.RuneCountInString(got) > tc.maxRunes {
+				t.Fatalf("sanitized length %d exceeds %d: %q", utf8.RuneCountInString(got), tc.maxRunes, got)
+			}
+			for _, r := range got {
+				if r < 0x20 || r == 0x7f {
+					t.Fatalf("control char %U survived in %q", r, got)
+				}
+			}
+		})
+	}
+
+	// Verify forged UID 0 usernames like "root " or "root\x07" are NOT treated as real root.
+	forgedPasswd := strings.Join([]string{
+		"root:x:0:0:root:/root:/bin/bash",
+		"root :x:0:0:fake:/root:/bin/bash",
+		"root\x07:x:0:0:fake2:/root:/bin/bash",
+		"evil\x1b[31m\tuser\x00:x:1001:1001::/home/e:/bin/sh",
+		longName + ":x:1002:1002::/home/l:/bin/bash",
+	}, "\n")
+	users, _ := parsePasswd(forgedPasswd)
+	if len(users) != 5 {
+		t.Fatalf("expected 5 parsed users, got %d", len(users))
+	}
+	if !users[0].IsRoot {
+		t.Fatalf("real root must have IsRoot=true")
+	}
+	if users[1].IsRoot || users[2].IsRoot {
+		t.Fatalf("forged root entries must have IsRoot=false: %+v %+v", users[1], users[2])
+	}
+	if strings.ContainsAny(users[3].Name, "\x1b\x00\t\n\r") {
+		t.Fatalf("forged username not sanitized: %q", users[3].Name)
+	}
+	if utf8.RuneCountInString(users[4].Name) != healthMaxNameRunes {
+		t.Fatalf("overlong username length=%d, want %d", utf8.RuneCountInString(users[4].Name), healthMaxNameRunes)
+	}
+
+	// Forged empty-password username in /etc/shadow must also be cleaned.
+	forgedShadow := "bad\x1b[31m\tuser\x00::19800:0:99999:7:::\n" + longName + "::19800::::::\n"
+	emptyUsers := parseShadowEmptyPasswords(forgedShadow)
+	if len(emptyUsers) != 2 {
+		t.Fatalf("expected 2 empty shadow users, got %v", emptyUsers)
+	}
+	for _, u := range emptyUsers {
+		if utf8.RuneCountInString(u) > healthMaxNameRunes || strings.ContainsAny(u, "\x1b\x00\t\n\r") {
+			t.Fatalf("shadow username not cleanly sanitized: %q", u)
+		}
+	}
+}
+
+func TestParseUFWStatusVerboseAcrossDistros(t *testing.T) {
+	t.Run("Debian 12 active deny", func(t *testing.T) {
+		status, defIn, defOut, defRouted, rules := parseUFWStatusVerbose(sampleDebian12UFW)
+		if status != "active" || defIn != "deny" || defOut != "allow" || defRouted != "disabled" {
+			t.Fatalf("got status=%q in=%q out=%q routed=%q", status, defIn, defOut, defRouted)
+		}
+		if len(rules) != 5 {
+			t.Fatalf("expected 5 rules, got %d: %#v", len(rules), rules)
+		}
+		if rules[2].PortFrom != 3306 || rules[2].From != "10.0.0.0/8" || rules[2].V6 {
+			t.Fatalf("unexpected mysql rule: %+v", rules[2])
+		}
+		if !rules[3].V6 || rules[3].From != "Anywhere" {
+			t.Fatalf("unexpected v6 ssh rule: %+v", rules[3])
+		}
+	})
+
+	t.Run("Ubuntu 24.04 multiport range deny out lo", func(t *testing.T) {
+		status, defIn, _, _, rules := parseUFWStatusVerbose(sampleUbuntu2404UFW)
+		if status != "active" || defIn != "allow" {
+			t.Fatalf("got status=%q defIn=%q", status, defIn)
+		}
+		// 80,443/tcp expands into 2 rules -> total 7 rules.
+		if len(rules) != 7 {
+			t.Fatalf("expected 7 rules after multiport expansion, got %d: %#v", len(rules), rules)
+		}
+		if rules[0].App != "OpenSSH" {
+			t.Fatalf("expected OpenSSH app rule: %+v", rules[0])
+		}
+		if rules[1].PortFrom != 80 || rules[2].PortFrom != 443 {
+			t.Fatalf("expected 80 and 443 rules: %+v %+v", rules[1], rules[2])
+		}
+		if rules[3].PortFrom != 8000 || rules[3].PortTo != 8010 {
+			t.Fatalf("expected 8000:8010 range: %+v", rules[3])
+		}
+		if rules[4].Action != "DENY" || rules[4].PortFrom != 6379 {
+			t.Fatalf("expected 6379 DENY: %+v", rules[4])
+		}
+		if rules[5].Direction != "OUT" || rules[5].PortFrom != 3306 {
+			t.Fatalf("expected 3306 OUT: %+v", rules[5])
+		}
+		if !rules[6].AllPorts || !strings.Contains(rules[6].To, "on lo") {
+			t.Fatalf("expected Anywhere on lo: %+v", rules[6])
+		}
+	})
+
+	t.Run("Alpine 3.22 inactive", func(t *testing.T) {
+		status, defIn, _, _, rules := parseUFWStatusVerbose(sampleAlpine322UFWInactive)
+		if status != "inactive" || defIn != "" || len(rules) != 0 {
+			t.Fatalf("unexpected inactive parse: status=%q defIn=%q rules=%d", status, defIn, len(rules))
+		}
+	})
+}
+
+func TestParseTimedatectlAndOpenRC(t *testing.T) {
+	synced, svc, _ := parseTimedatectl(sampleDebian12Timedatectl)
+	if synced == nil || !*synced || svc != "active" {
+		t.Fatalf("debian timedatectl got synced=%v svc=%q", synced, svc)
+	}
+	synced, svc, _ = parseTimedatectl(sampleUbuntu2404TimedatectlUnsynced)
+	if synced == nil || *synced || svc != "inactive" {
+		t.Fatalf("ubuntu timedatectl got synced=%v svc=%q", synced, svc)
+	}
+	synced, svc, _ = parseTimedatectl("NTPSynchronized=yes\nNTP=yes\n")
+	if synced == nil || !*synced || svc != "active" {
+		t.Fatalf("timedatectl show got synced=%v svc=%q", synced, svc)
+	}
+
+	if running, known := parseOpenRCServiceStatus(" * status: started\n", nil); !running || !known {
+		t.Fatalf("openrc started got running=%v known=%v", running, known)
+	}
+	if running, known := parseOpenRCServiceStatus(" * status: stopped\n", errors.New("exit 3")); running || !known {
+		t.Fatalf("openrc stopped got running=%v known=%v", running, known)
+	}
+	if running, known := parseOpenRCServiceStatus("rc-service: service `ntpd' does not exist\n", errors.New("exit 1")); running || !known {
+		t.Fatalf("openrc missing got running=%v known=%v", running, known)
+	}
+}
+
+func TestParseSudoersContent(t *testing.T) {
+	content := `# comment NOPASSWD: ALL
+Defaults env_reset
+root ALL=(ALL:ALL) ALL
+deploy ALL=(ALL) \
+    NOPASSWD: /usr/bin/systemctl reload nginx # inline comment
+%wheel ALL=(ALL) NOPASSWD: ALL
+`
+	rules := parseSudoersContent("/etc/sudoers.d/deploy", content)
+	if len(rules) != 2 {
+		t.Fatalf("expected 2 NOPASSWD rules, got %d: %#v", len(rules), rules)
+	}
+	if !strings.Contains(rules[0].Line, "NOPASSWD: /usr/bin/systemctl reload nginx") || strings.Contains(rules[0].Line, "inline comment") {
+		t.Fatalf("unexpected first rule: %+v", rules[0])
+	}
+	if !strings.Contains(rules[1].Line, "%wheel") {
+		t.Fatalf("unexpected second rule: %+v", rules[1])
+	}
+}
+
+func TestParseNetstatTCPListeners(t *testing.T) {
+	got := parseNetstatTCPListeners(sampleAlpine322Netstat)
+	if len(got) != 3 {
+		t.Fatalf("expected 3 non-loopback ports (22, 2375, 3306), got %d: %#v", len(got), got)
+	}
+	if got[0].Port != 22 || got[1].Port != 2375 || got[2].Port != 3306 {
+		t.Fatalf("unexpected ports: %#v", got)
+	}
+}
+
+type fakeHealthEnv struct {
+	bins   map[string]string
+	runs   map[string]struct{ out string; err error }
+	files  map[string]string
+	dirs   map[string][]string
+	exists map[string]bool
+	openRC bool
+	procs  []string
+}
+
+func (f *fakeHealthEnv) LookPath(name string) (string, error) {
+	if p, ok := f.bins[name]; ok {
+		return p, nil
+	}
+	return "", fs.ErrNotExist
+}
+
+func (f *fakeHealthEnv) Run(_ context.Context, name string, args ...string) (string, error) {
+	key := name + " " + strings.Join(args, " ")
+	if r, ok := f.runs[key]; ok {
+		return r.out, r.err
+	}
+	return "", errors.New("unexpected command: " + key)
+}
+
+func (f *fakeHealthEnv) ReadFile(path string) ([]byte, error) {
+	if s, ok := f.files[path]; ok {
+		return []byte(s), nil
+	}
+	return nil, fs.ErrNotExist
+}
+
+func (f *fakeHealthEnv) ReadDir(path string) ([]string, error) {
+	if d, ok := f.dirs[path]; ok {
+		return d, nil
+	}
+	return nil, fs.ErrNotExist
+}
+
+func (f *fakeHealthEnv) StatExists(path string) bool { return f.exists[path] }
+func (f *fakeHealthEnv) IsOpenRC() bool              { return f.openRC }
+func (f *fakeHealthEnv) RunningProcesses() ([]string, error) {
+	return f.procs, nil
+}
+
+func TestCollectHealthFactsCommandErrorsAndAlpine(t *testing.T) {
+	env := &fakeHealthEnv{
+		bins: map[string]string{
+			"sshd":       "/usr/sbin/sshd",
+			"ufw":        "/usr/sbin/ufw",
+			"netstat":    "/bin/netstat",
+			"rc-service": "/sbin/rc-service",
+		},
+		runs: map[string]struct{ out string; err error }{
+			"/usr/sbin/sshd -T":                          {out: sampleAlpine322SSHD},
+			"/usr/sbin/sshd -T -C user=root,host=,addr=": {err: errors.New("sshd timeout")},
+			"/usr/sbin/ufw status verbose":               {out: sampleAlpine322UFWInactive},
+			"/bin/netstat -lntp":                         {out: sampleAlpine322Netstat},
+			"/sbin/rc-service chronyd status":            {out: " * status: started\n"},
+		},
+		files: map[string]string{
+			"/etc/os-release": "ID=alpine\nVERSION_ID=3.22.0\nPRETTY_NAME=\"Alpine Linux v3.22\"\n",
+			"/etc/passwd":     sampleAlpine322Passwd,
+			"/etc/shadow":     sampleAlpine322Shadow,
+		},
+		exists: map[string]bool{},
+		openRC: true,
+	}
+
+	facts := collectHealthFacts(context.Background(), env)
+	if facts.OSFamily != "alpine" || facts.InitSystem != "openrc" {
+		t.Fatalf("unexpected os/init: %+v", facts)
+	}
+	if facts.Errors["ssh_root"] == "" {
+		t.Fatalf("expected ssh_root error recorded when -C fails")
+	}
+	if facts.Accounts == nil || !facts.Accounts.SudoersChecked || facts.Accounts.SudoersInstalled {
+		t.Fatalf("alpine without sudo should mark sudoersInstalled=false: %+v", facts.Accounts)
+	}
+	if facts.System == nil || facts.System.TimeSynchronized == nil || !*facts.System.TimeSynchronized {
+		t.Fatalf("expected chronyd time sync true: %+v", facts.System)
+	}
+	// Ensure no password hash from /etc/shadow ever appears in serialized facts.
+	raw, err := json.Marshal(facts)
+	if err != nil {
+		t.Fatalf("marshal facts: %v", err)
+	}
+	if strings.Contains(string(raw), "FakeAlpineSalt") || strings.Contains(string(raw), "FakeHashValue") {
+		t.Fatalf("password hash leaked into HealthFacts JSON!")
+	}
+}
+
+func TestTrimHealthUploadEnforces256KB(t *testing.T) {
+	users := make([]shared.HealthPasswdUser, 0, 500)
+	for i := 0; i < 500; i++ {
+		users = append(users, shared.HealthPasswdUser{
+			Name:  strings.Repeat("u", 60),
+			UID:   1000 + i,
+			Shell: "/usr/sbin/nologin",
+		})
+	}
+	rules := make([]shared.HealthUFWRule, 0, 300)
+	for i := 0; i < 300; i++ {
+		rules = append(rules, shared.HealthUFWRule{
+			To: strings.Repeat("x", 90), Action: "ALLOW", Direction: "IN", From: strings.Repeat("y", 90),
+		})
+	}
+	upload := shared.HealthScanUpload{
+		JobID: "job-1",
+		Facts: shared.HealthFacts{
+			Accounts: &shared.HealthAccountFacts{PasswdRead: true, Users: users},
+			Exposure: &shared.HealthExposureFacts{UFWRules: rules},
+		},
+	}
+	trimHealthUpload(&upload, 64*1024)
+	raw, err := json.Marshal(upload)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if len(raw) > 64*1024 {
+		t.Fatalf("expected trimmed payload <= 64KB, got %d bytes", len(raw))
+	}
+}

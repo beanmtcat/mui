@@ -11,7 +11,7 @@ import (
 )
 
 // operationKinds are the jobs the panel queues for agents.
-var operationKinds = []string{"nodes.apply", "firewall.apply", "forwards.apply", "subscriptions.apply", "ufw.init", "ufw.delete", "agent.upgrade", "core.upgrade"}
+var operationKinds = []string{"nodes.apply", "firewall.apply", "forwards.apply", "subscriptions.apply", "ufw.init", "ufw.delete", "agent.upgrade", "core.upgrade", "health.scan"}
 
 func (a *App) operations(w http.ResponseWriter, r *http.Request) {
 	// IDs start with their creation time, so "before an ID" means "older than".
@@ -77,6 +77,8 @@ func (a *App) retryOperation(w http.ResponseWriter, r *http.Request) {
 		_, err = a.queueAgentUpgrade(op.ServerID, a.clientIP(r))
 	} else if op.Kind == "core.upgrade" {
 		_, err = a.queueCoreUpgrade(op.ServerID, a.clientIP(r))
+	} else if op.Kind == "health.scan" {
+		_, _, err = a.queueHealthScan(op.ServerID, a.clientIP(r))
 	} else {
 		err = a.queueApply(op.ServerID, op.Kind)
 	}

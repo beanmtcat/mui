@@ -191,6 +191,72 @@ export type ServerIDSDetail = {
   logSource?: string;
   lastReportedAt?: string;
 };
+export type HealthGrade = "critical" | "high" | "medium" | "good" | "incomplete" | "unscanned" | "unsupported";
+export type HealthSeverity = "critical" | "high" | "medium" | "low" | "info";
+export type HealthCounts = {
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  info: number;
+  pass: number;
+  unknown: number;
+  na: number;
+  total: number;
+};
+export type HealthRemediation = {
+  debian?: string;
+  alpine?: string;
+};
+export type HealthCheckResult = {
+  id: string;
+  category: "ssh" | "account" | "exposure" | "system" | string;
+  title: string;
+  status: "pass" | "fail" | "unknown" | "na" | string;
+  severity: HealthSeverity | string;
+  summary: string;
+  actual?: string;
+  risk?: string;
+  remediation?: HealthRemediation;
+  sshWarning?: boolean;
+  canUpgrade?: boolean;
+  firstFailedAt?: string;
+};
+export type HealthScanRef = {
+  id: string;
+  status: string;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+export type ServerHealthSummary = {
+  serverId: string;
+  supported: boolean;
+  unsupportedReason?: string;
+  grade: HealthGrade;
+  counts: HealthCounts;
+  scannedAt?: string;
+  agentVersion?: string;
+  incompleteReason?: string;
+  activeScan?: HealthScanRef;
+};
+export type ServerHealthReport = {
+  serverId: string;
+  supported: boolean;
+  unsupportedReason?: string;
+  minAgentVersion: string;
+  osFamily?: string;
+  osPretty?: string;
+  grade: HealthGrade;
+  counts: HealthCounts;
+  incompleteReason?: string;
+  scannedAt?: string;
+  agentVersion?: string;
+  checks: HealthCheckResult[];
+  errors?: Record<string, string>;
+  activeScan?: HealthScanRef;
+  lastFailedScan?: HealthScanRef;
+};
 export const canHostNodes = (server: Partial<Server>) =>
   (server.managementMode === "external" && !!server.roles?.includes("exit") ||
     server.managementMode !== "offline" && server.managementMode !== "external" && !!server.roles?.some((r) => r === "exit" || r === "transit"));

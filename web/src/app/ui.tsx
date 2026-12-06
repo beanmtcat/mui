@@ -209,6 +209,7 @@ export const kindLabels: Record<string, string> = {
   "firewall.apply": "应用防火墙规则",
   "ufw.init": "初始化 UFW",
   "ufw.delete": "删除主机规则",
+  "health.scan": "安全体检",
 };
 export function kindLabel(kind: string) {
   return kindLabels[kind] || kind;

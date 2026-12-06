@@ -1,0 +1,830 @@
+package server
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"mui/internal/shared"
+)
+
+type storedHealthReport struct {
+	ServerID     string
+	ScannedAt    time.Time
+	AgentVersion string
+	Facts        shared.HealthFacts
+	Errors       map[string]string
+}
+
+type storedHealthResultRow struct {
+	ServerID      string
+	CheckID       string
+	Status        string
+	Severity      string
+	Detail        shared.HealthCheckResult
+	FirstFailedAt int64
+}
+
+func (s *Store) LoadHealthReport(serverID string) (*storedHealthReport, error) {
+	var scannedMs int64
+	var agentVer, factsRaw, errorsRaw string
+	err := s.DB.QueryRow(
+		`SELECT scanned_at,agent_version,facts,errors FROM mui_health_reports WHERE server_id=$1`,
+		serverID,
+	).Scan(&scannedMs, &agentVer, &factsRaw, &errorsRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rep := &storedHealthReport{
+		ServerID:     serverID,
+		ScannedAt:    time.UnixMilli(scannedMs).UTC(),
+		AgentVersion: agentVer,
+	}
+	_ = json.Unmarshal([]byte(factsRaw), &rep.Facts)
+	if errorsRaw != "" && errorsRaw != "{}" && errorsRaw != "null" {
+		_ = json.Unmarshal([]byte(errorsRaw), &rep.Errors)
+	}
+	return rep, nil
+}
+
+func (s *Store) LoadAllHealthReports() (map[string]storedHealthReport, error) {
+	rows, err := s.DB.Query(`SELECT server_id,scanned_at,agent_version,facts,errors FROM mui_health_reports`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]storedHealthReport{}
+	for rows.Next() {
+		var id, agentVer, factsRaw, errorsRaw string
+		var scannedMs int64
+		if err := rows.Scan(&id, &scannedMs, &agentVer, &factsRaw, &errorsRaw); err != nil {
+			return nil, err
+		}
+		rep := storedHealthReport{
+			ServerID:     id,
+			ScannedAt:    time.UnixMilli(scannedMs).UTC(),
+			AgentVersion: agentVer,
+		}
+		_ = json.Unmarshal([]byte(factsRaw), &rep.Facts)
+		if errorsRaw != "" && errorsRaw != "{}" && errorsRaw != "null" {
+			_ = json.Unmarshal([]byte(errorsRaw), &rep.Errors)
+		}
+		out[id] = rep
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) LoadHealthResults(serverID string) ([]shared.HealthCheckResult, error) {
+	rows, err := s.DB.Query(
+		`SELECT check_id,status,severity,detail,first_failed_at FROM mui_health_results WHERE server_id=$1`,
+		serverID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byID := map[string]shared.HealthCheckResult{}
+	for rows.Next() {
+		var checkID, status, severity, detailRaw string
+		var firstFailedMs int64
+		if err := rows.Scan(&checkID, &status, &severity, &detailRaw, &firstFailedMs); err != nil {
+			return nil, err
+		}
+		var item shared.HealthCheckResult
+		_ = json.Unmarshal([]byte(detailRaw), &item)
+		item.ID = checkID
+		item.Status = status
+		item.Severity = severity
+		if firstFailedMs > 0 {
+			t := time.UnixMilli(firstFailedMs).UTC()
+			item.FirstFailedAt = &t
+		} else {
+			item.FirstFailedAt = nil
+		}
+		byID[checkID] = item
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return sortHealthResults(byID), nil
+}
+
+func (s *Store) LoadAllHealthResults() (map[string][]shared.HealthCheckResult, error) {
+	rows, err := s.DB.Query(`SELECT server_id,check_id,status,severity,detail,first_failed_at FROM mui_health_results`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	grouped := map[string]map[string]shared.HealthCheckResult{}
+	for rows.Next() {
+		var serverID, checkID, status, severity, detailRaw string
+		var firstFailedMs int64
+		if err := rows.Scan(&serverID, &checkID, &status, &severity, &detailRaw, &firstFailedMs); err != nil {
+			return nil, err
+		}
+		if grouped[serverID] == nil {
+			grouped[serverID] = map[string]shared.HealthCheckResult{}
+		}
+		var item shared.HealthCheckResult
+		_ = json.Unmarshal([]byte(detailRaw), &item)
+		item.ID = checkID
+		item.Status = status
+		item.Severity = severity
+		if firstFailedMs > 0 {
+			t := time.UnixMilli(firstFailedMs).UTC()
+			item.FirstFailedAt = &t
+		} else {
+			item.FirstFailedAt = nil
+		}
+		grouped[serverID][checkID] = item
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make(map[string][]shared.HealthCheckResult, len(grouped))
+	for serverID, byID := range grouped {
+		out[serverID] = sortHealthResults(byID)
+	}
+	return out, nil
+}
+
+func sortHealthResults(byID map[string]shared.HealthCheckResult) []shared.HealthCheckResult {
+	out := make([]shared.HealthCheckResult, 0, len(byID))
+	seen := make(map[string]bool, len(byID))
+	for _, id := range healthCheckOrder {
+		if item, ok := byID[id]; ok {
+			out = append(out, item)
+			seen[id] = true
+		}
+	}
+	var extra []string
+	for id := range byID {
+		if !seen[id] {
+			extra = append(extra, id)
+		}
+	}
+	slices.Sort(extra)
+	for _, id := range extra {
+		out = append(out, byID[id])
+	}
+	return out
+}
+
+func (s *Store) LoadHealthBaselines(serverID, kind string) (map[string]bool, error) {
+	rows, err := s.DB.Query(
+		`SELECT value FROM mui_health_baselines WHERE server_id=$1 AND kind=$2`,
+		serverID, kind,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var val string
+		if err := rows.Scan(&val); err != nil {
+			return nil, err
+		}
+		out[val] = true
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SaveHealthEvaluation(
+	serverID string,
+	scannedAt time.Time,
+	agentVersion string,
+	facts shared.HealthFacts,
+	results []shared.HealthCheckResult,
+	initLoginBaseline []string,
+) error {
+	scannedMs := scannedAt.UTC().UnixMilli()
+	errsJSON := "{}"
+	if len(facts.Errors) > 0 {
+		errsJSON = Marshal(facts.Errors)
+	}
+
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(
+		`INSERT INTO mui_health_reports(server_id,scanned_at,agent_version,facts,errors) VALUES($1,$2,$3,$4,$5)
+		 ON CONFLICT(server_id) DO UPDATE SET scanned_at=excluded.scanned_at,agent_version=excluded.agent_version,facts=excluded.facts,errors=excluded.errors`,
+		serverID, scannedMs, agentVersion, Marshal(facts), errsJSON,
+	); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(`DELETE FROM mui_health_results WHERE server_id=$1`, serverID); err != nil {
+		return err
+	}
+	for _, r := range results {
+		var firstFailedMs int64
+		if r.FirstFailedAt != nil && !r.FirstFailedAt.IsZero() {
+			firstFailedMs = r.FirstFailedAt.UTC().UnixMilli()
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO mui_health_results(server_id,check_id,status,severity,detail,first_failed_at) VALUES($1,$2,$3,$4,$5,$6)`,
+			serverID, r.ID, r.Status, r.Severity, Marshal(r), firstFailedMs,
+		); err != nil {
+			return err
+		}
+	}
+
+	for _, user := range initLoginBaseline {
+		if user == "" {
+			continue
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO mui_health_baselines(server_id,kind,value,accepted_at) VALUES($1,$2,$3,$4)
+			 ON CONFLICT(server_id,kind,value) DO NOTHING`,
+			serverID, shared.HealthBaselineLoginUser, user, scannedMs,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) DeleteServerHealthTx(tx *sql.Tx, serverID string) error {
+	for _, stmt := range []string{
+		`DELETE FROM mui_health_reports WHERE server_id=$1`,
+		`DELETE FROM mui_health_results WHERE server_id=$1`,
+		`DELETE FROM mui_health_baselines WHERE server_id=$1`,
+	} {
+		if _, err := tx.Exec(stmt, serverID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ActiveHealthScanOp returns an in-flight (queued or running) health.scan
+// operation for serverID, if any.
+func (s *Store) ActiveHealthScanOp(serverID string) (*shared.Operation, error) {
+	rows, err := s.DB.Query(
+		`SELECT data FROM mui_operations WHERE server_id=$1 AND claimed_at>=0 ORDER BY id DESC LIMIT 20`,
+		serverID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var op shared.Operation
+		if json.Unmarshal([]byte(raw), &op) == nil && op.Kind == "health.scan" && (op.Status == "queued" || op.Status == "running") {
+			return &op, nil
+		}
+	}
+	return nil, rows.Err()
+}
+
+func (s *Store) AllActiveHealthScanOps() (map[string]*shared.HealthScanRef, error) {
+	rows, err := s.DB.Query(`SELECT server_id,data FROM mui_operations WHERE claimed_at>=0 ORDER BY id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]*shared.HealthScanRef{}
+	for rows.Next() {
+		var serverID, raw string
+		if err := rows.Scan(&serverID, &raw); err != nil {
+			return nil, err
+		}
+		if out[serverID] != nil {
+			continue
+		}
+		var op shared.Operation
+		if json.Unmarshal([]byte(raw), &op) == nil && op.Kind == "health.scan" && (op.Status == "queued" || op.Status == "running") {
+			out[serverID] = &shared.HealthScanRef{
+				ID:        op.ID,
+				Status:    op.Status,
+				Error:     op.Error,
+				CreatedAt: op.CreatedAt,
+				UpdatedAt: op.UpdatedAt,
+			}
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) LastFailedHealthScanOp(serverID string) (*shared.HealthScanRef, error) {
+	rows, err := s.DB.Query(
+		`SELECT data FROM mui_operations WHERE server_id=$1 AND claimed_at=-1 ORDER BY id DESC LIMIT 30`,
+		serverID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var op shared.Operation
+		if json.Unmarshal([]byte(raw), &op) == nil && op.Kind == "health.scan" {
+			if op.Status == "failed" {
+				return &shared.HealthScanRef{
+					ID:        op.ID,
+					Status:    op.Status,
+					Error:     op.Error,
+					CreatedAt: op.CreatedAt,
+					UpdatedAt: op.UpdatedAt,
+				}, nil
+			}
+			// Latest finished scan succeeded; don't surface older failures.
+			if op.Status == "success" {
+				return nil, nil
+			}
+		}
+	}
+	return nil, rows.Err()
+}
+
+func healthSupportCheck(s shared.Server) (supported bool, reason string) {
+	switch {
+	case shared.OfflineManaged(s):
+		return false, "离线管理，不支持体检"
+	case shared.ExternalManaged(s):
+		return false, "外部节点不支持安全体检"
+	case s.Status == "revoked":
+		return false, "Agent 凭据已吊销，请重新接入后再体检"
+	case strings.TrimSpace(s.AgentVersion) == "":
+		return false, "尚未接入在线 Agent，暂不支持体检"
+	case !shared.VersionAtLeast(s.AgentVersion, shared.HealthMinAgentVersion):
+		return false, fmt.Sprintf("需要升级 Agent 到 %s 或更高版本（当前 %s）", shared.HealthMinAgentVersion, s.AgentVersion)
+	default:
+		return true, ""
+	}
+}
+
+func (a *App) queueHealthScan(serverID, ip string) (shared.Operation, bool, error) {
+	unlock := a.lockServer(serverID)
+	defer unlock()
+
+	server, err := a.Store.Server(serverID)
+	if err != nil {
+		return shared.Operation{}, false, err
+	}
+	if ok, reason := healthSupportCheck(server); !ok {
+		return shared.Operation{}, false, errors.New(reason)
+	}
+	if active, err := a.Store.ActiveHealthScanOp(serverID); err != nil {
+		return shared.Operation{}, false, err
+	} else if active != nil {
+		return *active, true, nil
+	}
+
+	now := time.Now()
+	op := shared.Operation{
+		ID:        ID(),
+		ServerID:  serverID,
+		Kind:      "health.scan",
+		Status:    "queued",
+		Revision:  server.Revision,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := a.Store.PutOperation(op, shared.DesiredState{}); err != nil {
+		return shared.Operation{}, false, err
+	}
+	a.Store.AuditWithIP("health.scan", serverID, fmt.Sprintf("%s queued", server.Name), ip)
+	return op, false, nil
+}
+
+// serverHealthScan handles POST /api/servers/{id}/health/scan.
+func (a *App) serverHealthScan(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !validServerID(id) || !a.serverExists(id) {
+		errorJSON(w, 404, "服务器不存在")
+		return
+	}
+	op, existed, err := a.queueHealthScan(id, a.clientIP(r))
+	if err != nil {
+		errorJSON(w, 409, err.Error())
+		return
+	}
+	status := http.StatusAccepted
+	if existed {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, op)
+}
+
+// healthOverview handles GET /api/health.
+func (a *App) healthOverview(w http.ResponseWriter, r *http.Request) {
+	servers, err := a.Store.Servers()
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	reports, err := a.Store.LoadAllHealthReports()
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	resultsByServer, err := a.Store.LoadAllHealthResults()
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	activeScans, err := a.Store.AllActiveHealthScanOps()
+	if err != nil {
+		log.Printf("health load active scans: %v", err)
+		activeScans = nil
+	}
+
+	out := make([]shared.ServerHealthSummary, 0, len(servers))
+	for _, srv := range servers {
+		supported, unsupportedReason := healthSupportCheck(srv)
+		item := shared.ServerHealthSummary{
+			ServerID:          srv.ID,
+			Supported:         supported,
+			UnsupportedReason: unsupportedReason,
+			ActiveScan:        activeScans[srv.ID],
+		}
+		rep, hasRep := reports[srv.ID]
+		checks := resultsByServer[srv.ID]
+		if !hasRep {
+			if supported {
+				item.Grade = shared.HealthGradeUnscanned
+			} else {
+				item.Grade = shared.HealthGradeUnsupported
+			}
+			out = append(out, item)
+			continue
+		}
+		t := rep.ScannedAt
+		item.ScannedAt = &t
+		item.AgentVersion = rep.AgentVersion
+		grade, counts, incompleteReason := computeHealthGrade(checks)
+		item.Grade = grade
+		item.Counts = counts
+		item.IncompleteReason = incompleteReason
+		out = append(out, item)
+	}
+	writeJSON(w, 200, out)
+}
+
+// serverHealthDetail handles GET /api/servers/{id}/health.
+func (a *App) serverHealthDetail(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	server, err := a.Store.Server(id)
+	if err != nil {
+		errorJSON(w, 404, "服务器不存在")
+		return
+	}
+	supported, unsupportedReason := healthSupportCheck(server)
+	rep, err := a.Store.LoadHealthReport(id)
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	checks, err := a.Store.LoadHealthResults(id)
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	var activeRef *shared.HealthScanRef
+	if op, err := a.Store.ActiveHealthScanOp(id); err == nil && op != nil {
+		activeRef = &shared.HealthScanRef{
+			ID:        op.ID,
+			Status:    op.Status,
+			Error:     op.Error,
+			CreatedAt: op.CreatedAt,
+			UpdatedAt: op.UpdatedAt,
+		}
+	}
+	var lastFailed *shared.HealthScanRef
+	if lf, err := a.Store.LastFailedHealthScanOp(id); err == nil {
+		lastFailed = lf
+	}
+
+	out := shared.ServerHealthReport{
+		ServerID:          id,
+		Supported:         supported,
+		UnsupportedReason: unsupportedReason,
+		MinAgentVersion:   shared.HealthMinAgentVersion,
+		Checks:            checks,
+		ActiveScan:        activeRef,
+		LastFailedScan:    lastFailed,
+	}
+	if out.Checks == nil {
+		out.Checks = []shared.HealthCheckResult{}
+	}
+	if rep == nil {
+		if supported {
+			out.Grade = shared.HealthGradeUnscanned
+		} else {
+			out.Grade = shared.HealthGradeUnsupported
+		}
+		writeJSON(w, 200, out)
+		return
+	}
+
+	t := rep.ScannedAt
+	out.ScannedAt = &t
+	out.AgentVersion = rep.AgentVersion
+	out.OSFamily = rep.Facts.OSFamily
+	out.OSPretty = rep.Facts.OSPretty
+	out.Errors = rep.Errors
+	grade, counts, incompleteReason := computeHealthGrade(checks)
+	out.Grade = grade
+	out.Counts = counts
+	out.IncompleteReason = incompleteReason
+	writeJSON(w, 200, out)
+}
+
+// agentHealth handles POST /agent/health (signed, capped at 256 KiB).
+func (a *App) agentHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-Agent-Signature") == "" {
+		errorJSON(w, 401, "agent signature required")
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, shared.MaxHealthReportBytes+1))
+	if err != nil {
+		errorJSON(w, 400, "cannot read request body")
+		return
+	}
+	if len(raw) > shared.MaxHealthReportBytes {
+		errorJSON(w, http.StatusRequestEntityTooLarge, "health report exceeds 256 KB limit")
+		return
+	}
+	var in shared.HealthScanUpload
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		errorJSON(w, 400, "invalid JSON: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(in.JobID) == "" {
+		errorJSON(w, 400, "jobId is required")
+		return
+	}
+
+	serverID := r.Header.Get("X-Server-ID")
+	unlock := a.lockServer(serverID)
+	defer unlock()
+
+	server, err := a.Store.Server(serverID)
+	if err != nil {
+		errorJSON(w, 404, "服务器不存在")
+		return
+	}
+	if server.Status == "revoked" {
+		errorJSON(w, http.StatusGone, "agent credential revoked; stop contacting this panel")
+		return
+	}
+	if shared.NoAgentManaged(server) {
+		errorJSON(w, 403, "该服务器不接收在线上报")
+		return
+	}
+
+	op, err := a.Store.Operation(in.JobID)
+	if err != nil || op.ServerID != serverID || op.Kind != "health.scan" {
+		errorJSON(w, 404, "health scan job not found")
+		return
+	}
+	if op.FencingToken != "" && in.FencingToken != op.FencingToken {
+		errorJSON(w, 409, "fencing token mismatch")
+		return
+	}
+	if op.Status == "success" {
+		writeJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
+
+	sanitizeIncomingHealthFacts(&in.Facts)
+
+	now := time.Now().UTC()
+	scannedAt := in.ScannedAt.UTC()
+	if scannedAt.IsZero() || scannedAt.After(now.Add(10*time.Minute)) || scannedAt.Before(now.Add(-24*time.Hour)) {
+		scannedAt = now
+	}
+	agentVer := shared.SanitizeHealthField(in.AgentVersion, 32)
+	if agentVer == "" {
+		agentVer = server.AgentVersion
+	}
+
+	// Reuse existing IDS 24h SSH fail stats and configured brute-force threshold.
+	_, sshFails24h, sshUniqueIPs24h, err := a.Store.ServerIDSTopFailIPs24h(serverID, now, 1)
+	if err != nil {
+		log.Printf("health load ids 24h fails %s: %v", serverID, err)
+	}
+	tgStored, err := a.Store.loadStoredTelegramSettings()
+	if err != nil {
+		log.Printf("health load telegram settings: %v", err)
+		tgStored = defaultStoredTelegramSettings()
+	}
+	bruteThreshold := idsBruteForceThreshold(tgStored.Events.HostSecurity)
+
+	prevReport, err := a.Store.LoadHealthReport(serverID)
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	prevResults, err := a.Store.LoadHealthResults(serverID)
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	loginBaseline, err := a.Store.LoadHealthBaselines(serverID, shared.HealthBaselineLoginUser)
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	baselineInitialized := len(loginBaseline) > 0
+
+	evalCtx := healthEvalContext{
+		Server:              server,
+		AgentVersion:        agentVer,
+		PanelReleaseVersion: a.releaseVersion,
+		SSHFails24h:         sshFails24h,
+		SSHUniqueIPs24h:     sshUniqueIPs24h,
+		SSHBruteThreshold:   bruteThreshold,
+		LoginUserBaseline:   loginBaseline,
+		BaselineInitialized: baselineInitialized,
+	}
+	results, currentLoginUsers := evaluateHealthChecks(in.Facts, evalCtx)
+
+	// Preserve first_failed_at for checks that were already failing.
+	prevByID := make(map[string]shared.HealthCheckResult, len(prevResults))
+	for _, r := range prevResults {
+		prevByID[r.ID] = r
+	}
+	for i := range results {
+		if results[i].Status == shared.HealthStatusFail {
+			if prev, ok := prevByID[results[i].ID]; ok && prev.Status == shared.HealthStatusFail && prev.FirstFailedAt != nil && !prev.FirstFailedAt.IsZero() {
+				t := *prev.FirstFailedAt
+				results[i].FirstFailedAt = &t
+			} else {
+				t := scannedAt
+				results[i].FirstFailedAt = &t
+			}
+		} else {
+			results[i].FirstFailedAt = nil
+		}
+	}
+
+	var initBaseline []string
+	if !baselineInitialized && in.Facts.Accounts != nil && in.Facts.Accounts.PasswdRead && in.Facts.Errors["passwd"] == "" {
+		initBaseline = currentLoginUsers
+	}
+
+	if err := a.Store.SaveHealthEvaluation(serverID, scannedAt, agentVer, in.Facts, results, initBaseline); err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	if err := a.Store.FinishJob(in.JobID, "success", ""); err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+
+	// Write an audit record whenever evaluation results change (including first scan).
+	if auditDetail, changed := diffHealthAudit(server.Name, prevReport != nil, prevResults, results); changed {
+		a.Store.Audit("health.evaluate", serverID, auditDetail)
+	}
+
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
+	f.OSFamily = shared.SanitizeHealthField(f.OSFamily, 32)
+	f.OSID = shared.SanitizeHealthField(f.OSID, 32)
+	f.OSVersion = shared.SanitizeHealthField(f.OSVersion, 32)
+	f.OSPretty = shared.SanitizeHealthField(f.OSPretty, 96)
+	f.InitSystem = shared.SanitizeHealthField(f.InitSystem, 32)
+	if f.Accounts != nil {
+		if len(f.Accounts.Users) > 500 {
+			f.Accounts.Users = f.Accounts.Users[:500]
+		}
+		for i := range f.Accounts.Users {
+			u := &f.Accounts.Users[i]
+			u.Name = shared.SanitizeHealthField(u.Name, 64)
+			u.Shell = shared.SanitizeHealthField(u.Shell, 128)
+			if u.Name != "root" {
+				u.IsRoot = false
+			}
+		}
+		if len(f.Accounts.EmptyPasswordUsers) > 200 {
+			f.Accounts.EmptyPasswordUsers = f.Accounts.EmptyPasswordUsers[:200]
+		}
+		for i := range f.Accounts.EmptyPasswordUsers {
+			f.Accounts.EmptyPasswordUsers[i] = shared.SanitizeHealthField(f.Accounts.EmptyPasswordUsers[i], 64)
+		}
+		if len(f.Accounts.SudoNoPasswd) > 100 {
+			f.Accounts.SudoNoPasswd = f.Accounts.SudoNoPasswd[:100]
+		}
+		for i := range f.Accounts.SudoNoPasswd {
+			f.Accounts.SudoNoPasswd[i].File = shared.SanitizeHealthField(f.Accounts.SudoNoPasswd[i].File, 128)
+			f.Accounts.SudoNoPasswd[i].Line = shared.SanitizeHealthField(f.Accounts.SudoNoPasswd[i].Line, 200)
+		}
+	}
+	if f.Exposure != nil {
+		f.Exposure.UFWStatus = shared.SanitizeHealthField(f.Exposure.UFWStatus, 32)
+		f.Exposure.UFWDefaultIncoming = shared.SanitizeHealthField(f.Exposure.UFWDefaultIncoming, 32)
+		f.Exposure.UFWDefaultOutgoing = shared.SanitizeHealthField(f.Exposure.UFWDefaultOutgoing, 32)
+		f.Exposure.UFWDefaultRouted = shared.SanitizeHealthField(f.Exposure.UFWDefaultRouted, 32)
+		if len(f.Exposure.UFWRules) > 300 {
+			f.Exposure.UFWRules = f.Exposure.UFWRules[:300]
+		}
+		if len(f.Exposure.Listeners) > 256 {
+			f.Exposure.Listeners = f.Exposure.Listeners[:256]
+		}
+		for i := range f.Exposure.Listeners {
+			f.Exposure.Listeners[i].Address = shared.SanitizeHealthField(f.Exposure.Listeners[i].Address, 64)
+			f.Exposure.Listeners[i].Process = shared.SanitizeHealthField(f.Exposure.Listeners[i].Process, 64)
+		}
+	}
+	if f.System != nil {
+		f.System.TimeSyncMethod = shared.SanitizeHealthField(f.System.TimeSyncMethod, 32)
+		f.System.NTPService = shared.SanitizeHealthField(f.System.NTPService, 64)
+		f.System.TimeDetail = shared.SanitizeHealthField(f.System.TimeDetail, 200)
+	}
+	if len(f.Errors) > 0 {
+		clean := make(map[string]string, len(f.Errors))
+		for k, v := range f.Errors {
+			ck := shared.SanitizeHealthField(k, 32)
+			cv := shared.SanitizeHealthField(v, 240)
+			if ck != "" && cv != "" {
+				clean[ck] = cv
+			}
+		}
+		f.Errors = clean
+	}
+}
+
+func healthGradeLabel(grade string) string {
+	switch grade {
+	case shared.HealthGradeCritical:
+		return "危险"
+	case shared.HealthGradeHigh:
+		return "需处理"
+	case shared.HealthGradeMedium:
+		return "注意"
+	case shared.HealthGradeGood:
+		return "良好"
+	case shared.HealthGradeIncomplete:
+		return "检查不完整"
+	default:
+		return grade
+	}
+}
+
+func diffHealthAudit(serverName string, hadPrev bool, prevResults, nextResults []shared.HealthCheckResult) (string, bool) {
+	nextGrade, nextCounts, _ := computeHealthGrade(nextResults)
+	if !hadPrev {
+		return fmt.Sprintf("%s 首次体检：%s（严重 %d · 高 %d · 中 %d · 低 %d · 未知 %d）",
+			serverName, healthGradeLabel(nextGrade),
+			nextCounts.Critical, nextCounts.High, nextCounts.Medium, nextCounts.Low, nextCounts.Unknown), true
+	}
+	prevGrade, _, _ := computeHealthGrade(prevResults)
+	prevMap := make(map[string]shared.HealthCheckResult, len(prevResults))
+	for _, r := range prevResults {
+		prevMap[r.ID] = r
+	}
+	var changes []string
+	for _, r := range nextResults {
+		p, ok := prevMap[r.ID]
+		if !ok {
+			changes = append(changes, fmt.Sprintf("%s:+%s(%s)", r.ID, r.Status, r.Severity))
+			continue
+		}
+		if p.Status != r.Status {
+			changes = append(changes, fmt.Sprintf("%s:%s→%s", r.ID, p.Status, r.Status))
+		} else if r.Status == shared.HealthStatusFail && p.Severity != r.Severity {
+			changes = append(changes, fmt.Sprintf("%s:%s(%s)→%s(%s)", r.ID, p.Status, p.Severity, r.Status, r.Severity))
+		}
+	}
+	if prevGrade == nextGrade && len(changes) == 0 {
+		return "", false
+	}
+	if len(changes) > 6 {
+		changes = append(changes[:6], fmt.Sprintf("等共 %d 项变化", len(changes)))
+	}
+	if prevGrade != nextGrade {
+		return fmt.Sprintf("%s 体检等级变化：%s → %s（%s）",
+			serverName, healthGradeLabel(prevGrade), healthGradeLabel(nextGrade), strings.Join(changes, ", ")), true
+	}
+	return fmt.Sprintf("%s 体检项变化（%s）：%s",
+		serverName, healthGradeLabel(nextGrade), strings.Join(changes, ", ")), true
+}

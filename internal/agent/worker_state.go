@@ -107,9 +107,10 @@ func fileExists(path string) bool {
 // awaiting acknowledgement. Job carries the full claimed job (including the
 // DesiredState) so a restart can re-execute a claim that never ran.
 type claimedJob struct {
-	Claimed bool               `json:"claimed"`
-	Report  shared.AgentReport `json:"report"`
-	Job     shared.Job         `json:"job,omitempty"`
+	Claimed bool                     `json:"claimed"`
+	Report  shared.AgentReport       `json:"report"`
+	Job     shared.Job               `json:"job,omitempty"`
+	Health  *shared.HealthScanUpload `json:"health,omitempty"`
 }
 
 func loadPendingJob() claimedJob {
@@ -145,6 +146,18 @@ func writePendingJob(claimed claimedJob) error {
 // signature: callers pass the result report.
 func savePendingJob(report shared.AgentReport) error {
 	return writePendingJob(claimedJob{Claimed: true, Report: report})
+}
+
+// savePendingHealthUpload persists a completed health.scan payload so a
+// transient upload failure retries POST /agent/health without rescanning.
+func savePendingHealthUpload(job shared.Job, upload shared.HealthScanUpload) error {
+	copyUpload := upload
+	return writePendingJob(claimedJob{
+		Claimed: true,
+		Job:     job,
+		Report:  shared.AgentReport{JobID: job.ID, JobKind: job.Kind, FencingToken: job.FencingToken},
+		Health:  &copyUpload,
+	})
 }
 
 // saveClaimedJob persists a job claim before it is executed.

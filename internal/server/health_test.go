@@ -1,0 +1,330 @@
+package server
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"mui/internal/shared"
+)
+
+func signHealthAgentRequest(req *http.Request, serverID, token string, body []byte, nonce string) {
+	ts := fmt.Sprintf("%d", time.Now().Unix())
+	sum := sha256.Sum256(body)
+	msg := req.Method + "\n" + req.URL.Path + "\n" + ts + "\n" + nonce + "\n" + hex.EncodeToString(sum[:])
+	key, _ := hex.DecodeString(Hash(token))
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(msg))
+	req.Header.Set("X-Server-ID", serverID)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Agent-Timestamp", ts)
+	req.Header.Set("X-Agent-Nonce", nonce)
+	req.Header.Set("X-Agent-Signature", hex.EncodeToString(mac.Sum(nil)))
+	req.Header.Set("Content-Type", "application/json")
+}
+
+func healthAPICall(p *testMui, method, path string, body any) (int, string) {
+	var raw []byte
+	if body != nil {
+		raw, _ = json.Marshal(body)
+	}
+	req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+	if p.cookie != nil {
+		req.AddCookie(p.cookie)
+	}
+	req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	p.handler.ServeHTTP(rec, req)
+	return rec.Code, rec.Body.String()
+}
+
+func TestServerHealthEndToEndWorkflow(t *testing.T) {
+	p := newTestMui(t)
+	p.app.releaseVersion = "0.6.39"
+
+	// Create 3 servers: supported (0.6.37), outdated (0.6.36), offline.
+	supportedSrv := shared.Server{
+		ID: ID(), Name: "srv-ok", Status: "online", ManagementMode: "online",
+		AgentVersion: "0.6.37", FirewallMode: "ufw",
+	}
+	oldSrv := shared.Server{
+		ID: ID(), Name: "srv-old", Status: "online", ManagementMode: "online",
+		AgentVersion: "0.6.36", FirewallMode: "ufw",
+	}
+	offlineSrv := shared.Server{
+		ID: ID(), Name: "srv-offline", Status: "offline", ManagementMode: "offline",
+	}
+	agentToken := "health-test-agent-token"
+	for _, srv := range []shared.Server{supportedSrv, oldSrv, offlineSrv} {
+		if _, err := p.store.DB.Exec(`INSERT INTO mui_servers(id,data,revision) VALUES($1,$2,$3)`, srv.ID, Marshal(srv), srv.Revision); err != nil {
+			t.Fatalf("insert server %s: %v", srv.Name, err)
+		}
+	}
+	if _, err := p.store.DB.Exec(`UPDATE mui_servers SET agent_hash=$1,agent_signs=1 WHERE id=$2`, Hash(agentToken), supportedSrv.ID); err != nil {
+		t.Fatalf("set agent token: %v", err)
+	}
+
+	// 1. Scan rejected for old Agent (< 0.6.37) and offline server.
+	if code, body := healthAPICall(p, "POST", "/api/servers/"+oldSrv.ID+"/health/scan", nil); code != 409 || !strings.Contains(body, "0.6.37") {
+		t.Fatalf("old agent scan: want 409 mentioning 0.6.37, got %d %s", code, body)
+	}
+	if code, body := healthAPICall(p, "POST", "/api/servers/"+offlineSrv.ID+"/health/scan", nil); code != 409 || !strings.Contains(body, "离线") {
+		t.Fatalf("offline scan: want 409 mentioning offline, got %d %s", code, body)
+	}
+
+	// 2. Queue scan for supported server and verify deduplication returns same op.
+	code, body := healthAPICall(p, "POST", "/api/servers/"+supportedSrv.ID+"/health/scan", nil)
+	if code != 202 {
+		t.Fatalf("scan queue: want 202, got %d %s", code, body)
+	}
+	var op1 shared.Operation
+	if err := json.Unmarshal([]byte(body), &op1); err != nil || op1.ID == "" || op1.Kind != "health.scan" {
+		t.Fatalf("unexpected op1: %+v err=%v", op1, err)
+	}
+	code2, body2 := healthAPICall(p, "POST", "/api/servers/"+supportedSrv.ID+"/health/scan", nil)
+	if code2 != 200 {
+		t.Fatalf("duplicate scan: want 200 returning existing op, got %d %s", code2, body2)
+	}
+	var op2 shared.Operation
+	_ = json.Unmarshal([]byte(body2), &op2)
+	if op2.ID != op1.ID {
+		t.Fatalf("duplicate scan returned different op %s != %s", op2.ID, op1.ID)
+	}
+
+	// 3. Agent claims health.scan job.
+	job, err := p.store.ClaimJob(supportedSrv.ID, true)
+	if err != nil || job == nil || job.ID != op1.ID || job.Kind != "health.scan" {
+		t.Fatalf("claim job: job=%+v err=%v", job, err)
+	}
+
+	// 4. POST /agent/health rejects > 256 KB payload with 413.
+	oversized := bytes.Repeat([]byte(" "), shared.MaxHealthReportBytes+16)
+	reqBig := httptest.NewRequest("POST", "/agent/health", bytes.NewReader(oversized))
+	signHealthAgentRequest(reqBig, supportedSrv.ID, agentToken, oversized, "00000000000000000000000000000001")
+	wBig := httptest.NewRecorder()
+	p.handler.ServeHTTP(wBig, reqBig)
+	if wBig.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized health report: want 413, got %d %s", wBig.Code, wBig.Body.String())
+	}
+
+	// 5. Record IDS 24h SSH failures >= threshold (10) so ssh.password_auth escalates to HIGH.
+	now := time.Now().UTC()
+	if err := p.store.AddIDSSSHFails(supportedSrv.ID, now.Truncate(time.Hour).UnixMilli(), []shared.IDSSSHFail{{IP: "203.0.113.9", Count: 15}}, now.UnixMilli()); err != nil {
+		t.Fatalf("add ids fails: %v", err)
+	}
+
+	// 6. Upload first scan (password auth enabled -> escalated high; agent 0.6.37 vs 0.6.39 -> low).
+	facts1 := shared.HealthFacts{
+		OSFamily:   "debian",
+		OSPretty:   "Debian GNU/Linux 12 (bookworm)",
+		InitSystem: "systemd",
+		SSH: &shared.HealthSSHFacts{
+			Installed: true,
+			Global: map[string]string{
+				"permitemptypasswords":         "no",
+				"passwordauthentication":       "yes",
+				"kbdinteractiveauthentication": "no",
+				"ciphers":                      "chacha20-poly1305@openssh.com",
+				"kexalgorithms":                "curve25519-sha256",
+				"macs":                         "hmac-sha2-256-etm@openssh.com",
+				"maxauthtries":                 "4",
+			},
+			Root: map[string]string{
+				"permitrootlogin":              "prohibit-password",
+				"passwordauthentication":       "yes",
+				"kbdinteractiveauthentication": "no",
+			},
+		},
+		Accounts: &shared.HealthAccountFacts{
+			PasswdRead:       true,
+			ShadowRead:       true,
+			SudoersChecked:   true,
+			SudoersInstalled: true,
+			Users: []shared.HealthPasswdUser{
+				{Name: "root", UID: 0, Shell: "/bin/bash", IsRoot: true},
+				{Name: "debian", UID: 1000, Shell: "/bin/bash"},
+			},
+		},
+		Exposure: &shared.HealthExposureFacts{
+			UFWInstalled:       true,
+			UFWStatus:          "active",
+			UFWDefaultIncoming: "deny",
+			ListenersChecked:   true,
+		},
+		System: &shared.HealthSystemFacts{
+			TimeSyncMethod:   "timedatectl",
+			TimeSynchronized: boolPtr(true),
+			NTPService:       "active",
+			TimeDetail:       "System clock synchronized: yes",
+		},
+	}
+	upload1 := shared.HealthScanUpload{
+		JobID:        job.ID,
+		FencingToken: job.FencingToken,
+		ScannedAt:    now,
+		AgentVersion: "0.6.37",
+		Facts:        facts1,
+	}
+	raw1, _ := json.Marshal(upload1)
+	req1 := httptest.NewRequest("POST", "/agent/health", bytes.NewReader(raw1))
+	signHealthAgentRequest(req1, supportedSrv.ID, agentToken, raw1, "00000000000000000000000000000002")
+	w1 := httptest.NewRecorder()
+	p.handler.ServeHTTP(w1, req1)
+	if w1.Code != 200 {
+		t.Fatalf("upload1: want 200, got %d %s", w1.Code, w1.Body.String())
+	}
+
+	// Verify job finished & report evaluated accurately.
+	finishedOp, err := p.store.Operation(job.ID)
+	if err != nil || finishedOp.Status != "success" {
+		t.Fatalf("expected op success, got %+v err=%v", finishedOp, err)
+	}
+
+	code, detailBody := healthAPICall(p, "GET", "/api/servers/"+supportedSrv.ID+"/health", nil)
+	if code != 200 {
+		t.Fatalf("get detail: want 200, got %d %s", code, detailBody)
+	}
+	var report1 shared.ServerHealthReport
+	if err := json.Unmarshal([]byte(detailBody), &report1); err != nil {
+		t.Fatalf("decode report1: %v", err)
+	}
+	if report1.Grade != shared.HealthGradeHigh || report1.Counts.High != 1 || report1.Counts.Low != 1 {
+		t.Fatalf("unexpected report1 grade/counts: grade=%s counts=%+v", report1.Grade, report1.Counts)
+	}
+
+	var firstPassAuthFailedAt *time.Time
+	for _, c := range report1.Checks {
+		if c.ID == "ssh.password_auth" {
+			if c.Status != shared.HealthStatusFail || c.Severity != shared.HealthSeverityHigh {
+				t.Fatalf("expected ssh.password_auth escalated to high, got %+v", c)
+			}
+			firstPassAuthFailedAt = c.FirstFailedAt
+		}
+		if c.ID == "acct.new_login_user" && c.Status != shared.HealthStatusPass {
+			t.Fatalf("first scan should establish baseline and pass acct.new_login_user, got %+v", c)
+		}
+	}
+	if firstPassAuthFailedAt == nil {
+		t.Fatalf("expected firstFailedAt populated for ssh.password_auth")
+	}
+
+	// Verify audit record was written for first evaluation.
+	var evalAudits int
+	_ = p.store.DB.QueryRow(`SELECT COUNT(*) FROM mui_audit WHERE action='health.evaluate' AND target=$1`, supportedSrv.ID).Scan(&evalAudits)
+	if evalAudits != 1 {
+		t.Fatalf("expected 1 health.evaluate audit after first scan, got %d", evalAudits)
+	}
+
+	// 7. Second scan: identical facts -> NO new audit record, first_failed_at preserved!
+	code, body = healthAPICall(p, "POST", "/api/servers/"+supportedSrv.ID+"/health/scan", nil)
+	if code != 202 {
+		t.Fatalf("second scan queue: %d %s", code, body)
+	}
+	job2, _ := p.store.ClaimJob(supportedSrv.ID, true)
+	upload2 := shared.HealthScanUpload{
+		JobID:        job2.ID,
+		FencingToken: job2.FencingToken,
+		ScannedAt:    now.Add(2 * time.Minute),
+		AgentVersion: "0.6.37",
+		Facts:        facts1,
+	}
+	raw2, _ := json.Marshal(upload2)
+	req2 := httptest.NewRequest("POST", "/agent/health", bytes.NewReader(raw2))
+	signHealthAgentRequest(req2, supportedSrv.ID, agentToken, raw2, "00000000000000000000000000000003")
+	w2 := httptest.NewRecorder()
+	p.handler.ServeHTTP(w2, req2)
+	if w2.Code != 200 {
+		t.Fatalf("upload2: want 200, got %d %s", w2.Code, w2.Body.String())
+	}
+	_ = p.store.DB.QueryRow(`SELECT COUNT(*) FROM mui_audit WHERE action='health.evaluate' AND target=$1`, supportedSrv.ID).Scan(&evalAudits)
+	if evalAudits != 1 {
+		t.Fatalf("identical rescan should not add audit record, got %d", evalAudits)
+	}
+	_, detailBody2 := healthAPICall(p, "GET", "/api/servers/"+supportedSrv.ID+"/health", nil)
+	var report2 shared.ServerHealthReport
+	_ = json.Unmarshal([]byte(detailBody2), &report2)
+	for _, c := range report2.Checks {
+		if c.ID == "ssh.password_auth" {
+			if c.FirstFailedAt == nil || !c.FirstFailedAt.Equal(*firstPassAuthFailedAt) {
+				t.Fatalf("firstFailedAt changed across consecutive failures: %v vs %v", c.FirstFailedAt, firstPassAuthFailedAt)
+			}
+		}
+	}
+
+	// 8. Third scan: new login user "backdoor" added -> acct.new_login_user fails (medium) & writes new audit!
+	facts3 := facts1
+	acctCopy := *facts1.Accounts
+	acctCopy.Users = append(append([]shared.HealthPasswdUser(nil), facts1.Accounts.Users...), shared.HealthPasswdUser{
+		Name: "backdoor", UID: 1005, Shell: "/bin/bash",
+	})
+	facts3.Accounts = &acctCopy
+	code, _ = healthAPICall(p, "POST", "/api/servers/"+supportedSrv.ID+"/health/scan", nil)
+	if code != 202 {
+		t.Fatalf("third scan queue: %d", code)
+	}
+	job3, _ := p.store.ClaimJob(supportedSrv.ID, true)
+	upload3 := shared.HealthScanUpload{
+		JobID:        job3.ID,
+		FencingToken: job3.FencingToken,
+		ScannedAt:    now.Add(5 * time.Minute),
+		AgentVersion: "0.6.37",
+		Facts:        facts3,
+	}
+	raw3, _ := json.Marshal(upload3)
+	req3 := httptest.NewRequest("POST", "/agent/health", bytes.NewReader(raw3))
+	signHealthAgentRequest(req3, supportedSrv.ID, agentToken, raw3, "00000000000000000000000000000004")
+	w3 := httptest.NewRecorder()
+	p.handler.ServeHTTP(w3, req3)
+	if w3.Code != 200 {
+		t.Fatalf("upload3: want 200, got %d %s", w3.Code, w3.Body.String())
+	}
+	_ = p.store.DB.QueryRow(`SELECT COUNT(*) FROM mui_audit WHERE action='health.evaluate' AND target=$1`, supportedSrv.ID).Scan(&evalAudits)
+	if evalAudits != 2 {
+		t.Fatalf("result change should write 2nd audit record, got %d", evalAudits)
+	}
+
+	// 9. GET /api/health returns all 3 servers with expected grades.
+	code, overviewBody := healthAPICall(p, "GET", "/api/health", nil)
+	if code != 200 {
+		t.Fatalf("overview: want 200, got %d %s", code, overviewBody)
+	}
+	var summaries []shared.ServerHealthSummary
+	if err := json.Unmarshal([]byte(overviewBody), &summaries); err != nil {
+		t.Fatalf("decode summaries: %v", err)
+	}
+	byID := map[string]shared.ServerHealthSummary{}
+	for _, s := range summaries {
+		byID[s.ServerID] = s
+	}
+	if byID[supportedSrv.ID].Grade != shared.HealthGradeHigh || byID[supportedSrv.ID].Counts.Medium != 1 {
+		t.Fatalf("unexpected supported summary: %+v", byID[supportedSrv.ID])
+	}
+	if byID[oldSrv.ID].Grade != shared.HealthGradeUnsupported || byID[oldSrv.ID].Supported {
+		t.Fatalf("unexpected old summary: %+v", byID[oldSrv.ID])
+	}
+	if byID[offlineSrv.ID].Grade != shared.HealthGradeUnsupported || byID[offlineSrv.ID].Supported {
+		t.Fatalf("unexpected offline summary: %+v", byID[offlineSrv.ID])
+	}
+
+	// 10. Deleting server cleans up all mui_health_* tables.
+	code, _ = healthAPICall(p, "DELETE", "/api/servers/"+supportedSrv.ID, nil)
+	if code != 200 {
+		t.Fatalf("delete server: want 200, got %d", code)
+	}
+	for _, table := range []string{"mui_health_reports", "mui_health_results", "mui_health_baselines"} {
+		var cnt int
+		_ = p.store.DB.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE server_id=$1", supportedSrv.ID).Scan(&cnt)
+		if cnt != 0 {
+			t.Fatalf("table %s still has %d rows after server delete", table, cnt)
+		}
+	}
+}

@@ -1,0 +1,974 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"mui/internal/shared"
+)
+
+const (
+	healthScanTotalTimeout   = 2 * time.Minute
+	healthScanCommandTimeout = 20 * time.Second
+	healthMaxOutputBytes     = 512 * 1024
+	healthMaxFileBytes       = 512 * 1024
+	healthMaxNameRunes       = 64
+	healthMaxShellRunes      = 128
+	healthMaxSudoLineRunes   = 200
+	healthMaxErrorRunes      = 240
+	healthMaxPasswdUsers     = 500
+	healthMaxEmptyShadow     = 200
+	healthMaxSudoRules       = 100
+	healthMaxUFWRules        = 300
+	healthMaxListeners       = 256
+)
+
+var (
+	// sshdRelevantKeys restricts what sshd -T keys leave the host.
+	sshdRelevantKeys = map[string]bool{
+		"permitemptypasswords":            true,
+		"permitrootlogin":                 true,
+		"passwordauthentication":          true,
+		"kbdinteractiveauthentication":    true,
+		"challengeresponseauthentication": true,
+		"ciphers":                         true,
+		"kexalgorithms":                   true,
+		"macs":                            true,
+		"maxauthtries":                    true,
+	}
+
+	// sudoNoPasswdRe matches NOPASSWD: as a sudoers tag token.
+	sudoNoPasswdRe = regexp.MustCompile(`(^|[\s,:])NOPASSWD:`)
+)
+
+// healthEnv abstracts host OS commands and files for unit testing across
+// Debian, Ubuntu, and Alpine samples without needing root or Linux.
+type healthEnv interface {
+	Run(ctx context.Context, name string, args ...string) (string, error)
+	LookPath(name string) (string, error)
+	ReadFile(path string) ([]byte, error)
+	ReadDir(path string) ([]string, error)
+	StatExists(path string) bool
+	IsOpenRC() bool
+	RunningProcesses() ([]string, error)
+}
+
+func collectHealthFacts(parent context.Context, env healthEnv) shared.HealthFacts {
+	ctx, cancel := context.WithTimeout(parent, healthScanTotalTimeout)
+	defer cancel()
+
+	facts := shared.HealthFacts{
+		Errors: map[string]string{},
+	}
+	recordErr := func(key string, err error) {
+		if err == nil {
+			return
+		}
+		msg := shared.SanitizeHealthField(err.Error(), healthMaxErrorRunes)
+		if msg == "" {
+			msg = "command failed"
+		}
+		facts.Errors[key] = msg
+	}
+
+	// 1. OS release & init system.
+	if raw, err := env.ReadFile("/etc/os-release"); err == nil {
+		facts.OSFamily, facts.OSID, facts.OSVersion, facts.OSPretty = parseOSRelease(string(raw))
+	}
+	switch {
+	case env.StatExists("/run/systemd/system"):
+		facts.InitSystem = "systemd"
+	case env.IsOpenRC():
+		facts.InitSystem = "openrc"
+	default:
+		facts.InitSystem = "other"
+	}
+
+	// 2. SSH effective configuration (global + root Match context).
+	collectSSHFacts(ctx, env, &facts, recordErr)
+
+	// 3. Accounts (/etc/passwd, /etc/shadow empty passwords only, sudoers).
+	collectAccountFacts(env, &facts, recordErr)
+
+	// 4. Exposure (UFW verbose + non-loopback TCP listeners).
+	collectExposureFacts(ctx, env, &facts, recordErr)
+
+	// 5. System basics (time synchronization).
+	collectSystemFacts(ctx, env, &facts, recordErr)
+
+	if len(facts.Errors) == 0 {
+		facts.Errors = nil
+	}
+	return facts
+}
+
+func collectSSHFacts(ctx context.Context, env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) {
+	sshFacts := &shared.HealthSSHFacts{}
+	facts.SSH = sshFacts
+
+	sshdBin, err := env.LookPath("sshd")
+	if err != nil {
+		recordErr("ssh", fmt.Errorf("未找到 sshd 命令: %w", err))
+		return
+	}
+	sshFacts.Installed = true
+
+	out, err := env.Run(ctx, sshdBin, "-T")
+	if err != nil {
+		recordErr("ssh", err)
+		return
+	}
+	sshFacts.Global = parseSSHDTest(out)
+	if len(sshFacts.Global) == 0 {
+		recordErr("ssh", errors.New("sshd -T 未输出有效配置"))
+		return
+	}
+
+	rootOut, err := env.Run(ctx, sshdBin, "-T", "-C", "user=root,host=,addr=")
+	if err != nil {
+		recordErr("ssh_root", err)
+		return
+	}
+	sshFacts.Root = parseSSHDTest(rootOut)
+	if len(sshFacts.Root) == 0 {
+		recordErr("ssh_root", errors.New("sshd -T -C user=root,host=,addr= 未输出有效配置"))
+	}
+}
+
+func collectAccountFacts(env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) {
+	acct := &shared.HealthAccountFacts{}
+	facts.Accounts = acct
+
+	if raw, err := env.ReadFile("/etc/passwd"); err != nil {
+		recordErr("passwd", err)
+	} else {
+		acct.PasswdRead = true
+		acct.Users, acct.PasswdTruncated = parsePasswd(string(raw))
+	}
+
+	if raw, err := env.ReadFile("/etc/shadow"); err != nil {
+		recordErr("shadow", err)
+	} else {
+		acct.ShadowRead = true
+		acct.EmptyPasswordUsers = parseShadowEmptyPasswords(string(raw))
+	}
+
+	collectSudoersFacts(env, acct, recordErr)
+}
+
+func collectSudoersFacts(env healthEnv, acct *shared.HealthAccountFacts, recordErr func(string, error)) {
+	mainExists := env.StatExists("/etc/sudoers")
+	dirExists := env.StatExists("/etc/sudoers.d")
+	if !mainExists && !dirExists {
+		acct.SudoersChecked = true
+		acct.SudoersInstalled = false
+		return
+	}
+	acct.SudoersInstalled = true
+
+	var rules []shared.HealthSudoRule
+	if mainExists {
+		raw, err := env.ReadFile("/etc/sudoers")
+		if err != nil {
+			recordErr("sudoers", err)
+			return
+		}
+		rules = append(rules, parseSudoersContent("/etc/sudoers", string(raw))...)
+	}
+	if dirExists {
+		names, err := env.ReadDir("/etc/sudoers.d")
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			recordErr("sudoers", err)
+			return
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			// Per sudoers(5), includedir ignores filenames containing '.' or ending in '~'.
+			if name == "" || strings.Contains(name, ".") || strings.HasSuffix(name, "~") {
+				continue
+			}
+			full := filepath.Join("/etc/sudoers.d", name)
+			raw, err := env.ReadFile(full)
+			if err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				recordErr("sudoers", err)
+				return
+			}
+			rules = append(rules, parseSudoersContent(full, string(raw))...)
+			if len(rules) >= healthMaxSudoRules {
+				rules = rules[:healthMaxSudoRules]
+				break
+			}
+		}
+	}
+	if len(rules) > healthMaxSudoRules {
+		rules = rules[:healthMaxSudoRules]
+	}
+	acct.SudoersChecked = true
+	acct.SudoNoPasswd = rules
+}
+
+func collectExposureFacts(ctx context.Context, env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) {
+	exp := &shared.HealthExposureFacts{}
+	facts.Exposure = exp
+
+	if ufwBin, err := env.LookPath("ufw"); err != nil {
+		exp.UFWInstalled = false
+		exp.UFWStatus = "unavailable"
+	} else {
+		exp.UFWInstalled = true
+		out, err := env.Run(ctx, ufwBin, "status", "verbose")
+		if err != nil {
+			exp.UFWStatus = "unknown"
+			recordErr("ufw", err)
+		} else {
+			status, defIn, defOut, defRouted, rules := parseUFWStatusVerbose(out)
+			exp.UFWStatus = status
+			exp.UFWDefaultIncoming = defIn
+			exp.UFWDefaultOutgoing = defOut
+			exp.UFWDefaultRouted = defRouted
+			if len(rules) > healthMaxUFWRules {
+				rules = rules[:healthMaxUFWRules]
+			}
+			exp.UFWRules = rules
+		}
+	}
+
+	if ssBin, err := env.LookPath("ss"); err == nil {
+		out, err := env.Run(ctx, ssBin, "-H", "-lntp")
+		if err != nil {
+			recordErr("listeners", err)
+		} else {
+			listeners := parseNonLoopbackTCPListeners(out)
+			if len(listeners) > healthMaxListeners {
+				listeners = listeners[:healthMaxListeners]
+			}
+			exp.ListenersChecked = true
+			exp.Listeners = listeners
+		}
+		return
+	}
+	if netstatBin, err := env.LookPath("netstat"); err == nil {
+		out, err := env.Run(ctx, netstatBin, "-lntp")
+		if err != nil {
+			recordErr("listeners", err)
+		} else {
+			listeners := parseNetstatTCPListeners(out)
+			if len(listeners) > healthMaxListeners {
+				listeners = listeners[:healthMaxListeners]
+			}
+			exp.ListenersChecked = true
+			exp.Listeners = listeners
+		}
+		return
+	}
+	recordErr("listeners", errors.New("未找到 ss 或 netstat 命令"))
+}
+
+func collectSystemFacts(ctx context.Context, env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) {
+	sys := &shared.HealthSystemFacts{}
+	facts.System = sys
+
+	if facts.InitSystem == "systemd" {
+		tdBin, err := env.LookPath("timedatectl")
+		if err != nil {
+			recordErr("time_sync", fmt.Errorf("未找到 timedatectl 命令: %w", err))
+			return
+		}
+		out, err := env.Run(ctx, tdBin, "status")
+		if err != nil {
+			recordErr("time_sync", err)
+			return
+		}
+		synced, ntpSvc, detail := parseTimedatectl(out)
+		sys.TimeSyncMethod = "timedatectl"
+		sys.TimeSynchronized = synced
+		sys.NTPService = ntpSvc
+		sys.TimeDetail = detail
+		if synced == nil {
+			recordErr("time_sync", errors.New("无法从 timedatectl 输出中解析时间同步状态"))
+		}
+		return
+	}
+
+	// OpenRC / Alpine (or non-systemd): check chronyd and ntpd services + running processes.
+	var activeSvc string
+	var rcChecked bool
+	var rcUnexpectedErr error
+	if rcBin, err := env.LookPath("rc-service"); err == nil {
+		for _, svc := range []string{"chronyd", "ntpd"} {
+			out, runErr := env.Run(ctx, rcBin, svc, "status")
+			running, known := parseOpenRCServiceStatus(out, runErr)
+			if known {
+				rcChecked = true
+				if running {
+					activeSvc = svc
+					break
+				}
+			} else if runErr != nil && rcUnexpectedErr == nil {
+				rcUnexpectedErr = runErr
+			}
+		}
+	}
+
+	if activeSvc != "" {
+		ok := true
+		sys.TimeSyncMethod = "openrc"
+		sys.TimeSynchronized = &ok
+		sys.NTPService = activeSvc
+		sys.TimeDetail = fmt.Sprintf("OpenRC 服务 %s 运行中", activeSvc)
+		return
+	}
+
+	procs, procErr := env.RunningProcesses()
+	if procErr == nil {
+		for _, proc := range procs {
+			switch proc {
+			case "chronyd", "ntpd", "openntpd", "systemd-timesyncd":
+				ok := true
+				sys.TimeSyncMethod = "process"
+				sys.TimeSynchronized = &ok
+				sys.NTPService = proc
+				sys.TimeDetail = fmt.Sprintf("时间同步进程 %s 运行中", proc)
+				return
+			}
+		}
+		no := false
+		if rcChecked {
+			sys.TimeSyncMethod = "openrc"
+			sys.TimeDetail = "未检测到运行中的 chronyd 或 ntpd 服务"
+		} else {
+			sys.TimeSyncMethod = "process"
+			sys.TimeDetail = "未检测到运行中的 chronyd 或 ntpd 进程"
+		}
+		sys.TimeSynchronized = &no
+		sys.NTPService = "inactive"
+		return
+	}
+
+	if rcChecked {
+		no := false
+		sys.TimeSyncMethod = "openrc"
+		sys.TimeSynchronized = &no
+		sys.NTPService = "inactive"
+		sys.TimeDetail = "chronyd 与 ntpd 均未运行"
+		return
+	}
+	if rcUnexpectedErr != nil {
+		recordErr("time_sync", rcUnexpectedErr)
+		return
+	}
+	recordErr("time_sync", procErr)
+}
+
+// parseOSRelease extracts OS family/ID/version/pretty name from /etc/os-release.
+func parseOSRelease(content string) (family, id, version, pretty string) {
+	var idLike string
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		v = strings.Trim(v, `"'`)
+		switch k {
+		case "ID":
+			id = strings.ToLower(shared.SanitizeHealthField(v, 32))
+		case "ID_LIKE":
+			idLike = strings.ToLower(shared.SanitizeHealthField(v, 64))
+		case "VERSION_ID":
+			version = shared.SanitizeHealthField(v, 32)
+		case "PRETTY_NAME":
+			pretty = shared.SanitizeHealthField(v, 96)
+		}
+	}
+	switch {
+	case id == "ubuntu" || id == "debian" || id == "alpine":
+		family = id
+	case strings.Contains(idLike, "debian") || strings.Contains(idLike, "ubuntu"):
+		family = "debian"
+	case strings.Contains(idLike, "alpine"):
+		family = "alpine"
+	default:
+		family = id
+	}
+	return family, id, version, pretty
+}
+
+// parseSSHDTest extracts relevant lowercased key/value pairs from `sshd -T`.
+func parseSSHDTest(out string) map[string]string {
+	res := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		idx := strings.IndexAny(line, " \t")
+		if idx <= 0 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(line[:idx]))
+		if !sshdRelevantKeys[key] {
+			continue
+		}
+		val := shared.SanitizeHealthField(line[idx+1:], 1024)
+		if _, exists := res[key]; !exists {
+			res[key] = strings.ToLower(val)
+		}
+	}
+	return res
+}
+
+// parsePasswd parses /etc/passwd into sanitized HealthPasswdUser entries.
+// IsRoot is recorded against the exact raw username ("root") before control
+// characters or whitespace are stripped, so forged UID 0 usernames such as
+// "root " or "root\x07" are never mistaken for the real root account.
+func parsePasswd(content string) ([]shared.HealthPasswdUser, bool) {
+	var all []shared.HealthPasswdUser
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		fields := strings.Split(line, ":")
+		if len(fields) < 7 {
+			continue
+		}
+		rawName := fields[0]
+		uid, err := strconv.Atoi(strings.TrimSpace(fields[2]))
+		if err != nil || uid < 0 {
+			continue
+		}
+		name := shared.SanitizeHealthField(rawName, healthMaxNameRunes)
+		if name == "" {
+			name = "(empty)"
+		}
+		shell := shared.SanitizeHealthField(fields[6], healthMaxShellRunes)
+		all = append(all, shared.HealthPasswdUser{
+			Name:   name,
+			UID:    uid,
+			Shell:  shell,
+			IsRoot: rawName == "root",
+		})
+	}
+	if len(all) <= healthMaxPasswdUsers {
+		return all, false
+	}
+	// If /etc/passwd is unusually huge, prioritize UID 0 and login-shell users
+	// so security-relevant accounts are never dropped by truncation.
+	out := make([]shared.HealthPasswdUser, 0, healthMaxPasswdUsers)
+	rest := make([]shared.HealthPasswdUser, 0, len(all))
+	for _, u := range all {
+		if u.UID == 0 || isInteractiveShell(u.Shell) {
+			if len(out) < healthMaxPasswdUsers {
+				out = append(out, u)
+			}
+		} else {
+			rest = append(rest, u)
+		}
+	}
+	for _, u := range rest {
+		if len(out) >= healthMaxPasswdUsers {
+			break
+		}
+		out = append(out, u)
+	}
+	return out, true
+}
+
+func isInteractiveShell(shell string) bool {
+	s := strings.TrimSpace(shell)
+	if s == "" {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(s))
+	switch base {
+	case "nologin", "false", "sync", "halt", "shutdown":
+		return false
+	}
+	return true
+}
+
+// parseShadowEmptyPasswords inspects /etc/shadow and returns ONLY the sanitized
+// usernames whose password field (field 2) is literally empty. Password hashes
+// are never retained or returned.
+func parseShadowEmptyPasswords(content string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		fields := strings.Split(line, ":")
+		if len(fields) < 2 {
+			continue
+		}
+		if fields[1] != "" {
+			continue
+		}
+		name := shared.SanitizeHealthField(fields[0], healthMaxNameRunes)
+		if name == "" {
+			name = "(empty)"
+		}
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+		if len(out) >= healthMaxEmptyShadow {
+			break
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// parseSudoersContent parses one sudoers file (supporting backslash line
+// continuations) and returns sanitized lines containing NOPASSWD:.
+func parseSudoersContent(filePath, content string) []shared.HealthSudoRule {
+	cleanPath := shared.SanitizeHealthField(filePath, 128)
+	rawLines := strings.Split(content, "\n")
+	var logical []string
+	var buf strings.Builder
+	for _, raw := range rawLines {
+		line := strings.TrimRight(raw, "\r")
+		trimmed := strings.TrimSpace(line)
+		if buf.Len() == 0 {
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "@") {
+				continue
+			}
+		}
+		if strings.HasSuffix(trimmed, `\`) {
+			buf.WriteString(strings.TrimSuffix(trimmed, `\`))
+			buf.WriteByte(' ')
+			continue
+		}
+		buf.WriteString(trimmed)
+		logical = append(logical, buf.String())
+		buf.Reset()
+	}
+	if buf.Len() > 0 {
+		logical = append(logical, buf.String())
+	}
+
+	var out []shared.HealthSudoRule
+	for _, line := range logical {
+		// Strip trailing inline comments starting with '#' after whitespace.
+		effective := stripSudoersInlineComment(line)
+		if effective == "" {
+			continue
+		}
+		if !sudoNoPasswdRe.MatchString(effective) {
+			continue
+		}
+		sanitized := shared.SanitizeHealthField(effective, healthMaxSudoLineRunes)
+		if sanitized == "" {
+			continue
+		}
+		out = append(out, shared.HealthSudoRule{
+			File: cleanPath,
+			Line: sanitized,
+		})
+		if len(out) >= healthMaxSudoRules {
+			break
+		}
+	}
+	return out
+}
+
+func stripSudoersInlineComment(line string) string {
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if line[i] == '\\' {
+			escaped = true
+			continue
+		}
+		if line[i] == '#' {
+			return strings.TrimSpace(line[:i])
+		}
+	}
+	return strings.TrimSpace(line)
+}
+
+// parseUFWStatusVerbose parses `ufw status verbose` output across Debian,
+// Ubuntu, and Alpine.
+func parseUFWStatusVerbose(out string) (status, defIn, defOut, defRouted string, rules []shared.HealthUFWRule) {
+	status = "unknown"
+	inTable := false
+	for _, raw := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "Status:") {
+			v := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(line, "Status:")))
+			switch {
+			case strings.HasPrefix(v, "active"):
+				status = "active"
+			case strings.HasPrefix(v, "inactive"):
+				status = "inactive"
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "Default:") {
+			rest := strings.TrimSpace(strings.TrimPrefix(line, "Default:"))
+			for _, part := range strings.Split(rest, ",") {
+				part = strings.ToLower(strings.TrimSpace(part))
+				fields := strings.Fields(part)
+				if len(fields) < 2 {
+					continue
+				}
+				policy := fields[0]
+				dir := strings.Trim(fields[1], "()")
+				switch dir {
+				case "incoming":
+					defIn = policy
+				case "outgoing":
+					defOut = policy
+				case "routed":
+					defRouted = policy
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "--") {
+			inTable = true
+			continue
+		}
+		if !inTable {
+			continue
+		}
+		parsed := parseUFWVerboseRuleLine(line)
+		rules = append(rules, parsed...)
+	}
+	return status, defIn, defOut, defRouted, rules
+}
+
+// parseUFWVerboseRuleLine parses one rule row from `ufw status verbose`,
+// expanding comma-separated multi-port specs (e.g. "80,443/tcp") into
+// individual HealthUFWRule records.
+func parseUFWVerboseRuleLine(line string) []shared.HealthUFWRule {
+	body := line
+	if i := strings.Index(body, "#"); i >= 0 {
+		body = strings.TrimSpace(body[:i])
+	}
+	fields := strings.Fields(body)
+	actionAt := -1
+	action := ""
+	for i, f := range fields {
+		if f == "ALLOW" || f == "DENY" || f == "REJECT" || f == "LIMIT" {
+			action = f
+			actionAt = i
+			break
+		}
+	}
+	if actionAt < 1 {
+		return nil
+	}
+	toTokens := fields[:actionAt]
+	rest := fields[actionAt+1:]
+	direction := "IN"
+	if len(rest) > 0 && (rest[0] == "IN" || rest[0] == "OUT" || rest[0] == "FWD") {
+		direction = rest[0]
+		rest = rest[1:]
+	}
+	v6 := slices.Contains(toTokens, "(v6)") || slices.Contains(rest, "(v6)")
+	toText := strings.Join(toTokens, " ")
+	fromTokens := make([]string, 0, len(rest))
+	for _, tok := range rest {
+		if tok == "(v6)" {
+			continue
+		}
+		fromTokens = append(fromTokens, tok)
+	}
+	fromText := strings.TrimSpace(strings.Join(fromTokens, " "))
+	if fromText == "" {
+		fromText = "Anywhere"
+	}
+
+	// Clean "(v6)" and interface qualifiers ("on eth0") from target port spec,
+	// while keeping `toText` intact so rules bound to "on lo" remain identifiable.
+	specTokens := make([]string, 0, len(toTokens))
+	for i := 0; i < len(toTokens); i++ {
+		if toTokens[i] == "(v6)" {
+			continue
+		}
+		if toTokens[i] == "on" && i+1 < len(toTokens) {
+			i++
+			continue
+		}
+		specTokens = append(specTokens, toTokens[i])
+	}
+	if len(specTokens) == 0 {
+		return nil
+	}
+	spec := specTokens[0]
+	base := shared.HealthUFWRule{
+		To:        shared.SanitizeHealthField(toText, 96),
+		Action:    action,
+		Direction: direction,
+		From:      shared.SanitizeHealthField(fromText, 96),
+		V6:        v6,
+	}
+
+	if spec == "Anywhere" {
+		base.AllPorts = true
+		return []shared.HealthUFWRule{base}
+	}
+	if spec[0] < '0' || spec[0] > '9' {
+		base.App = shared.SanitizeHealthField(strings.Join(specTokens, " "), 64)
+		return []shared.HealthUFWRule{base}
+	}
+
+	// Handle e.g. "22/tcp", "8000:8010/tcp", "80,443/tcp", "3306".
+	protos := []string{"tcp", "udp"}
+	portPart := spec
+	if i := strings.LastIndex(portPart, "/"); i >= 0 {
+		proto := strings.ToLower(portPart[i+1:])
+		if proto != "tcp" && proto != "udp" {
+			return nil
+		}
+		protos = []string{proto}
+		portPart = portPart[:i]
+	}
+
+	var out []shared.HealthUFWRule
+	for _, seg := range strings.Split(portPart, ",") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		fromStr, toStr, found := strings.Cut(seg, ":")
+		if !found {
+			toStr = fromStr
+		}
+		pf, err1 := strconv.Atoi(fromStr)
+		pt, err2 := strconv.Atoi(toStr)
+		if err1 != nil || err2 != nil || pf < 1 || pt < pf || pt > 65535 {
+			continue
+		}
+		rule := base
+		rule.PortFrom = pf
+		rule.PortTo = pt
+		rule.Protos = slices.Clone(protos)
+		out = append(out, rule)
+	}
+	return out
+}
+
+// parseNetstatTCPListeners parses BusyBox / net-tools `netstat -lntp` output as
+// a fallback when `ss` is absent (for example on minimal Alpine installations).
+func parseNetstatTCPListeners(out string) []shared.IDSListenPort {
+	byPort := map[int]shared.IDSListenPort{}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 6 {
+			continue
+		}
+		proto := strings.ToLower(fields[0])
+		if proto != "tcp" && proto != "tcp6" {
+			continue
+		}
+		if fields[5] != "LISTEN" {
+			continue
+		}
+		addr, port, ok := parseNonLoopbackAddressPort(fields[3])
+		if !ok {
+			continue
+		}
+		var proc string
+		var pid int
+		if len(fields) >= 7 && fields[6] != "-" {
+			pidStr, nameStr, found := strings.Cut(fields[6], "/")
+			if found {
+				pid, _ = strconv.Atoi(pidStr)
+				proc = shared.SanitizeHealthField(strings.TrimSuffix(nameStr, ":"), idsMaxProcessRunes)
+			}
+		}
+		cur, exists := byPort[port]
+		if !exists {
+			byPort[port] = shared.IDSListenPort{
+				Proto:   "tcp",
+				Address: addr,
+				Port:    port,
+				Process: proc,
+				PID:     pid,
+			}
+			continue
+		}
+		if cur.Process == "" && proc != "" {
+			cur.Process, cur.PID = proc, pid
+		}
+		if (addr == "0.0.0.0" || addr == "*" || addr == "::") && cur.Address != "0.0.0.0" && cur.Address != "*" {
+			cur.Address = addr
+		}
+		byPort[port] = cur
+	}
+	res := make([]shared.IDSListenPort, 0, len(byPort))
+	for _, item := range byPort {
+		res = append(res, item)
+	}
+	slices.SortFunc(res, func(a, b shared.IDSListenPort) int { return a.Port - b.Port })
+	return res
+}
+
+// parseTimedatectl parses `timedatectl status` or `timedatectl show` output.
+func parseTimedatectl(out string) (synced *bool, ntpService, detail string) {
+	for _, raw := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		// `timedatectl show` key=value format.
+		if k, v, ok := strings.Cut(line, "="); ok && !strings.Contains(k, " ") {
+			vLower := strings.ToLower(strings.TrimSpace(v))
+			switch k {
+			case "NTPSynchronized":
+				if b, ok := parseYesNo(vLower); ok {
+					synced = &b
+				}
+			case "NTP":
+				if vLower == "yes" {
+					ntpService = "active"
+				} else if vLower == "no" {
+					ntpService = "inactive"
+				}
+			}
+			continue
+		}
+		// `timedatectl status` human-readable format.
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		kLower := strings.ToLower(strings.TrimSpace(k))
+		vLower := strings.ToLower(strings.TrimSpace(v))
+		switch kLower {
+		case "system clock synchronized", "ntp synchronized":
+			if b, ok := parseYesNo(vLower); ok {
+				synced = &b
+			}
+		case "ntp service", "systemd-timesyncd.service active":
+			ntpService = shared.SanitizeHealthField(vLower, 32)
+		}
+	}
+	if synced != nil {
+		state := "no"
+		if *synced {
+			state = "yes"
+		}
+		if ntpService != "" {
+			detail = fmt.Sprintf("System clock synchronized: %s (NTP service: %s)", state, ntpService)
+		} else {
+			detail = fmt.Sprintf("System clock synchronized: %s", state)
+		}
+	}
+	return synced, ntpService, detail
+}
+
+func parseYesNo(v string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "yes", "true", "1":
+		return true, true
+	case "no", "false", "0":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+// parseOpenRCServiceStatus interprets `rc-service <svc> status` output + error.
+func parseOpenRCServiceStatus(out string, err error) (running bool, known bool) {
+	lower := strings.ToLower(out)
+	if err == nil {
+		if strings.Contains(lower, "started") || strings.TrimSpace(out) == "" {
+			return true, true
+		}
+		if strings.Contains(lower, "stopped") {
+			return false, true
+		}
+		return true, true
+	}
+	// OpenRC exits 3 for stopped/inactive services and 1 when service does not exist.
+	if strings.Contains(lower, "stopped") || strings.Contains(lower, "inactive") || strings.Contains(lower, "does not exist") || strings.Contains(lower, "crashed") {
+		return false, true
+	}
+	if strings.Contains(lower, "started") {
+		return true, true
+	}
+	return false, false
+}
+
+// trimHealthUpload ensures the JSON representation stays within maxBytes (256 KiB).
+func trimHealthUpload(upload *shared.HealthScanUpload, maxBytes int) {
+	if maxBytes <= 0 {
+		maxBytes = shared.MaxHealthReportBytes
+	}
+	encodedLen := func() int {
+		b, err := json.Marshal(upload)
+		if err != nil {
+			return 0
+		}
+		return len(b)
+	}
+	if encodedLen() <= maxBytes {
+		return
+	}
+	if upload.Facts.Accounts != nil && len(upload.Facts.Accounts.Users) > 100 {
+		kept := make([]shared.HealthPasswdUser, 0, 100)
+		for _, u := range upload.Facts.Accounts.Users {
+			if u.UID == 0 || isInteractiveShell(u.Shell) {
+				kept = append(kept, u)
+			}
+		}
+		if len(kept) > 100 {
+			kept = kept[:100]
+		}
+		upload.Facts.Accounts.Users = kept
+		upload.Facts.Accounts.PasswdTruncated = true
+	}
+	if encodedLen() <= maxBytes {
+		return
+	}
+	if upload.Facts.Exposure != nil && len(upload.Facts.Exposure.UFWRules) > 100 {
+		upload.Facts.Exposure.UFWRules = upload.Facts.Exposure.UFWRules[:100]
+	}
+	if encodedLen() <= maxBytes {
+		return
+	}
+	if upload.Facts.Accounts != nil && len(upload.Facts.Accounts.SudoNoPasswd) > 30 {
+		upload.Facts.Accounts.SudoNoPasswd = upload.Facts.Accounts.SudoNoPasswd[:30]
+	}
+	if encodedLen() <= maxBytes {
+		return
+	}
+	if upload.Facts.Exposure != nil && len(upload.Facts.Exposure.Listeners) > 64 {
+		upload.Facts.Exposure.Listeners = upload.Facts.Exposure.Listeners[:64]
+	}
+}
+
+// Keep unused import check happy if netip isn't referenced directly.
+var _ = netip.Addr{}
+var _ = os.ErrNotExist

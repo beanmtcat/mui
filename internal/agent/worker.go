@@ -189,6 +189,29 @@ func Run(ctx context.Context) error {
 		return true
 	}
 
+	// reportHealthResult uploads a completed health.scan report to POST /agent/health.
+	reportHealthResult := func(upload shared.HealthScanUpload) (sent bool) {
+		headers := map[string]string{"X-Server-ID": c.ServerID, "Authorization": "Bearer " + c.Token}
+		if err := sendJSON(ctx, client, "POST", c.URL+"/agent/health", upload, headers, nil, c.Token); err != nil {
+			markRevoked(err)
+			if shouldResetPanelClient(ctx, err) {
+				client = resetPanelClient(client, c.AgentProxy, 15*time.Second)
+			}
+			fmt.Fprintln(os.Stderr, "health report:", err)
+			var refused *serverStatusError
+			if errors.As(err, &refused) && refused.Status >= 400 && refused.Status < 500 && refused.Status != 401 && refused.Status != 408 && refused.Status != 429 {
+				_ = os.Remove(pendingJobPath)
+				return true
+			}
+			return false
+		}
+		if err := os.Remove(pendingJobPath); err != nil && !os.IsNotExist(err) {
+			fmt.Fprintln(os.Stderr, "clear health job:", err)
+			return false
+		}
+		return true
+	}
+
 	// executeJob runs one claimed job through the helper and persists the
 	// result before attempting to report it.
 	executeJob := func(job shared.Job) shared.AgentReport {
@@ -214,6 +237,42 @@ func Run(ctx context.Context) error {
 			result.UFWStatus, result.HostReported, result.SSHPorts, result.FirewallConflict, result.UFWRules = host.UFW, true, host.SSHPorts, host.Conflict, host.Rules
 		}
 		return result
+	}
+
+	executeAndReportJob := func(job shared.Job) (bool, error) {
+		if job.Kind == "health.scan" {
+			facts, err := QueryHealthScan()
+			if err != nil {
+				result := shared.AgentReport{
+					JobID:        job.ID,
+					JobKind:      job.Kind,
+					JobStatus:    "failed",
+					JobError:     err.Error(),
+					FencingToken: job.FencingToken,
+				}
+				if perr := savePendingJob(result); perr != nil {
+					return false, fmt.Errorf("persist health job failure: %w", perr)
+				}
+				return reportJobResult(result, job), nil
+			}
+			upload := shared.HealthScanUpload{
+				JobID:        job.ID,
+				FencingToken: job.FencingToken,
+				ScannedAt:    time.Now().UTC(),
+				AgentVersion: Version,
+				Facts:        facts,
+			}
+			trimHealthUpload(&upload, shared.MaxHealthReportBytes)
+			if perr := savePendingHealthUpload(job, upload); perr != nil {
+				return false, fmt.Errorf("persist health upload: %w", perr)
+			}
+			return reportHealthResult(upload), nil
+		}
+		result := executeJob(job)
+		if err := savePendingJob(result); err != nil {
+			return false, fmt.Errorf("persist job result: %w", err)
+		}
+		return reportJobResult(result, job), nil
 	}
 
 	failures := 0
@@ -353,13 +412,17 @@ func Run(ctx context.Context) error {
 
 		// Pending job: a persisted result is (re)sent every loop; a
 		// persisted claim without a result is executed again after a restart.
-		if pending := loadPendingJob(); pending.Report.JobID != "" || pending.Job.ID != "" {
-			if pending.Report.JobStatus == "" && pending.Job.ID != "" {
-				result := executeJob(pending.Job)
-				if err := savePendingJob(result); err != nil {
-					return fmt.Errorf("persist job result: %w", err)
+		if pending := loadPendingJob(); pending.Report.JobID != "" || pending.Job.ID != "" || (pending.Health != nil && pending.Health.JobID != "") {
+			if pending.Health != nil && pending.Health.JobID != "" {
+				if !reportHealthResult(*pending.Health) {
+					loopFailed = true
 				}
-				if !reportJobResult(result, pending.Job) {
+			} else if pending.Report.JobStatus == "" && pending.Job.ID != "" {
+				sent, err := executeAndReportJob(pending.Job)
+				if err != nil {
+					return err
+				}
+				if !sent {
 					loopFailed = true
 				}
 			} else if pending.Report.JobID != "" && pending.Report.JobStatus != "" {
@@ -391,7 +454,7 @@ func Run(ctx context.Context) error {
 		if job.ID != "" {
 			if job.ServerID != c.ServerID {
 				fmt.Fprintf(os.Stderr, "job %s for server %q does not match local server %q; skipping\n", job.ID, job.ServerID, c.ServerID)
-			} else if pending := loadPendingJob(); pending.Report.JobID == job.ID && pending.Report.JobStatus != "" {
+			} else if pending := loadPendingJob(); (pending.Report.JobID == job.ID && pending.Report.JobStatus != "") || (pending.Health != nil && pending.Health.JobID == job.ID) {
 				// Already executed; the pending-result branch above resends it.
 				fmt.Fprintf(os.Stderr, "job %s already executed; awaiting acknowledgement\n", job.ID)
 			} else {
@@ -400,11 +463,11 @@ func Run(ctx context.Context) error {
 				if err := saveClaimedJob(job); err != nil {
 					return fmt.Errorf("persist claimed job: %w", err)
 				}
-				result := executeJob(job)
-				if err := savePendingJob(result); err != nil {
-					return fmt.Errorf("persist job result: %w", err)
+				sent, err := executeAndReportJob(job)
+				if err != nil {
+					return err
 				}
-				if !reportJobResult(result, job) {
+				if !sent {
 					loopFailed = true
 				}
 			}
