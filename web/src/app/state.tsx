@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api, list, mutation, bytes, canHostNodes,
-  type Certificate, type ConnectionIP, type Customer, type FirewallRule, type ForwardRule, type InstallGuide,
+  type Certificate, type ConnectionIP, type Customer, type FirewallRule, type ForwardRule, type HealthBatchStatus, type HealthOverviewResponse, type InstallGuide,
   type Node, type NodeTemplate, type Operation, type Route, type Server, type ServerHealthSummary, type Subscription, type SurgeTemplate, type TelegramSettings,
 } from "../api";
 import { MemoSecretField as SecretField, MemoSecretTextarea as SecretTextarea, MemoMaskedValue as MaskedValue } from "../components/secrets";
@@ -73,7 +73,10 @@ export function useAppState() {
     [agentReleases, setAgentReleases] = useState<Record<string, string>>({}),
     [coreReleases, setCoreReleases] = useState<Record<string, string>>({}),
     [healthSummaries, setHealthSummaries] = useState<Record<string, ServerHealthSummary>>({}),
+    [healthBatch, setHealthBatch] = useState<HealthBatchStatus | null>(null),
     [trafficLimitThreshold, setTrafficLimitThreshold] = useState(80);
+  const healthBatchRef = useRef<HealthBatchStatus | null>(null);
+  healthBatchRef.current = healthBatch;
   const trafficThresholdLoaded = useRef(false);
   const trafficThresholdLoading = useRef(false);
   // Every list and picker of servers shows them by name, so "-2" comes before "-10".
@@ -143,10 +146,14 @@ export function useAppState() {
 
   const reloadHealth = useCallback(async () => {
     try {
-      const items = await api<ServerHealthSummary[]>("/api/health");
+      const res = await api<HealthOverviewResponse | ServerHealthSummary[]>("/api/health");
+      const items = Array.isArray(res) ? res : (Array.isArray(res?.servers) ? res.servers : []);
       const next: Record<string, ServerHealthSummary> = {};
       for (const item of items) next[item.serverId] = item;
       setHealthSummaries(next);
+      const nextBatch = Array.isArray(res) ? null : (res?.batch ?? null);
+      setHealthBatch(nextBatch);
+      healthBatchRef.current = nextBatch;
     } catch {
       // Keep previous health summary snapshot if polling fails transiently.
     }
@@ -365,7 +372,7 @@ export function useAppState() {
         return [...recent, ...current.filter((o) => !known.has(o.id))];
       });
       const online = new Set(serversRef.current.filter((s) => s.status === "online").map((s) => s.id));
-      return recent.some((o) => taskRunning(o) && online.has(o.serverId));
+      return !!healthBatchRef.current || recent.some((o) => taskRunning(o) && online.has(o.serverId));
     };
     const poll = async () => {
       if (polling || document.hidden) return;
@@ -704,7 +711,7 @@ export function useAppState() {
 
   return useMemo(() => ({
     refreshing, screenshotMode, setScreenshotMode, theme, setTheme, authed, setAuthed, totpEnabled, setTotpEnabled, tab, currentServerId,
-    servers, applyServerWeights, healthSummaries, reloadHealth, nodes, templates, certificates, rules, forwards, routes, subs, surgeTemplates, surgeTemplatesStatus, customers, operations, agentReleases, coreReleases, trafficLimitThreshold, ensureTrafficLimitThreshold, syncTrafficLimitThreshold,
+    servers, applyServerWeights, healthSummaries, healthBatch, reloadHealth, nodes, templates, certificates, rules, forwards, routes, subs, surgeTemplates, surgeTemplatesStatus, customers, operations, agentReleases, coreReleases, trafficLimitThreshold, ensureTrafficLimitThreshold, syncTrafficLimitThreshold,
     refreshTick, pollTick, modal, confirmation, setConfirmation, batch, setBatch,
     installInfo, setInstallInfo, installMethod, setInstallMethod, installArch, setInstallArch, issued, setIssued, preview, setPreview,
     trafficNode, setTrafficNode, trafficSub, setTrafficSub, agentDownloads, setAgentDownloads, offlineServer, setOfflineServer,
@@ -715,7 +722,7 @@ export function useAppState() {
     onlySharedSubNodes, routePath, restartNotice, surgeImportHelp, protect, redactScreenshot, expiring,
   }), [
     refreshing, screenshotMode, theme, authed, totpEnabled, tab, currentServerId,
-    servers, applyServerWeights, healthSummaries, reloadHealth, nodes, templates, certificates, rules, forwards, routes, subs, surgeTemplates, surgeTemplatesStatus, customers, operations, agentReleases, coreReleases, trafficLimitThreshold, ensureTrafficLimitThreshold, syncTrafficLimitThreshold,
+    servers, applyServerWeights, healthSummaries, healthBatch, reloadHealth, nodes, templates, certificates, rules, forwards, routes, subs, surgeTemplates, surgeTemplatesStatus, customers, operations, agentReleases, coreReleases, trafficLimitThreshold, ensureTrafficLimitThreshold, syncTrafficLimitThreshold,
     refreshTick, pollTick, modal, confirmation, batch,
     installInfo, installMethod, installArch, issued, preview,
     trafficNode, trafficSub, agentDownloads, offlineServer,

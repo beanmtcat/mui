@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import {
   api,
   mutation,
   type HealthCheckResult,
   type HealthCounts,
   type HealthGrade,
+  type HealthLoginUserFinding,
   type HealthPackageUpdate,
   type HealthSSHKeyFileIssue,
   type HealthSSHKeyFinding,
@@ -13,6 +15,7 @@ import {
   type ServerHealthSummary,
 } from "../api";
 import { useApp } from "../app/context";
+import { setNotice } from "../app/feedback";
 import { supportsGitHubUpgrade } from "../app/helpers";
 
 export const HEALTH_GRADE_META: Record<HealthGrade, { label: string; cls: string }> = {
@@ -92,7 +95,8 @@ export function buildHealthTooltip(summary?: ServerHealthSummary): string {
   }
   const countsText = formatHealthCounts(summary.counts);
   lines.push(countsText ? `${meta.label} · ${countsText}` : `${meta.label} · 全部通过`);
-  lines.push(`通过 ${summary.counts.pass} 项 · 未知 ${summary.counts.unknown} 项 · 不适用 ${summary.counts.na} 项`);
+  const ignoredPart = summary.counts.ignored ? ` · 已忽略 ${summary.counts.ignored} 项` : "";
+  lines.push(`通过 ${summary.counts.pass} 项 · 未知 ${summary.counts.unknown} 项 · 不适用 ${summary.counts.na} 项${ignoredPart}`);
   if (summary.incompleteReason) {
     lines.push(summary.incompleteReason);
   }
@@ -157,22 +161,67 @@ function PatchPackagesBlock({
   );
 }
 
-function SSHKeysBlock({ keys }: { keys: HealthSSHKeyFinding[] }) {
+const IGNORE_DAYS_OPTIONS = [7, 30, 90, 180, 365] as const;
+const MAX_IGNORE_REASON_RUNES = 200;
+
+function isBaselineOnlyCheck(id: string): boolean {
+  return id === "ssh.keys" || id === "acct.new_login_user";
+}
+
+function isUntrustedSSHKey(item: HealthSSHKeyFinding): boolean {
+  return item.issue === "untrusted" || item.issue === "untrusted_and_weak";
+}
+
+function sshKeyBaselineVal(item: HealthSSHKeyFinding): string {
+  return `${item.user}:${item.fingerprint}`;
+}
+
+type BaselineModalState = {
+  kind: "ssh_key" | "login_user";
+  all: boolean;
+  items: { value: string; label: string; detail?: string }[];
+};
+
+function SSHKeysBlock({
+  keys,
+  busy,
+  onAddOne,
+  onAddAll,
+}: {
+  keys: HealthSSHKeyFinding[];
+  busy: boolean;
+  onAddOne: (item: HealthSSHKeyFinding) => void;
+  onAddAll: (items: HealthSSHKeyFinding[]) => void;
+}) {
   const issueBadge = (issue: string) => {
     if (issue === "untrusted_and_weak") return { label: "基线外 · 弱密钥", cls: "pill bad healthMiniPill" };
     if (issue === "untrusted") return { label: "基线外", cls: "pill orange healthMiniPill" };
     return { label: "弱密钥", cls: "pill accent healthMiniPill" };
   };
+  const untrusted = keys.filter(isUntrustedSSHKey);
 
   return (
     <div className="healthDetailListBlock">
       <div className="healthDetailListHead">
         <span className="healthFieldLabel">异常公钥</span>
-        <span className="hint">共 {keys.length} 把</span>
+        <div className="healthDetailHeadTools">
+          <span className="hint">共 {keys.length} 把</span>
+          {untrusted.length > 0 && (
+            <button
+              type="button"
+              className="ghost healthActionBtn"
+              disabled={busy}
+              onClick={() => onAddAll(untrusted)}
+            >
+              全部加入基线
+            </button>
+          )}
+        </div>
       </div>
       <ul className="healthKeyList">
         {keys.map((item) => {
           const badge = issueBadge(item.issue);
+          const canBaseline = isUntrustedSSHKey(item);
           return (
             <li key={`${item.user}:${item.fingerprint}`} className="healthKeyRow">
               <div className="healthKeyHead">
@@ -183,6 +232,16 @@ function SSHKeysBlock({ keys }: { keys: HealthSSHKeyFinding[] }) {
                 </code>
                 {item.options && item.options.length > 0 && (
                   <span className="mono hint healthKeyOpts">{item.options.join(", ")}</span>
+                )}
+                {canBaseline && (
+                  <button
+                    type="button"
+                    className="ghost healthActionBtn healthRowAction"
+                    disabled={busy}
+                    onClick={() => onAddOne(item)}
+                  >
+                    加入基线
+                  </button>
                 )}
               </div>
               <code className="mono healthKeyFp">{item.fingerprint}</code>
@@ -198,6 +257,245 @@ function SSHKeysBlock({ keys }: { keys: HealthSSHKeyFinding[] }) {
         })}
       </ul>
     </div>
+  );
+}
+
+function NewLoginUsersBlock({
+  users,
+  busy,
+  onAddOne,
+  onAddAll,
+}: {
+  users: HealthLoginUserFinding[];
+  busy: boolean;
+  onAddOne: (user: HealthLoginUserFinding) => void;
+  onAddAll: (users: HealthLoginUserFinding[]) => void;
+}) {
+  return (
+    <div className="healthDetailListBlock">
+      <div className="healthDetailListHead">
+        <span className="healthFieldLabel">基线外账户</span>
+        <div className="healthDetailHeadTools">
+          <span className="hint">共 {users.length} 个</span>
+          <button
+            type="button"
+            className="ghost healthActionBtn"
+            disabled={busy}
+            onClick={() => onAddAll(users)}
+          >
+            全部加入基线
+          </button>
+        </div>
+      </div>
+      <ul className="healthKeyList">
+        {users.map((u) => (
+          <li key={u.name} className="healthKeyRow">
+            <div className="healthKeyHead">
+              <span className="pill warn healthMiniPill">基线外</span>
+              <strong className="healthKeyUser">{u.name}</strong>
+              <span className="mono hint healthKeyType">UID {u.uid}</span>
+              <code className="mono healthKeyType">{u.shell}</code>
+              <button
+                type="button"
+                className="ghost healthActionBtn healthRowAction"
+                disabled={busy}
+                onClick={() => onAddOne(u)}
+              >
+                加入基线
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function IgnoreCheckModal({
+  check,
+  busy,
+  error,
+  onCancel,
+  onSubmit,
+}: {
+  check: HealthCheckResult;
+  busy: boolean;
+  error: string;
+  onCancel: () => void;
+  onSubmit: (reason: string, days: number) => void;
+}) {
+  const [reason, setReason] = useState("");
+  const [days, setDays] = useState<number>(90);
+  const [localError, setLocalError] = useState("");
+  const sev = SEVERITY_META[check.severity] || SEVERITY_META.info;
+  const trimmed = reason.trim().replace(/\s+/g, " ");
+  const charCount = [...trimmed].length;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) {
+        e.preventDefault();
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [busy, onCancel]);
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (charCount === 0) {
+      setLocalError("请填写忽略原因");
+      return;
+    }
+    if (charCount > MAX_IGNORE_REASON_RUNES) {
+      setLocalError(`忽略原因不能超过 ${MAX_IGNORE_REASON_RUNES} 个字符`);
+      return;
+    }
+    setLocalError("");
+    onSubmit(trimmed, days);
+  };
+
+  return createPortal(
+    <div
+      className="overlay confirmationOverlay"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !busy) onCancel();
+      }}
+    >
+      <div className="modal healthSubModal" role="dialog" aria-modal="true" aria-labelledby="health-ignore-title">
+        <div className="modalHead">
+          <h2 id="health-ignore-title">忽略检查项</h2>
+          <button type="button" className="iconButton" aria-label="关闭" disabled={busy} onClick={onCancel}>×</button>
+        </div>
+        <form className="healthSubModalBody" onSubmit={handleSubmit}>
+          <div className="healthSubModalTarget">
+            <span className={sev.cls}>{sev.label}</span>
+            <strong>{check.title}</strong>
+            <code className="mono hint">{check.id}</code>
+          </div>
+          {(localError || error) && (
+            <div className="healthErrorBanner" role="alert">{localError || error}</div>
+          )}
+          <label className="field">
+            <div className="healthSubFieldHead">
+              <span>忽略原因（必填）</span>
+              <small className="hint">{charCount} / {MAX_IGNORE_REASON_RUNES}</small>
+            </div>
+            <textarea
+              rows={3}
+              required
+              autoFocus
+              maxLength={MAX_IGNORE_REASON_RUNES}
+              placeholder="例如：该服务仅供内网访问，已有上游云安全组限制来源"
+              value={reason}
+              onChange={(e) => {
+                setReason(e.target.value);
+                if (localError) setLocalError("");
+              }}
+            />
+          </label>
+          <div className="field">
+            <span>忽略期限（不提供永久忽略）</span>
+            <div className="healthDaysRow" role="radiogroup" aria-label="选择忽略天数">
+              {IGNORE_DAYS_OPTIONS.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  role="radio"
+                  aria-checked={days === d}
+                  className={days === d ? "healthDayBtn active" : "healthDayBtn"}
+                  onClick={() => setDays(d)}
+                >
+                  {d} 天{d === 90 ? "（默认）" : ""}
+                </button>
+              ))}
+            </div>
+            <small className="hint">到期后自动恢复检查；若后续体检该项等级升高，忽略会自动失效。</small>
+          </div>
+          <div className="confirmActions healthSubActions">
+            <button type="button" className="ghost" disabled={busy} onClick={onCancel}>取消</button>
+            <button type="submit" className="primary" disabled={busy || charCount === 0}>
+              {busy ? "提交中…" : "确认忽略"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+function BaselineConfirmModal({
+  state,
+  busy,
+  error,
+  onCancel,
+  onConfirm,
+}: {
+  state: BaselineModalState;
+  busy: boolean;
+  error: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const isKey = state.kind === "ssh_key";
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) {
+        e.preventDefault();
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [busy, onCancel]);
+
+  return createPortal(
+    <div
+      className="overlay confirmationOverlay"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !busy) onCancel();
+      }}
+    >
+      <div className="modal healthSubModal" role="alertdialog" aria-modal="true" aria-labelledby="health-baseline-title">
+        <div className="modalHead">
+          <h2 id="health-baseline-title">
+            {state.all
+              ? (isKey ? "全部加入公钥基线" : "全部加入可登录账户基线")
+              : (isKey ? "确认加入公钥基线" : "确认加入可登录账户基线")}
+          </h2>
+          <button type="button" className="iconButton" aria-label="关闭" disabled={busy} onClick={onCancel}>×</button>
+        </div>
+        <div className="healthSubModalBody">
+          <div className="healthBaselineWarn" role="alert">
+            加入后这些{isKey ? "公钥" : "账户"}不再提醒。如果不是你添加的，说明服务器可能已被入侵，不要加入。
+          </div>
+          {error && <div className="healthErrorBanner" role="alert">{error}</div>}
+          <div className="healthBaselineSection">
+            <span className="healthFieldLabel">即将加入基线（共 {state.items.length} 项）</span>
+            <ul className="healthBaselineList">
+              {state.items.map((item) => (
+                <li key={item.value}>
+                  <code className="mono">{item.label}</code>
+                  {item.detail && <small className="hint">{item.detail}</small>}
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="confirmActions healthSubActions">
+            <button type="button" className="ghost" disabled={busy} onClick={onCancel}>取消</button>
+            <button type="button" className="primary" disabled={busy} onClick={onConfirm}>
+              {busy ? "确认中…" : "确认加入基线"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -351,6 +649,11 @@ export default function ServerHealthTab({
   const [loadError, setLoadError] = useState("");
   const [triggering, setTriggering] = useState(false);
   const [upgrading, setUpgrading] = useState(false);
+  const [mutating, setMutating] = useState(false);
+  const [ignoreTarget, setIgnoreTarget] = useState<HealthCheckResult | null>(null);
+  const [ignoreError, setIgnoreError] = useState("");
+  const [baselineModal, setBaselineModal] = useState<BaselineModalState | null>(null);
+  const [baselineError, setBaselineError] = useState("");
   const wasScanningRef = useRef(false);
 
   const load = useCallback(async (silent = false) => {
@@ -377,8 +680,8 @@ export default function ServerHealthTab({
   const isScanning = !!report?.activeScan || triggering;
 
   useEffect(() => {
-    onBusyChange?.(triggering || upgrading);
-  }, [triggering, upgrading, onBusyChange]);
+    onBusyChange?.(triggering || upgrading || mutating);
+  }, [triggering, upgrading, mutating, onBusyChange]);
 
   // Poll every 2s while a scan operation is queued or running.
   useEffect(() => {
@@ -436,16 +739,105 @@ export default function ServerHealthTab({
     }
   };
 
+  const submitIgnore = async (reason: string, days: number) => {
+    if (!ignoreTarget) return;
+    setMutating(true);
+    setIgnoreError("");
+    try {
+      const next = await mutation<ServerHealthReport>(
+        `/api/servers/${encodeURIComponent(serverId)}/health/ignores`,
+        "POST",
+        { checkId: ignoreTarget.id, reason, days },
+      );
+      setReport(next);
+      setIgnoreTarget(null);
+      setNotice(`已忽略「${ignoreTarget.title}」（${days} 天）`);
+      void reloadHealth();
+    } catch (e) {
+      setIgnoreError((e as Error).message.replace(/^\/api\/[^\s:]+:\s*/, ""));
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const removeIgnore = async (check: HealthCheckResult) => {
+    setMutating(true);
+    setLoadError("");
+    try {
+      const next = await mutation<ServerHealthReport>(
+        `/api/servers/${encodeURIComponent(serverId)}/health/ignores/${encodeURIComponent(check.id)}`,
+        "DELETE",
+      );
+      setReport(next);
+      setNotice(`已取消忽略「${check.title}」`);
+      void reloadHealth();
+    } catch (e) {
+      setLoadError((e as Error).message.replace(/^\/api\/[^\s:]+:\s*/, ""));
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const openSSHKeyBaseline = (items: HealthSSHKeyFinding[], all: boolean) => {
+    setBaselineError("");
+    setBaselineModal({
+      kind: "ssh_key",
+      all,
+      items: items.map((k) => ({
+        value: sshKeyBaselineVal(k),
+        label: sshKeyBaselineVal(k),
+        detail: [k.rsaBits ? `${k.type} (${k.rsaBits} 位)` : k.type, k.comment ? `注释：${k.comment}` : ""].filter(Boolean).join(" · "),
+      })),
+    });
+  };
+
+  const openLoginUserBaseline = (users: HealthLoginUserFinding[], all: boolean) => {
+    setBaselineError("");
+    setBaselineModal({
+      kind: "login_user",
+      all,
+      items: users.map((u) => ({
+        value: u.name,
+        label: u.name,
+        detail: `UID ${u.uid} · ${u.shell}`,
+      })),
+    });
+  };
+
+  const confirmBaseline = async () => {
+    if (!baselineModal) return;
+    setMutating(true);
+    setBaselineError("");
+    try {
+      const body = baselineModal.all
+        ? { kind: baselineModal.kind, all: true }
+        : { kind: baselineModal.kind, values: baselineModal.items.map((i) => i.value) };
+      const next = await mutation<ServerHealthReport>(
+        `/api/servers/${encodeURIComponent(serverId)}/health/baseline`,
+        "POST",
+        body,
+      );
+      setReport(next);
+      setBaselineModal(null);
+      setNotice(`已加入${baselineModal.kind === "ssh_key" ? "公钥" : "账户"}基线（共 ${baselineModal.items.length} 项）`);
+      void reloadHealth();
+    } catch (e) {
+      setBaselineError((e as Error).message.replace(/^\/api\/[^\s:]+:\s*/, ""));
+    } finally {
+      setMutating(false);
+    }
+  };
+
   const defaultOs: "debian" | "alpine" = useMemo(() => {
     if (report?.osFamily === "alpine") return "alpine";
     if (server?.os && /alpine/i.test(server.os)) return "alpine";
     return "debian";
   }, [report?.osFamily, server?.os]);
 
-  const { failedByCategory, passedChecks, unknownChecks, naChecks } = useMemo(() => {
+  const { failedByCategory, ignoredChecks, passedChecks, unknownChecks, naChecks } = useMemo(() => {
     const checks = report?.checks || [];
     const failed = checks
-      .filter((c) => c.status === "fail")
+      .filter((c) => c.status === "fail" && !c.ignored)
       .sort((a, b) => (SEVERITY_META[a.severity]?.order ?? 9) - (SEVERITY_META[b.severity]?.order ?? 9));
     const grouped = CATEGORY_ORDER.map((cat) => ({
       ...cat,
@@ -453,6 +845,7 @@ export default function ServerHealthTab({
     })).filter((g) => g.items.length > 0);
     return {
       failedByCategory: grouped,
+      ignoredChecks: checks.filter((c) => !!c.ignored),
       passedChecks: checks.filter((c) => c.status === "pass"),
       unknownChecks: checks.filter((c) => c.status === "unknown"),
       naChecks: checks.filter((c) => c.status === "na"),
@@ -484,6 +877,9 @@ export default function ServerHealthTab({
             {report.scannedAt && countsText && <span className="healthCountsText">{countsText}</span>}
             {report.scannedAt && !countsText && report.grade === "good" && (
               <span className="healthCountsText">未发现未通过项</span>
+            )}
+            {report.scannedAt && (report.counts.ignored || 0) > 0 && (
+              <span className="pill neutral healthMiniPill">已忽略 {report.counts.ignored} 项</span>
             )}
           </div>
           <div className="healthMetaLine">
@@ -564,13 +960,42 @@ export default function ServerHealthTab({
                   <div className="healthCheckList">
                     {group.items.map((check) => {
                       const sev = SEVERITY_META[check.severity] || SEVERITY_META.info;
+                      const canIgnore = !isBaselineOnlyCheck(check.id);
+                      const prevIgnoreSev = check.ignore?.severity ? (SEVERITY_META[check.ignore.severity]?.label || check.ignore.severity) : "";
                       return (
-                        <article className="healthCheckCard" key={check.id}>
+                        <article
+                          className={check.ignoreExpiredBySeverity ? "healthCheckCard isExpiredIgnore" : "healthCheckCard"}
+                          key={check.id}
+                        >
                           <div className="healthCheckHead">
                             <span className={sev.cls}>{sev.label}</span>
                             <strong className="healthCheckSummary">{check.summary}</strong>
-                            <code className="healthCheckId mono">{check.id}</code>
+                            <div className="healthCheckHeadTools">
+                              <code className="healthCheckId mono">{check.id}</code>
+                              {canIgnore && (
+                                <button
+                                  type="button"
+                                  className="ghost healthActionBtn"
+                                  disabled={mutating}
+                                  onClick={() => {
+                                    setIgnoreError("");
+                                    setIgnoreTarget(check);
+                                  }}
+                                >
+                                  忽略
+                                </button>
+                              )}
+                            </div>
                           </div>
+                          {check.ignoreExpiredBySeverity && (
+                            <div className="healthExpiredIgnoreBanner" role="note">
+                              <span className="pill bad healthMiniPill">等级已升高，忽略已失效</span>
+                              <span>
+                                {prevIgnoreSev ? `原忽略等级：${prevIgnoreSev}` : "该检查项风险等级已升高"}
+                                {check.ignore?.reason ? ` · 原原因：${check.ignore.reason}` : ""}
+                              </span>
+                            </div>
+                          )}
                           {check.actual && (
                             <div className="healthFieldRow">
                               <span className="healthFieldLabel">实际值</span>
@@ -593,7 +1018,20 @@ export default function ServerHealthTab({
                             <PatchPackagesBlock packages={check.packages} total={check.packagesTotal} />
                           )}
                           {check.sshKeys && check.sshKeys.length > 0 && (
-                            <SSHKeysBlock keys={check.sshKeys} />
+                            <SSHKeysBlock
+                              keys={check.sshKeys}
+                              busy={mutating}
+                              onAddOne={(item) => openSSHKeyBaseline([item], false)}
+                              onAddAll={(items) => openSSHKeyBaseline(items, true)}
+                            />
+                          )}
+                          {check.newLoginUsers && check.newLoginUsers.length > 0 && (
+                            <NewLoginUsersBlock
+                              users={check.newLoginUsers}
+                              busy={mutating}
+                              onAddOne={(u) => openLoginUserBaseline([u], false)}
+                              onAddAll={(users) => openLoginUserBaseline(users, true)}
+                            />
                           )}
                           {((check.sshKeyIncompleteFiles && check.sshKeyIncompleteFiles.length > 0) || check.sshKeysTruncated) && (
                             <SSHIncompleteFilesBlock
@@ -636,6 +1074,42 @@ export default function ServerHealthTab({
           )}
 
           <div className="healthCollapsedGroup">
+            {ignoredChecks.length > 0 && (
+              <details className="healthCollapsed">
+                <summary>已忽略 {ignoredChecks.length} 项</summary>
+                <ul className="healthCompactList">
+                  {ignoredChecks.map((c) => {
+                    const sev = SEVERITY_META[c.severity] || SEVERITY_META.info;
+                    return (
+                      <li key={c.id} className="healthIgnoredItem">
+                        <div className="healthCompactHead">
+                          <span className={sev.cls}>{sev.label}</span>
+                          <strong>{c.title}</strong>
+                          <code className="healthCheckId mono">{c.id}</code>
+                          <button
+                            type="button"
+                            className="ghost healthActionBtn healthRowAction"
+                            disabled={mutating}
+                            onClick={() => void removeIgnore(c)}
+                          >
+                            取消忽略
+                          </button>
+                        </div>
+                        <p>{c.summary}</p>
+                        {c.ignore && (
+                          <div className="healthIgnoredMeta">
+                            <span>原因：{c.ignore.reason}</span>
+                            <span>到期：{new Date(c.ignore.until).toLocaleString()}</span>
+                            <span>操作人：{c.ignore.createdBy}</span>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </details>
+            )}
+
             {unknownChecks.length > 0 && (
               <details className="healthCollapsed">
                 <summary>未知 {unknownChecks.length} 项（采集失败或超时）</summary>
@@ -693,6 +1167,24 @@ export default function ServerHealthTab({
             )}
           </div>
         </>
+      )}
+      {ignoreTarget && (
+        <IgnoreCheckModal
+          check={ignoreTarget}
+          busy={mutating}
+          error={ignoreError}
+          onCancel={() => setIgnoreTarget(null)}
+          onSubmit={(reason, days) => void submitIgnore(reason, days)}
+        />
+      )}
+      {baselineModal && (
+        <BaselineConfirmModal
+          state={baselineModal}
+          busy={mutating}
+          error={baselineError}
+          onCancel={() => setBaselineModal(null)}
+          onConfirm={() => void confirmBaseline()}
+        />
       )}
     </div>
   );

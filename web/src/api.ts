@@ -202,6 +202,7 @@ export type HealthCounts = {
   pass: number;
   unknown: number;
   na: number;
+  ignored?: number;
   total: number;
 };
 export type HealthRemediation = {
@@ -232,6 +233,52 @@ export type HealthSSHKeyFileIssue = {
   size?: number;
   error?: string;
 };
+export type HealthIgnoreInfo = {
+  reason: string;
+  severity?: HealthSeverity | string;
+  until: string;
+  createdBy: string;
+  createdAt: string;
+};
+export type HealthLoginUserFinding = {
+  name: string;
+  uid: number;
+  shell: string;
+};
+export type HealthRiskyPort = {
+  port: number;
+  name: string;
+};
+export type HealthSettingsResponse = {
+  refreshIndex: boolean;
+  riskyPorts: HealthRiskyPort[];
+  defaultRiskyPorts: HealthRiskyPort[];
+};
+export type HealthBatchSkippedItem = {
+  serverId: string;
+  serverName?: string;
+  reason: string;
+};
+export type HealthBatchStatus = {
+  batchId: string;
+  total: number;
+  done: number;
+  failed: number;
+  skipped?: number;
+  running: number;
+  waiting: number;
+  skippedItems?: HealthBatchSkippedItem[];
+};
+export type HealthBatchScanResponse = {
+  batchId: string;
+  queued: string[];
+  skipped: HealthBatchSkippedItem[];
+  batch?: HealthBatchStatus;
+};
+export type HealthOverviewResponse = {
+  servers: ServerHealthSummary[];
+  batch?: HealthBatchStatus;
+};
 export type HealthCheckResult = {
   id: string;
   category: "patch" | "ssh" | "account" | "exposure" | "system" | string;
@@ -252,7 +299,11 @@ export type HealthCheckResult = {
   sshKeyIncompleteFilesTruncated?: boolean;
   sshKeysTotal?: number;
   sshKeysTruncated?: boolean;
+  newLoginUsers?: HealthLoginUserFinding[];
   firstFailedAt?: string;
+  ignored?: boolean;
+  ignore?: HealthIgnoreInfo;
+  ignoreExpiredBySeverity?: boolean;
 };
 export type HealthScanRef = {
   id: string;

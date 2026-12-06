@@ -3,6 +3,7 @@ import { mutation } from "../api";
 import { useApp } from "../app/context";
 import { useUrlParam } from "../app/url";
 import { MemoMaskedValue as MaskedValue } from "../components/secrets";
+import HealthSettingsCard from "../components/HealthSettings";
 import StatusPageSettingsCard from "../components/StatusPageSettings";
 import TelegramSettingsCard from "../components/TelegramSettings";
 
@@ -11,6 +12,7 @@ const QRCode = lazy(() => import("../components/QRCode"));
 const SETTINGS_TABS = [
   { id: "notify", label: "通知" },
   { id: "status", label: "状态页" },
+  { id: "health", label: "安全体检" },
   { id: "security", label: "账户安全" },
 ] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
@@ -52,6 +54,9 @@ export default function Settings() {
             </div>
             <div className="settingsTabPanel" role="tabpanel" id="settings-panel-status" aria-labelledby="settings-tab-status" hidden={tab !== "status"}>
               <StatusPageSettingsCard />
+            </div>
+            <div className="settingsTabPanel" role="tabpanel" id="settings-panel-health" aria-labelledby="settings-tab-health" hidden={tab !== "health"}>
+              <HealthSettingsCard />
             </div>
             <div className="settingsTabPanel" role="tabpanel" id="settings-panel-security" aria-labelledby="settings-tab-security" hidden={tab !== "security"}>
             <h2>账户安全</h2>

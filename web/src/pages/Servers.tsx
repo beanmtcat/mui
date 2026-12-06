@@ -1,6 +1,17 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { bytes, canHostNodes, mutation, type InstallGuide, type Server } from "../api";
+import {
+  api,
+  bytes,
+  canHostNodes,
+  mutation,
+  type HealthBatchScanResponse,
+  type HealthBatchSkippedItem,
+  type HealthBatchStatus,
+  type InstallGuide,
+  type Server,
+} from "../api";
 import { useApp } from "../app/context";
+import { setError } from "../app/feedback";
 import { ServerOrderModal } from "../components/ServerOrderSorter";
 import { buildHealthTooltip, HEALTH_GRADE_META, healthStaleDays } from "../forms/ServerHealthTab";
 import {
@@ -23,14 +34,20 @@ import { ActionMenu, Empty, HelpTip, parseSort, SortHeader, sortRows, Status, Ta
 import { useUrlParam } from "../app/url";
 
 export default function Servers() {
-  const { openModal, servers, healthSummaries, nodes, forwards, operations, agentReleases, coreReleases, upgradingAgentIDs, updatingAgentIDs, serverWarnings, trafficLimitThreshold, ensureTrafficLimitThreshold, goTo, act, copy, runBatch, setConfirmation, setAgentDownloads, setOfflineServer, openServer, showInstall, deleteServer, matches, protect } = useApp();
+  const { openModal, servers, healthSummaries, healthBatch, reloadHealth, nodes, forwards, operations, agentReleases, coreReleases, upgradingAgentIDs, updatingAgentIDs, serverWarnings, trafficLimitThreshold, ensureTrafficLimitThreshold, goTo, act, copy, runBatch, setConfirmation, setAgentDownloads, setOfflineServer, openServer, showInstall, deleteServer, matches, protect } = useApp();
   useEffect(() => {
     ensureTrafficLimitThreshold();
   }, [ensureTrafficLimitThreshold]);
   const [q, setQ] = useUrlParam("q"), [groupFilter, setGroupFilter] = useUrlParam("group"),
     [country, setCountry] = useUrlParam("country"), [provider, setProvider] = useUrlParam("provider"),
-    [region, setRegion] = useUrlParam("region"), [city, setCity] = useUrlParam("city"), [status, setStatus] = useUrlParam("status"), [sortValue, setSort] = useUrlParam("sort");
+    [region, setRegion] = useUrlParam("region"), [city, setCity] = useUrlParam("city"), [status, setStatus] = useUrlParam("status"), [healthFilter, setHealthFilter] = useUrlParam("health"), [sortValue, setSort] = useUrlParam("sort");
   const [orderModalOpen, setOrderModalOpen] = useState(false);
+  const [batchScanStarting, setBatchScanStarting] = useState(false);
+  const [trackedBatch, setTrackedBatch] = useState<{
+    batchId: string;
+    initialSkipped: HealthBatchSkippedItem[];
+    completed?: HealthBatchStatus;
+  } | null>(null);
   const sort = parseSort(sortValue, setSort, "");
   const filters = [
     ["国家代码", "country", country, setCountry], ["服务商", "provider", provider, setProvider],
@@ -45,13 +62,19 @@ export default function Servers() {
       }),
     [servers],
   );
-  const filtered = !!(q || groupFilter || country || provider || region || city || status);
+  const serverEffectiveHealthGrade = useCallback((s: Server) => {
+    const hs = healthSummaries[s.id];
+    const fallbackGrade = s.managementMode === "offline" || s.managementMode === "external" ? "unsupported" : "unscanned";
+    return hs?.grade || fallbackGrade;
+  }, [healthSummaries]);
+  const filtered = !!(q || groupFilter || country || provider || region || city || status || healthFilter);
   const groupedServers = useMemo(() => {
     const base = servers.filter((s) =>
       matches(q, s.name, rolesText(s.roles), s.group, s.ipv4, s.ipv6, s.domain, s.internalAddress, s.provider, s.tags, s.notes) &&
       matchesServerGroupFilter(s, groupFilter) &&
       (!country || s.country?.trim() === country) && (!provider || s.provider?.trim() === provider) &&
-      (!region || s.region?.trim() === region) && (!city || s.city?.trim() === city) && (!status || s.status === status),
+      (!region || s.region?.trim() === region) && (!city || s.city?.trim() === city) && (!status || s.status === status) &&
+      (!healthFilter || serverEffectiveHealthGrade(s) === healthFilter),
     );
     const sortGetters: Record<string, (s: Server) => string | number> = {
       name: (s) => s.name,
@@ -63,7 +86,7 @@ export default function Servers() {
       forwards: (s) => forwards.filter((f) => f.serverId === s.id && !f.deleting).length,
     };
     return groupAndSortServers(base, sort.key ? (rows) => sortRows(rows, sort, sortGetters) : undefined);
-  }, [servers, nodes, forwards, q, groupFilter, country, provider, region, city, status, sort.key, sort.descending, matches]);
+  }, [servers, nodes, forwards, q, groupFilter, country, provider, region, city, status, healthFilter, serverEffectiveHealthGrade, sort.key, sort.descending, matches]);
   const visibleServers = useMemo(() => groupedServers.flatMap((g) => g.items), [groupedServers]);
   const confirmRenew = useCallback((s: Server) => {
     const cycleText = formatBillingCycle(s);
@@ -94,6 +117,75 @@ export default function Servers() {
     confirmLabel: "删除",
     onConfirm: () => { selection.clear(); void runBatch("批量删除服务器", picked, (s) => s.name, (s) => mutation("/api/servers/" + s.id, "DELETE")); },
   });
+
+  // Poll health overview every 3s while a batch health scan is active.
+  useEffect(() => {
+    const trackingRunning = !!trackedBatch && !trackedBatch.completed;
+    if (!healthBatch && !trackingRunning) return;
+    const timer = setInterval(() => {
+      void reloadHealth();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [healthBatch, trackedBatch, reloadHealth]);
+
+  // When a tracked batch finishes (no longer returned as active by GET /api/health),
+  // fetch its final status once so the completion summary displays exact done/failed/skipped counts.
+  useEffect(() => {
+    if (!trackedBatch || trackedBatch.completed) return;
+    if (healthBatch && healthBatch.batchId === trackedBatch.batchId) return;
+    let cancelled = false;
+    api<HealthBatchStatus>(`/api/health/scan/${encodeURIComponent(trackedBatch.batchId)}`)
+      .then((st) => {
+        if (cancelled) return;
+        if (st.running === 0 && st.waiting === 0) {
+          setTrackedBatch((prev) => (prev && prev.batchId === st.batchId ? { ...prev, completed: st } : prev));
+        }
+      })
+      .catch(() => {
+        // Ignore transient poll errors; next tick will retry if still tracked.
+      });
+    return () => { cancelled = true; };
+  }, [healthBatch, trackedBatch]);
+
+  const startBatchHealthScan = async () => {
+    if (picked.length === 0 || batchScanStarting) return;
+    setBatchScanStarting(true);
+    try {
+      const ids = picked.map((s) => s.id);
+      const res = await mutation<HealthBatchScanResponse>("/api/health/scan", "POST", { serverIds: ids });
+      selection.clear();
+      if (res.queued.length === 0) {
+        setTrackedBatch({
+          batchId: res.batchId,
+          initialSkipped: res.skipped || [],
+          completed: { batchId: res.batchId, total: 0, done: 0, failed: 0, skipped: 0, running: 0, waiting: 0 },
+        });
+      } else {
+        setTrackedBatch({
+          batchId: res.batchId,
+          initialSkipped: res.skipped || [],
+        });
+      }
+      void reloadHealth();
+    } catch (e) {
+      setError((e as Error).message.replace(/^\/api\/[^\s:]+:\s*/, ""));
+    } finally {
+      setBatchScanStarting(false);
+    }
+  };
+
+  const mergedBatchSkipped = useMemo(() => {
+    if (!trackedBatch) return [];
+    const seen = new Set<string>();
+    const out: HealthBatchSkippedItem[] = [];
+    for (const item of [...trackedBatch.initialSkipped, ...(trackedBatch.completed?.skippedItems || [])]) {
+      if (!seen.has(item.serverId)) {
+        seen.add(item.serverId);
+        out.push(item);
+      }
+    }
+    return out;
+  }, [trackedBatch]);
   return protect(
           <section className="panel">
             <div className="panelHead">
@@ -130,11 +222,78 @@ export default function Servers() {
                 <option value="pending">等待接入</option>
                 <option value="revoked">已吊销</option>
               </select>
-              {filtered && <button type="button" className="ghost" onClick={() => { setQ(""); setGroupFilter(""); setCountry(""); setProvider(""); setRegion(""); setCity(""); setStatus(""); }}>清空筛选</button>}
+              <select aria-label="按体检等级筛选服务器" value={healthFilter} onChange={(e) => setHealthFilter(e.target.value)}>
+                <option value="">全部体检等级</option>
+                <option value="critical">危险</option>
+                <option value="high">需处理</option>
+                <option value="medium">注意</option>
+                <option value="good">良好</option>
+                <option value="incomplete">检查不完整</option>
+                <option value="unscanned">未体检</option>
+                <option value="unsupported">不支持</option>
+              </select>
+              {filtered && <button type="button" className="ghost" onClick={() => { setQ(""); setGroupFilter(""); setCountry(""); setProvider(""); setRegion(""); setCity(""); setStatus(""); setHealthFilter(""); }}>清空筛选</button>}
               {filtered && <span className="hint" role="status">{q && `已定位：${q} · `}显示 {visibleServers.length} / {servers.length} 台</span>}
             </div>
+            {healthBatch && (() => {
+              const completed = healthBatch.done + healthBatch.failed + (healthBatch.skipped || 0);
+              return (
+                <div className="healthBatchBanner isRunning" role="status">
+                  <div className="healthBatchHead">
+                    <strong>体检中 {completed} / {healthBatch.total}</strong>
+                    <span className="hint">
+                      执行中 {healthBatch.running} · 等待中 {healthBatch.waiting} · 成功 {healthBatch.done}
+                      {healthBatch.failed > 0 ? ` · 失败 ${healthBatch.failed}` : ""}
+                      {(healthBatch.skipped || 0) > 0 ? ` · 队列跳过 ${healthBatch.skipped}` : ""}
+                    </span>
+                  </div>
+                  <progress className="healthBatchProgress" max={Math.max(1, healthBatch.total)} value={completed} />
+                  {trackedBatch && trackedBatch.batchId === healthBatch.batchId && trackedBatch.initialSkipped.length > 0 && (
+                    <div className="healthBatchSkippedWrap">
+                      <span className="hint">已跳过 {trackedBatch.initialSkipped.length} 台：</span>
+                      <ul className="healthBatchSkippedList">
+                        {trackedBatch.initialSkipped.map((item) => (
+                          <li key={item.serverId}>
+                            <strong>{item.serverName || item.serverId}</strong>：{item.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+            {!healthBatch && trackedBatch?.completed && (
+              <div className="healthBatchBanner isDone" role="status">
+                <div className="healthBatchHead">
+                  <strong>
+                    批量体检完成：成功 {trackedBatch.completed.done} 台、失败 {trackedBatch.completed.failed} 台、跳过 {mergedBatchSkipped.length} 台
+                  </strong>
+                  <button
+                    type="button"
+                    className="textButton"
+                    aria-label="关闭批量体检结果"
+                    onClick={() => setTrackedBatch(null)}
+                  >
+                    关闭
+                  </button>
+                </div>
+                {mergedBatchSkipped.length > 0 && (
+                  <ul className="healthBatchSkippedList">
+                    {mergedBatchSkipped.map((item) => (
+                      <li key={item.serverId}>
+                        <strong>{item.serverName || item.serverId}</strong>：{item.reason}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             {selection.selected.length > 0 && <div className="batchBar" role="toolbar" aria-label="批量操作">
               <strong>已选 {selection.selected.length} 台</strong>
+              <button disabled={batchScanStarting} onClick={() => void startBatchHealthScan()}>
+                {batchScanStarting ? "提交体检中…" : "体检选中的服务器"}
+              </button>
               <button disabled={!picked.some(agentUpgradable)} onClick={() => batchUpgrade("批量升级 Agent", picked.filter(agentUpgradable), "/agent/upgrade", "节点服务继续运行。")}>升级 Agent</button>
               <button disabled={!picked.some(coreUpgradable)} onClick={() => batchUpgrade("批量升级 sing-box", picked.filter(coreUpgradable), "/core/upgrade", "\n升级时核心会重启，这些服务器上所有节点的连接将中断数秒。")}>升级 sing-box</button>
               <button className="dangerText" onClick={batchDelete}>删除</button>

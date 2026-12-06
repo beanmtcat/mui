@@ -1150,6 +1150,269 @@ td .menuList button {
   font-weight: 500;
   overflow-wrap: anywhere;
 }
+.healthCheckHeadTools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.healthActionBtn {
+  padding: 2px 9px;
+  min-height: 24px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.healthDetailHeadTools {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.healthRowAction {
+  margin-left: auto;
+}
+.healthCheckCard.isExpiredIgnore {
+  border-color: var(--bad-border);
+}
+.healthExpiredIgnoreBanner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--bad-border);
+  border-left: 3px solid var(--bad);
+  border-radius: 6px;
+  background: var(--bad-bg);
+  font-size: 12px;
+  color: var(--bad);
+  overflow-wrap: anywhere;
+}
+.healthIgnoredItem {
+  gap: 6px;
+}
+.healthIgnoredMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.healthSubModal {
+  width: min(500px, 100%);
+}
+.healthSubModalBody {
+  display: grid;
+  gap: 14px;
+  padding: 18px 20px;
+}
+.healthSubModalTarget {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 13px;
+}
+.healthSubFieldHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.healthDaysRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.healthDayBtn {
+  padding: 5px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.healthDayBtn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.healthSubActions {
+  padding: 4px 0 0;
+}
+.healthBaselineWarn {
+  padding: 10px 12px;
+  border: 1px solid var(--bad-border);
+  border-left: 3px solid var(--bad);
+  border-radius: 6px;
+  background: var(--bad-bg);
+  color: var(--bad);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.healthBaselineSection {
+  display: grid;
+  gap: 6px;
+}
+.healthBaselineList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.healthBaselineList li {
+  display: grid;
+  gap: 2px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.healthSuccessBanner {
+  padding: 10px 12px;
+  border: 1px solid var(--good-border);
+  border-radius: 6px;
+  background: var(--good-bg);
+  color: var(--good);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.healthBatchBanner {
+  display: grid;
+  gap: 8px;
+  margin: 0 16px 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+.healthBatchBanner.isRunning {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.healthBatchBanner.isDone {
+  border-color: var(--good-border);
+  background: var(--good-bg);
+}
+.healthBatchHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.healthBatchProgress {
+  width: 100%;
+  height: 7px;
+  accent-color: var(--accent);
+}
+.healthBatchSkippedWrap {
+  display: grid;
+  gap: 4px;
+}
+.healthBatchSkippedList {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.healthSettingSection {
+  display: grid;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.healthSettingSection:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.healthSettingHint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.healthPortSectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.healthPortSectionHead > div {
+  display: grid;
+  gap: 2px;
+}
+.healthPortAddRow {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.healthPortAddRow input {
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  min-width: 0;
+}
+.healthPortList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.healthPortRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 12.5px;
+}
+.healthPortMain {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.healthPortNum {
+  font-weight: 600;
+  min-width: 48px;
+}
+.healthPortName {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.healthSettingActions {
+  display: flex;
+  justify-content: flex-start;
+  padding-top: 4px;
+}
 @media (max-width: 500px) {
   .idsDialogBody {
     padding: 14px;
@@ -1158,12 +1421,23 @@ td .menuList button {
     grid-template-columns: 1fr;
     gap: 2px;
   }
+  .healthCheckHeadTools {
+    margin-left: 0;
+    width: 100%;
+    justify-content: space-between;
+  }
   .healthCheckId {
     margin-left: 0;
   }
   .healthPkgRow {
     flex-direction: column;
     align-items: flex-start;
+  }
+  .healthPortAddRow {
+    grid-template-columns: 1fr;
+  }
+  .healthBatchBanner {
+    margin: 0 12px 10px;
   }
 }
 
