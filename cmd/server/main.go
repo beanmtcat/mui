@@ -108,6 +108,9 @@ func main() {
 			if err := store.PruneSessions(now); err != nil {
 				log.Println("session pruning:", err)
 			}
+			if err := store.PruneHealthScanQueue(now.Add(-7 * 24 * time.Hour)); err != nil {
+				log.Println("health scan queue pruning:", err)
+			}
 			time.Sleep(6 * time.Hour)
 		}
 	}()
@@ -167,6 +170,13 @@ func main() {
 		for {
 			app.CheckExpiringCertificates()
 			time.Sleep(6 * time.Hour)
+		}
+	}()
+	// Dequeue batch health scans (up to 5 concurrent across all servers).
+	go func() {
+		for {
+			app.ProcessHealthScanQueue()
+			time.Sleep(5 * time.Second)
 		}
 	}()
 	cert, key := os.Getenv("MUI_TLS_CERT"), os.Getenv("MUI_TLS_KEY")

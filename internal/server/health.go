@@ -221,6 +221,24 @@ type healthBaselineInit struct {
 	Values []string
 }
 
+type healthBaselinePrune struct {
+	Kind   string
+	Values []string
+}
+
+type healthUnsupportedError struct {
+	msg string
+}
+
+func (e *healthUnsupportedError) Error() string { return e.msg }
+
+func (a *App) healthClockNow() time.Time {
+	if a.healthNow != nil {
+		return a.healthNow().UTC()
+	}
+	return time.Now().UTC()
+}
+
 func (s *Store) SaveHealthEvaluation(
 	serverID string,
 	scannedAt time.Time,
@@ -228,6 +246,7 @@ func (s *Store) SaveHealthEvaluation(
 	facts shared.HealthFacts,
 	results []shared.HealthCheckResult,
 	initBaselines []healthBaselineInit,
+	pruneBaselines []healthBaselinePrune,
 ) error {
 	scannedMs := scannedAt.UTC().UnixMilli()
 	errsJSON := "{}"
@@ -289,6 +308,22 @@ func (s *Store) SaveHealthEvaluation(
 			}
 		}
 	}
+	for _, prune := range pruneBaselines {
+		if prune.Kind == "" || len(prune.Values) == 0 {
+			continue
+		}
+		for _, val := range prune.Values {
+			if val == "" {
+				continue
+			}
+			if _, err := tx.Exec(
+				`DELETE FROM mui_health_baselines WHERE server_id=$1 AND kind=$2 AND value=$3`,
+				serverID, prune.Kind, val,
+			); err != nil {
+				return err
+			}
+		}
+	}
 	return tx.Commit()
 }
 
@@ -298,6 +333,8 @@ func (s *Store) DeleteServerHealthTx(tx *sql.Tx, serverID string) error {
 		`DELETE FROM mui_health_results WHERE server_id=$1`,
 		`DELETE FROM mui_health_baselines WHERE server_id=$1`,
 		`DELETE FROM mui_health_baseline_state WHERE server_id=$1`,
+		`DELETE FROM mui_health_ignores WHERE server_id=$1`,
+		`DELETE FROM mui_health_scan_queue WHERE server_id=$1`,
 	} {
 		if _, err := tx.Exec(stmt, serverID); err != nil {
 			return err
@@ -419,12 +456,29 @@ func (a *App) queueHealthScan(serverID, ip string) (shared.Operation, bool, erro
 		return shared.Operation{}, false, err
 	}
 	if ok, reason := healthSupportCheck(server); !ok {
-		return shared.Operation{}, false, errors.New(reason)
+		return shared.Operation{}, false, &healthUnsupportedError{msg: reason}
 	}
 	if active, err := a.Store.ActiveHealthScanOp(serverID); err != nil {
 		return shared.Operation{}, false, err
 	} else if active != nil {
 		return *active, true, nil
+	}
+
+	healthCfg, err := a.Store.loadHealthSettings()
+	if err != nil {
+		log.Printf("health load settings for scan %s: %v", serverID, err)
+		healthCfg = defaultHealthSettings()
+	}
+	state := shared.DesiredState{
+		Revision:        server.Revision,
+		ProtocolVersion: 1,
+	}
+	if !healthCfg.RefreshIndex {
+		state.HealthScan = &shared.HealthScanOptions{SkipIndexRefresh: true}
+	}
+	signedState, err := a.signDesiredState(state)
+	if err != nil {
+		return shared.Operation{}, false, err
 	}
 
 	now := time.Now()
@@ -437,7 +491,7 @@ func (a *App) queueHealthScan(serverID, ip string) (shared.Operation, bool, erro
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	if err := a.Store.PutOperation(op, shared.DesiredState{}); err != nil {
+	if err := a.Store.PutOperation(op, signedState); err != nil {
 		return shared.Operation{}, false, err
 	}
 	a.Store.AuditWithIP("health.scan", serverID, fmt.Sprintf("%s queued", server.Name), ip)
@@ -465,6 +519,10 @@ func (a *App) serverHealthScan(w http.ResponseWriter, r *http.Request) {
 
 // healthOverview handles GET /api/health.
 func (a *App) healthOverview(w http.ResponseWriter, r *http.Request) {
+	now := a.healthClockNow()
+	if err := a.Store.SyncHealthScanQueue(now); err != nil {
+		log.Printf("health sync scan queue: %v", err)
+	}
 	servers, err := a.Store.Servers()
 	if err != nil {
 		errorJSON(w, 500, err.Error())
@@ -480,23 +538,46 @@ func (a *App) healthOverview(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 500, err.Error())
 		return
 	}
+	ignoresByServer, err := a.Store.LoadAllHealthIgnores()
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
 	activeScans, err := a.Store.AllActiveHealthScanOps()
 	if err != nil {
 		log.Printf("health load active scans: %v", err)
 		activeScans = nil
 	}
+	queuedScans, err := a.Store.ActiveQueuedHealthServers()
+	if err != nil {
+		log.Printf("health load queued scans: %v", err)
+		queuedScans = nil
+	}
 
+	serverNames := make(map[string]string, len(servers))
 	out := make([]shared.ServerHealthSummary, 0, len(servers))
 	for _, srv := range servers {
+		serverNames[srv.ID] = srv.Name
 		supported, unsupportedReason := healthSupportCheck(srv)
+		active := activeScans[srv.ID]
+		if active == nil {
+			if q, ok := queuedScans[srv.ID]; ok {
+				active = &shared.HealthScanRef{
+					ID:        q.BatchID,
+					Status:    "queued",
+					CreatedAt: q.CreatedAt,
+					UpdatedAt: q.UpdatedAt,
+				}
+			}
+		}
 		item := shared.ServerHealthSummary{
 			ServerID:          srv.ID,
 			Supported:         supported,
 			UnsupportedReason: unsupportedReason,
-			ActiveScan:        activeScans[srv.ID],
+			ActiveScan:        active,
 		}
 		rep, hasRep := reports[srv.ID]
-		checks := resultsByServer[srv.ID]
+		checks := applyHealthIgnores(resultsByServer[srv.ID], ignoresByServer[srv.ID], now)
 		if !hasRep {
 			if supported {
 				item.Grade = shared.HealthGradeUnscanned
@@ -515,28 +596,51 @@ func (a *App) healthOverview(w http.ResponseWriter, r *http.Request) {
 		item.IncompleteReason = incompleteReason
 		out = append(out, item)
 	}
-	writeJSON(w, 200, out)
+
+	batch, err := a.Store.LatestIncompleteHealthBatch(serverNames)
+	if err != nil {
+		log.Printf("health load latest batch: %v", err)
+	}
+	writeJSON(w, 200, shared.HealthOverviewResponse{
+		Servers: out,
+		Batch:   batch,
+	})
 }
 
-// serverHealthDetail handles GET /api/servers/{id}/health.
-func (a *App) serverHealthDetail(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	server, err := a.Store.Server(id)
-	if err != nil {
-		errorJSON(w, 404, "服务器不存在")
-		return
-	}
+func (a *App) buildServerHealthReport(server shared.Server) (shared.ServerHealthReport, error) {
+	id := server.ID
+	now := a.healthClockNow()
 	supported, unsupportedReason := healthSupportCheck(server)
 	rep, err := a.Store.LoadHealthReport(id)
 	if err != nil {
-		errorJSON(w, 500, err.Error())
-		return
+		return shared.ServerHealthReport{}, err
 	}
 	checks, err := a.Store.LoadHealthResults(id)
 	if err != nil {
-		errorJSON(w, 500, err.Error())
-		return
+		return shared.ServerHealthReport{}, err
 	}
+	ignores, err := a.Store.LoadHealthIgnores(id)
+	if err != nil {
+		return shared.ServerHealthReport{}, err
+	}
+	// Backfill structured NewLoginUsers on legacy stored results so pre-Phase-C
+	// reports still expose per-row baseline confirmation buttons before rescan.
+	if rep != nil {
+		for i := range checks {
+			if checks[i].ID == "acct.new_login_user" && checks[i].Status == shared.HealthStatusFail && len(checks[i].NewLoginUsers) == 0 {
+				if baseline, berr := a.Store.LoadHealthBaselines(id, shared.HealthBaselineLoginUser); berr == nil {
+					for _, u := range extractLoginUserFindings(rep.Facts) {
+						if !baseline[u.Name] {
+							checks[i].NewLoginUsers = append(checks[i].NewLoginUsers, u)
+						}
+					}
+				}
+				break
+			}
+		}
+	}
+	checks = applyHealthIgnores(checks, ignores, now)
+
 	var activeRef *shared.HealthScanRef
 	if op, err := a.Store.ActiveHealthScanOp(id); err == nil && op != nil {
 		activeRef = &shared.HealthScanRef{
@@ -545,6 +649,15 @@ func (a *App) serverHealthDetail(w http.ResponseWriter, r *http.Request) {
 			Error:     op.Error,
 			CreatedAt: op.CreatedAt,
 			UpdatedAt: op.UpdatedAt,
+		}
+	} else if qMap, err := a.Store.ActiveQueuedHealthServers(); err == nil {
+		if q, ok := qMap[id]; ok {
+			activeRef = &shared.HealthScanRef{
+				ID:        q.BatchID,
+				Status:    "queued",
+				CreatedAt: q.CreatedAt,
+				UpdatedAt: q.UpdatedAt,
+			}
 		}
 	}
 	var lastFailed *shared.HealthScanRef
@@ -570,8 +683,7 @@ func (a *App) serverHealthDetail(w http.ResponseWriter, r *http.Request) {
 		} else {
 			out.Grade = shared.HealthGradeUnsupported
 		}
-		writeJSON(w, 200, out)
-		return
+		return out, nil
 	}
 
 	t := rep.ScannedAt
@@ -584,7 +696,184 @@ func (a *App) serverHealthDetail(w http.ResponseWriter, r *http.Request) {
 	out.Grade = grade
 	out.Counts = counts
 	out.IncompleteReason = incompleteReason
-	writeJSON(w, 200, out)
+	return out, nil
+}
+
+// serverHealthDetail handles GET /api/servers/{id}/health.
+func (a *App) serverHealthDetail(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	server, err := a.Store.Server(id)
+	if err != nil {
+		errorJSON(w, 404, "服务器不存在")
+		return
+	}
+	report, err := a.buildServerHealthReport(server)
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, report)
+}
+
+type healthEvalSaveOpts struct {
+	Server             shared.Server
+	ScannedAt          time.Time
+	AgentVersion       string
+	Facts              shared.HealthFacts
+	Now                time.Time
+	AllowInitBaselines bool
+	AllowPruneBaseline bool
+}
+
+// evaluateAndSaveHealth runs panel health rules against facts, preserves
+// first_failed_at, optionally initializes or prunes baselines (only on real
+// agent uploads), saves report + results atomically, and writes audit entries.
+// Caller must hold a.lockServer(opts.Server.ID).
+func (a *App) evaluateAndSaveHealth(opts healthEvalSaveOpts) ([]shared.HealthCheckResult, error) {
+	server := opts.Server
+	serverID := server.ID
+	now := opts.Now.UTC()
+	if now.IsZero() {
+		now = a.healthClockNow()
+	}
+	scannedAt := opts.ScannedAt.UTC()
+	if scannedAt.IsZero() {
+		scannedAt = now
+	}
+
+	// Reuse existing IDS 24h SSH fail stats and configured brute-force threshold.
+	_, sshFails24h, sshUniqueIPs24h, err := a.Store.ServerIDSTopFailIPs24h(serverID, now, 1)
+	if err != nil {
+		log.Printf("health load ids 24h fails %s: %v", serverID, err)
+	}
+	tgStored, err := a.Store.loadStoredTelegramSettings()
+	if err != nil {
+		log.Printf("health load telegram settings: %v", err)
+		tgStored = defaultStoredTelegramSettings()
+	}
+	bruteThreshold := idsBruteForceThreshold(tgStored.Events.HostSecurity)
+
+	healthCfg, err := a.Store.loadHealthSettings()
+	if err != nil {
+		log.Printf("health load health settings: %v", err)
+		healthCfg = defaultHealthSettings()
+	}
+
+	prevReport, err := a.Store.LoadHealthReport(serverID)
+	if err != nil {
+		return nil, err
+	}
+	prevResults, err := a.Store.LoadHealthResults(serverID)
+	if err != nil {
+		return nil, err
+	}
+	loginBaseline, err := a.Store.LoadHealthBaselines(serverID, shared.HealthBaselineLoginUser)
+	if err != nil {
+		return nil, err
+	}
+	loginBaselineInitialized, err := a.Store.LoadHealthBaselineState(serverID, shared.HealthBaselineLoginUser)
+	if err != nil {
+		return nil, err
+	}
+	sshKeyBaseline, err := a.Store.LoadHealthBaselines(serverID, shared.HealthBaselineSSHKey)
+	if err != nil {
+		return nil, err
+	}
+	sshKeyBaselineInitialized, err := a.Store.LoadHealthBaselineState(serverID, shared.HealthBaselineSSHKey)
+	if err != nil {
+		return nil, err
+	}
+
+	evalCtx := healthEvalContext{
+		Server:                    server,
+		AgentVersion:              opts.AgentVersion,
+		PanelReleaseVersion:       a.releaseVersion,
+		Now:                       now,
+		SSHFails24h:               sshFails24h,
+		SSHUniqueIPs24h:           sshUniqueIPs24h,
+		SSHBruteThreshold:         bruteThreshold,
+		LoginUserBaseline:         loginBaseline,
+		BaselineInitialized:       loginBaselineInitialized,
+		SSHKeyBaseline:            sshKeyBaseline,
+		SSHKeyBaselineInitialized: sshKeyBaselineInitialized,
+		RiskyServicePorts:         buildRiskyServicePortMap(healthCfg.RiskyPorts),
+	}
+	results, currentLoginUsers, currentSSHKeys := evaluateHealthChecks(opts.Facts, evalCtx)
+
+	// Preserve first_failed_at for checks that were already failing.
+	prevByID := make(map[string]shared.HealthCheckResult, len(prevResults))
+	for _, r := range prevResults {
+		prevByID[r.ID] = r
+	}
+	for i := range results {
+		if results[i].Status == shared.HealthStatusFail {
+			if prev, ok := prevByID[results[i].ID]; ok && prev.Status == shared.HealthStatusFail && prev.FirstFailedAt != nil && !prev.FirstFailedAt.IsZero() {
+				t := *prev.FirstFailedAt
+				results[i].FirstFailedAt = &t
+			} else {
+				t := scannedAt
+				results[i].FirstFailedAt = &t
+			}
+		} else {
+			results[i].FirstFailedAt = nil
+		}
+	}
+
+	loginAuditComplete := opts.Facts.Accounts != nil && opts.Facts.Accounts.PasswdRead && opts.Facts.Errors["passwd"] == "" && !opts.Facts.Accounts.PasswdTruncated
+	sshKeyAuditComplete := opts.Facts.SSH != nil && opts.Facts.SSH.Keys != nil && opts.Facts.SSH.Keys.Checked && opts.Facts.Errors["ssh_keys"] == "" && !sshKeysAuditIncomplete(opts.Facts.SSH.Keys)
+
+	var initBaselines []healthBaselineInit
+	if opts.AllowInitBaselines {
+		if !loginBaselineInitialized && loginAuditComplete {
+			initBaselines = append(initBaselines, healthBaselineInit{
+				Kind:   shared.HealthBaselineLoginUser,
+				Values: currentLoginUsers,
+			})
+		}
+		if !sshKeyBaselineInitialized && sshKeyAuditComplete {
+			initBaselines = append(initBaselines, healthBaselineInit{
+				Kind:   shared.HealthBaselineSSHKey,
+				Values: currentSSHKeys,
+			})
+		}
+	}
+
+	var pruneBaselines []healthBaselinePrune
+	if opts.AllowPruneBaseline {
+		if loginBaselineInitialized && loginAuditComplete {
+			if pruned := computePrunedBaselineValues(loginBaseline, currentLoginUsers); len(pruned) > 0 {
+				pruneBaselines = append(pruneBaselines, healthBaselinePrune{
+					Kind:   shared.HealthBaselineLoginUser,
+					Values: pruned,
+				})
+			}
+		}
+		if sshKeyBaselineInitialized && sshKeyAuditComplete {
+			if pruned := computePrunedBaselineValues(sshKeyBaseline, currentSSHKeys); len(pruned) > 0 {
+				pruneBaselines = append(pruneBaselines, healthBaselinePrune{
+					Kind:   shared.HealthBaselineSSHKey,
+					Values: pruned,
+				})
+			}
+		}
+	}
+
+	if err := a.Store.SaveHealthEvaluation(serverID, scannedAt, opts.AgentVersion, opts.Facts, results, initBaselines, pruneBaselines); err != nil {
+		return nil, err
+	}
+
+	for _, p := range pruneBaselines {
+		a.Store.Audit("health.baseline.prune", serverID, fmt.Sprintf(
+			"%s 清理已消失的 %s 基线（%s）",
+			server.Name, p.Kind, formatBaselineValuesPreview(p.Values),
+		))
+	}
+
+	// Write an audit record whenever evaluation results change (including first scan).
+	if auditDetail, changed := diffHealthAudit(server.Name, prevReport != nil, prevResults, results); changed {
+		a.Store.Audit("health.evaluate", serverID, auditDetail)
+	}
+	return results, nil
 }
 
 // agentHealth handles POST /agent/health (signed, capped at 256 KiB).
@@ -614,7 +903,13 @@ func (a *App) agentHealth(w http.ResponseWriter, r *http.Request) {
 
 	serverID := r.Header.Get("X-Server-ID")
 	unlock := a.lockServer(serverID)
-	defer unlock()
+	refillQueue := false
+	defer func() {
+		unlock()
+		if refillQueue {
+			a.ProcessHealthScanQueue()
+		}
+	}()
 
 	server, err := a.Store.Server(serverID)
 	if err != nil {
@@ -646,7 +941,7 @@ func (a *App) agentHealth(w http.ResponseWriter, r *http.Request) {
 
 	sanitizeIncomingHealthFacts(&in.Facts)
 
-	now := time.Now().UTC()
+	now := a.healthClockNow()
 	scannedAt := in.ScannedAt.UTC()
 	if scannedAt.IsZero() || scannedAt.After(now.Add(10*time.Minute)) || scannedAt.Before(now.Add(-24*time.Hour)) {
 		scannedAt = now
@@ -656,98 +951,15 @@ func (a *App) agentHealth(w http.ResponseWriter, r *http.Request) {
 		agentVer = server.AgentVersion
 	}
 
-	// Reuse existing IDS 24h SSH fail stats and configured brute-force threshold.
-	_, sshFails24h, sshUniqueIPs24h, err := a.Store.ServerIDSTopFailIPs24h(serverID, now, 1)
-	if err != nil {
-		log.Printf("health load ids 24h fails %s: %v", serverID, err)
-	}
-	tgStored, err := a.Store.loadStoredTelegramSettings()
-	if err != nil {
-		log.Printf("health load telegram settings: %v", err)
-		tgStored = defaultStoredTelegramSettings()
-	}
-	bruteThreshold := idsBruteForceThreshold(tgStored.Events.HostSecurity)
-
-	prevReport, err := a.Store.LoadHealthReport(serverID)
-	if err != nil {
-		errorJSON(w, 500, err.Error())
-		return
-	}
-	prevResults, err := a.Store.LoadHealthResults(serverID)
-	if err != nil {
-		errorJSON(w, 500, err.Error())
-		return
-	}
-	loginBaseline, err := a.Store.LoadHealthBaselines(serverID, shared.HealthBaselineLoginUser)
-	if err != nil {
-		errorJSON(w, 500, err.Error())
-		return
-	}
-	loginBaselineInitialized, err := a.Store.LoadHealthBaselineState(serverID, shared.HealthBaselineLoginUser)
-	if err != nil {
-		errorJSON(w, 500, err.Error())
-		return
-	}
-	sshKeyBaseline, err := a.Store.LoadHealthBaselines(serverID, shared.HealthBaselineSSHKey)
-	if err != nil {
-		errorJSON(w, 500, err.Error())
-		return
-	}
-	sshKeyBaselineInitialized, err := a.Store.LoadHealthBaselineState(serverID, shared.HealthBaselineSSHKey)
-	if err != nil {
-		errorJSON(w, 500, err.Error())
-		return
-	}
-
-	evalCtx := healthEvalContext{
-		Server:                    server,
-		AgentVersion:              agentVer,
-		PanelReleaseVersion:       a.releaseVersion,
-		Now:                       now,
-		SSHFails24h:               sshFails24h,
-		SSHUniqueIPs24h:           sshUniqueIPs24h,
-		SSHBruteThreshold:         bruteThreshold,
-		LoginUserBaseline:         loginBaseline,
-		BaselineInitialized:       loginBaselineInitialized,
-		SSHKeyBaseline:            sshKeyBaseline,
-		SSHKeyBaselineInitialized: sshKeyBaselineInitialized,
-	}
-	results, currentLoginUsers, currentSSHKeys := evaluateHealthChecks(in.Facts, evalCtx)
-
-	// Preserve first_failed_at for checks that were already failing.
-	prevByID := make(map[string]shared.HealthCheckResult, len(prevResults))
-	for _, r := range prevResults {
-		prevByID[r.ID] = r
-	}
-	for i := range results {
-		if results[i].Status == shared.HealthStatusFail {
-			if prev, ok := prevByID[results[i].ID]; ok && prev.Status == shared.HealthStatusFail && prev.FirstFailedAt != nil && !prev.FirstFailedAt.IsZero() {
-				t := *prev.FirstFailedAt
-				results[i].FirstFailedAt = &t
-			} else {
-				t := scannedAt
-				results[i].FirstFailedAt = &t
-			}
-		} else {
-			results[i].FirstFailedAt = nil
-		}
-	}
-
-	var initBaselines []healthBaselineInit
-	if !loginBaselineInitialized && in.Facts.Accounts != nil && in.Facts.Accounts.PasswdRead && in.Facts.Errors["passwd"] == "" {
-		initBaselines = append(initBaselines, healthBaselineInit{
-			Kind:   shared.HealthBaselineLoginUser,
-			Values: currentLoginUsers,
-		})
-	}
-	if !sshKeyBaselineInitialized && in.Facts.SSH != nil && in.Facts.SSH.Keys != nil && in.Facts.SSH.Keys.Checked && in.Facts.Errors["ssh_keys"] == "" && !sshKeysAuditIncomplete(in.Facts.SSH.Keys) {
-		initBaselines = append(initBaselines, healthBaselineInit{
-			Kind:   shared.HealthBaselineSSHKey,
-			Values: currentSSHKeys,
-		})
-	}
-
-	if err := a.Store.SaveHealthEvaluation(serverID, scannedAt, agentVer, in.Facts, results, initBaselines); err != nil {
+	if _, err := a.evaluateAndSaveHealth(healthEvalSaveOpts{
+		Server:             server,
+		ScannedAt:          scannedAt,
+		AgentVersion:       agentVer,
+		Facts:              in.Facts,
+		Now:                now,
+		AllowInitBaselines: true,
+		AllowPruneBaseline: true,
+	}); err != nil {
 		errorJSON(w, 500, err.Error())
 		return
 	}
@@ -755,12 +967,7 @@ func (a *App) agentHealth(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 500, err.Error())
 		return
 	}
-
-	// Write an audit record whenever evaluation results change (including first scan).
-	if auditDetail, changed := diffHealthAudit(server.Name, prevReport != nil, prevResults, results); changed {
-		a.Store.Audit("health.evaluate", serverID, auditDetail)
-	}
-
+	refillQueue = true
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

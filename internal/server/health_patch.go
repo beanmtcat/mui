@@ -599,13 +599,24 @@ func evalPatchIndex(facts shared.HealthFacts, ctx healthEvalContext) shared.Heal
 		return res
 	}
 
+	const disabledRefreshNote = "已在设置中关闭刷新软件源，结果基于服务器现有索引"
+	appendDisabledNote := func(actual string) string {
+		if !pf.IndexRefreshDisabled {
+			return actual
+		}
+		if actual == "" {
+			return disabledRefreshNote
+		}
+		return actual + "；" + disabledRefreshNote
+	}
+
 	if pf.IndexRefreshedAt == nil || pf.IndexRefreshedAt.IsZero() {
 		res.Status = shared.HealthStatusFail
 		res.Summary = "软件源索引从未成功刷新"
 		if pf.IndexRefreshError != "" {
-			res.Actual = "最近刷新失败：" + pf.IndexRefreshError
+			res.Actual = appendDisabledNote("最近刷新失败：" + pf.IndexRefreshError)
 		} else {
-			res.Actual = "私有索引目录尚未成功刷新过"
+			res.Actual = appendDisabledNote("私有索引目录尚未成功刷新过")
 		}
 		res.Risk = "缺少已刷新的软件包索引时，待安装安全更新（patch.security）的结果可能不准确或无法计算。"
 		res.Remediation = &shared.HealthRemediation{
@@ -621,10 +632,11 @@ func evalPatchIndex(facts shared.HealthFacts, ctx healthEvalContext) shared.Heal
 	if age < 0 {
 		age = 0
 	}
-	res.Actual = "上次成功刷新：" + refreshedAt.Format("2006-01-02 15:04 UTC")
+	actual := "上次成功刷新：" + refreshedAt.Format("2006-01-02 15:04 UTC")
 	if pf.IndexRefreshError != "" {
-		res.Actual += "；本次刷新失败：" + pf.IndexRefreshError
+		actual += "；本次刷新失败：" + pf.IndexRefreshError
 	}
+	res.Actual = appendDisabledNote(actual)
 
 	if age > 7*24*time.Hour {
 		days := int(age / (24 * time.Hour))

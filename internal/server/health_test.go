@@ -297,12 +297,15 @@ func TestServerHealthEndToEndWorkflow(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("overview: want 200, got %d %s", code, overviewBody)
 	}
-	var summaries []shared.ServerHealthSummary
-	if err := json.Unmarshal([]byte(overviewBody), &summaries); err != nil {
-		t.Fatalf("decode summaries: %v", err)
+	var overview shared.HealthOverviewResponse
+	if err := json.Unmarshal([]byte(overviewBody), &overview); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	if overview.Batch != nil {
+		t.Fatalf("expected no active batch in overview, got %+v", overview.Batch)
 	}
 	byID := map[string]shared.ServerHealthSummary{}
-	for _, s := range summaries {
+	for _, s := range overview.Servers {
 		byID[s.ServerID] = s
 	}
 	if byID[supportedSrv.ID].Grade != shared.HealthGradeHigh || byID[supportedSrv.ID].Counts.Medium != 1 {

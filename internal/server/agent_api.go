@@ -283,6 +283,7 @@ func (a *App) revokeAgent(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 500, err.Error())
 		return
 	}
+	_ = a.Store.MarkServerHealthQueueFailed(id, "Agent 凭据已吊销", a.healthClockNow())
 	a.invalidatePublicStatusSnapshot()
 	a.auditRequest(r, "agent.revoke", id, "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
@@ -495,10 +496,14 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 	id := r.Header.Get("X-Server-ID")
 	unlock := a.lockServer(id)
 	dispatch := false
+	refillHealthQueue := false
 	defer func() {
 		unlock()
 		if dispatch {
 			a.dispatchDownstream(id)
+		}
+		if refillHealthQueue {
+			a.ProcessHealthScanQueue()
 		}
 	}()
 	var in shared.AgentReport
@@ -840,6 +845,9 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			errorJSON(w, 500, err.Error())
 			return
+		}
+		if op.Kind == "health.scan" {
+			refillHealthQueue = true
 		}
 		if in.JobStatus == "failed" {
 			failedOp := op

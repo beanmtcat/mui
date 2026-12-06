@@ -355,6 +355,16 @@ ARM64 服务器将 amd64 换成 arm64。已是当前构建、Agent 不支持自�
 		`CREATE TABLE IF NOT EXISTS mui_health_baseline_state (server_id TEXT NOT NULL, kind TEXT NOT NULL, initialized_at BIGINT NOT NULL, PRIMARY KEY(server_id, kind))`,
 		`INSERT INTO mui_health_baseline_state(server_id, kind, initialized_at) SELECT server_id, kind, MIN(accepted_at) FROM mui_health_baselines GROUP BY server_id, kind ON CONFLICT(server_id, kind) DO NOTHING`,
 	},
+	{
+		`CREATE TABLE IF NOT EXISTS mui_health_ignores (server_id TEXT NOT NULL, check_id TEXT NOT NULL, reason TEXT NOT NULL, severity TEXT NOT NULL, until BIGINT NOT NULL, created_by TEXT NOT NULL DEFAULT 'admin', created_at BIGINT NOT NULL, PRIMARY KEY(server_id, check_id))`,
+		`CREATE INDEX IF NOT EXISTS mui_idx_health_ignores_until ON mui_health_ignores(until)`,
+	},
+	{
+		`CREATE TABLE IF NOT EXISTS mui_health_scan_queue (batch_id TEXT NOT NULL, server_id TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, operation_id TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY(batch_id, server_id))`,
+		`CREATE INDEX IF NOT EXISTS mui_idx_health_scan_queue_status_created ON mui_health_scan_queue(status, created_at, seq)`,
+		`CREATE INDEX IF NOT EXISTS mui_idx_health_scan_queue_batch ON mui_health_scan_queue(batch_id)`,
+		`CREATE INDEX IF NOT EXISTS mui_idx_health_scan_queue_op ON mui_health_scan_queue(operation_id)`,
+	},
 }
 
 var dataMigrations = map[int64]func(*sql.Tx, string) error{

@@ -155,11 +155,17 @@ func (s *Store) FinishJob(id, status, message string) error {
 	if err != nil {
 		return err
 	}
+	now := time.Now()
 	op.Status = status
 	op.Error = message
-	op.UpdatedAt = time.Now()
-	_, err = s.DB.Exec(`UPDATE mui_operations SET data=$1,state='',claimed_at=-1 WHERE id=$2`, Marshal(op), id)
-	return err
+	op.UpdatedAt = now
+	if _, err = s.DB.Exec(`UPDATE mui_operations SET data=$1,state='',claimed_at=-1 WHERE id=$2`, Marshal(op), id); err != nil {
+		return err
+	}
+	if op.Kind == "health.scan" {
+		_ = s.SyncHealthScanQueueByOp(id, status, message, now)
+	}
+	return nil
 }
 
 func (s *Store) MarkUpgradeActivating(id string) error {

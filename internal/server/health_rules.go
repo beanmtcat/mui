@@ -95,6 +95,7 @@ type healthEvalContext struct {
 	BaselineInitialized       bool
 	SSHKeyBaseline            map[string]bool
 	SSHKeyBaselineInitialized bool
+	RiskyServicePorts         map[int]riskyServiceSpec
 }
 
 type riskyServiceSpec struct {
@@ -179,6 +180,10 @@ func computeHealthGrade(checks []shared.HealthCheckResult) (grade string, counts
 	counts.Total = len(checks)
 	sshNotStartedUnknown := 0
 	for _, c := range checks {
+		if c.Ignored {
+			counts.Ignored++
+			continue
+		}
 		switch c.Status {
 		case shared.HealthStatusPass:
 			counts.Pass++
@@ -213,8 +218,8 @@ func computeHealthGrade(checks []shared.HealthCheckResult) (grade string, counts
 	case counts.Medium > 0:
 		grade = shared.HealthGradeMedium
 	default:
-		applicable := counts.Total - counts.NA
-		if applicable <= 0 || counts.Unknown*3 > applicable {
+		applicable := counts.Total - counts.NA - counts.Ignored
+		if counts.Total == 0 || (applicable == 0 && counts.Ignored == 0) || (applicable > 0 && counts.Unknown*3 > applicable) {
 			grade = shared.HealthGradeIncomplete
 			if applicable > 0 && sshNotStartedUnknown > 0 && (counts.Unknown-sshNotStartedUnknown)*3 <= applicable {
 				incompleteReason = sshNotStartedReason
@@ -572,6 +577,31 @@ func evalAcctEmptyPassword(facts shared.HealthFacts) shared.HealthCheckResult {
 	return res
 }
 
+func extractLoginUserFindings(facts shared.HealthFacts) []shared.HealthLoginUserFinding {
+	if facts.Accounts == nil || !facts.Accounts.PasswdRead {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []shared.HealthLoginUserFinding
+	for _, u := range facts.Accounts.Users {
+		if !isHealthLoginShell(u.Shell) {
+			continue
+		}
+		if u.Name != "" && !seen[u.Name] {
+			seen[u.Name] = true
+			out = append(out, shared.HealthLoginUserFinding{
+				Name:  u.Name,
+				UID:   u.UID,
+				Shell: u.Shell,
+			})
+		}
+	}
+	slices.SortFunc(out, func(a, b shared.HealthLoginUserFinding) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+	return out
+}
+
 // 8. acct.new_login_user
 func evalAcctNewLoginUser(facts shared.HealthFacts, ctx healthEvalContext) (shared.HealthCheckResult, []string) {
 	res := shared.HealthCheckResult{
@@ -591,23 +621,13 @@ func evalAcctNewLoginUser(facts shared.HealthFacts, ctx healthEvalContext) (shar
 		res.Summary = "缺少 /etc/passwd 采集数据"
 		return res, nil
 	}
-	seen := map[string]bool{}
-	var loginUsers []string
-	var loginDetails []string
-	shellByUser := map[string]string{}
-	for _, u := range facts.Accounts.Users {
-		if !isHealthLoginShell(u.Shell) {
-			continue
-		}
-		if !seen[u.Name] {
-			seen[u.Name] = true
-			loginUsers = append(loginUsers, u.Name)
-			shellByUser[u.Name] = u.Shell
-			loginDetails = append(loginDetails, fmt.Sprintf("%s (%s)", u.Name, u.Shell))
-		}
+	findings := extractLoginUserFindings(facts)
+	loginUsers := make([]string, 0, len(findings))
+	loginDetails := make([]string, 0, len(findings))
+	for _, u := range findings {
+		loginUsers = append(loginUsers, u.Name)
+		loginDetails = append(loginDetails, fmt.Sprintf("%s (%s)", u.Name, u.Shell))
 	}
-	slices.Sort(loginUsers)
-	slices.Sort(loginDetails)
 
 	if !ctx.BaselineInitialized {
 		res.Status = shared.HealthStatusPass
@@ -622,16 +642,19 @@ func evalAcctNewLoginUser(facts shared.HealthFacts, ctx healthEvalContext) (shar
 
 	var added []string
 	var addedDetail []string
-	for _, name := range loginUsers {
-		if !ctx.LoginUserBaseline[name] {
-			added = append(added, name)
-			addedDetail = append(addedDetail, fmt.Sprintf("%s (%s)", name, shellByUser[name]))
+	var addedFindings []shared.HealthLoginUserFinding
+	for _, u := range findings {
+		if !ctx.LoginUserBaseline[u.Name] {
+			added = append(added, u.Name)
+			addedDetail = append(addedDetail, fmt.Sprintf("%s (%s)", u.Name, u.Shell))
+			addedFindings = append(addedFindings, u)
 		}
 	}
 	if len(added) > 0 {
 		res.Status = shared.HealthStatusFail
 		res.Summary = fmt.Sprintf("发现 %d 个不在基线内的可登录账户：%s", len(added), strings.Join(added, "、"))
 		res.Actual = "新增账户：" + strings.Join(addedDetail, ", ")
+		res.NewLoginUsers = addedFindings
 		res.Risk = "攻击者入侵后常创建新的可交互登录账户作为持久化后门；若并非管理员主动添加，应立即核查并禁用。"
 		res.Remediation = &shared.HealthRemediation{
 			Debian: "sudo usermod -s /usr/sbin/nologin <用户名> && sudo usermod -L <用户名>   # 确认非法后用 sudo userdel -r <用户名> 删除",
@@ -785,6 +808,13 @@ func evalNetFirewall(facts shared.HealthFacts, ctx healthEvalContext) shared.Hea
 	}
 }
 
+func effectiveRiskyServicePorts(ctx healthEvalContext) map[int]riskyServiceSpec {
+	if ctx.RiskyServicePorts != nil {
+		return ctx.RiskyServicePorts
+	}
+	return riskyServicePorts
+}
+
 // 11. net.risky_service
 func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared.HealthCheckResult {
 	res := shared.HealthCheckResult{
@@ -805,9 +835,10 @@ func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared
 		return res
 	}
 
+	portMap := effectiveRiskyServicePorts(ctx)
 	var riskyListeners []shared.IDSListenPort
 	for _, lp := range facts.Exposure.Listeners {
-		if _, ok := riskyServicePorts[lp.Port]; ok {
+		if _, ok := portMap[lp.Port]; ok {
 			riskyListeners = append(riskyListeners, lp)
 		}
 	}
@@ -822,7 +853,7 @@ func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared
 	if errMsg := facts.Errors["ufw"]; errMsg != "" {
 		res.Status = shared.HealthStatusUnknown
 		res.Summary = fmt.Sprintf("检测到 %d 个高危服务监听非回环地址，但无法读取 UFW 确认是否放行公网", len(riskyListeners))
-		res.Actual = formatRiskyListeners(riskyListeners) + "；UFW 错误：" + errMsg
+		res.Actual = formatRiskyListeners(riskyListeners, portMap) + "；UFW 错误：" + errMsg
 		return res
 	}
 
@@ -833,18 +864,18 @@ func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared
 		if manualFW {
 			res.Status = shared.HealthStatusUnknown
 			res.Summary = fmt.Sprintf("检测到 %d 个高危服务监听非回环地址，手动防火墙模式下无法确认是否对公网放行", len(riskyListeners))
-			res.Actual = formatRiskyListeners(riskyListeners)
+			res.Actual = formatRiskyListeners(riskyListeners, portMap)
 			return res
 		}
 		// Panel-managed UFW is inactive/unavailable: every non-loopback risky port is open to any source.
-		return buildRiskyServiceFail(riskyListeners, "UFW 未启用，任意来源均可访问")
+		return buildRiskyServiceFail(riskyListeners, "UFW 未启用，任意来源均可访问", portMap)
 	}
 
 	defIn := strings.ToLower(strings.TrimSpace(facts.Exposure.UFWDefaultIncoming))
 	if defIn == "" {
 		res.Status = shared.HealthStatusUnknown
 		res.Summary = "检测到高危服务监听非回环地址，但未能解析 UFW 默认入站策略"
-		res.Actual = formatRiskyListeners(riskyListeners)
+		res.Actual = formatRiskyListeners(riskyListeners, portMap)
 		return res
 	}
 
@@ -855,21 +886,21 @@ func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared
 		}
 	}
 	if len(exposed) > 0 {
-		return buildRiskyServiceFail(exposed, "UFW 允许任意来源访问")
+		return buildRiskyServiceFail(exposed, "UFW 允许任意来源访问", portMap)
 	}
 
 	res.Status = shared.HealthStatusPass
 	res.Summary = "高危服务端口未对任意公网来源放行"
-	res.Actual = formatRiskyListeners(riskyListeners) + "（UFW 未对 Anywhere 放行）"
+	res.Actual = formatRiskyListeners(riskyListeners, portMap) + "（UFW 未对 Anywhere 放行）"
 	return res
 }
 
-func buildRiskyServiceFail(exposed []shared.IDSListenPort, fwReason string) shared.HealthCheckResult {
+func buildRiskyServiceFail(exposed []shared.IDSListenPort, fwReason string, portMap map[int]riskyServiceSpec) shared.HealthCheckResult {
 	severity := shared.HealthSeverityHigh
 	hasDocker2375 := false
 	names := make([]string, 0, len(exposed))
 	for _, lp := range exposed {
-		spec := riskyServicePorts[lp.Port]
+		spec := portMap[lp.Port]
 		if spec.Severity == shared.HealthSeverityCritical {
 			severity = shared.HealthSeverityCritical
 		}
@@ -891,7 +922,7 @@ func buildRiskyServiceFail(exposed []shared.IDSListenPort, fwReason string) shar
 		Status:   shared.HealthStatusFail,
 		Severity: severity,
 		Summary:  summary,
-		Actual:   formatRiskyListeners(exposed) + "；" + fwReason,
+		Actual:   formatRiskyListeners(exposed, portMap) + "；" + fwReason,
 		Risk:     risk,
 		Remediation: &shared.HealthRemediation{
 			Debian: fmt.Sprintf("sudo ufw deny %d/tcp   # 并修改服务配置仅监听 127.0.0.1（或仅对内网 CIDR 放行）", firstPort),
@@ -900,10 +931,10 @@ func buildRiskyServiceFail(exposed []shared.IDSListenPort, fwReason string) shar
 	}
 }
 
-func formatRiskyListeners(list []shared.IDSListenPort) string {
+func formatRiskyListeners(list []shared.IDSListenPort, portMap map[int]riskyServiceSpec) string {
 	parts := make([]string, 0, len(list))
 	for _, lp := range list {
-		spec := riskyServicePorts[lp.Port]
+		spec := portMap[lp.Port]
 		s := fmt.Sprintf("%s tcp/%d (%s", spec.Name, lp.Port, lp.Address)
 		if lp.Process != "" {
 			s += ", " + lp.Process
