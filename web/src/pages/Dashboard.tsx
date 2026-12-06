@@ -149,8 +149,8 @@ export default function Dashboard() {
       hasTraffic: summary.today.uplink + summary.today.downlink > 0,
     },
     {
-      label: "本月流量（自然月）",
-      hint: "从本月 1 日 0 点起累计，与下方『近一月（30 天）』口径不同",
+      label: "近一个月流量",
+      hint: "近 30 天（含今日）累计流量",
       value: bytes(summary.month.uplink + summary.month.downlink),
       note: split(summary.month),
       kind: "split" as const,

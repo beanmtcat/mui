@@ -175,8 +175,8 @@ export function dashboardPeriodStart(period: DashboardPeriod, now = new Date()):
 
 export function trafficSummaryURL() {
   const now = new Date();
-  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const month = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  const day = dashboardPeriodStart("today", now);
+  const month = dashboardPeriodStart("month", now);
   return `/api/traffic/summary?dayStart=${day}&monthStart=${month}`;
 }
 
