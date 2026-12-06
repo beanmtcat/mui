@@ -13,6 +13,7 @@ import {
 import { useApp } from "../app/context";
 import { setError } from "../app/feedback";
 import { ServerOrderModal } from "../components/ServerOrderSorter";
+import FleetSoftwareView from "../components/FleetSoftwareView";
 import { buildHealthTooltip, HEALTH_GRADE_META, healthStaleDays } from "../forms/ServerHealthTab";
 import {
   canMarkServerFault,
@@ -40,7 +41,8 @@ export default function Servers() {
   }, [ensureTrafficLimitThreshold]);
   const [q, setQ] = useUrlParam("q"), [groupFilter, setGroupFilter] = useUrlParam("group"),
     [country, setCountry] = useUrlParam("country"), [provider, setProvider] = useUrlParam("provider"),
-    [region, setRegion] = useUrlParam("region"), [city, setCity] = useUrlParam("city"), [status, setStatus] = useUrlParam("status"), [healthFilter, setHealthFilter] = useUrlParam("health"), [sortValue, setSort] = useUrlParam("sort");
+    [region, setRegion] = useUrlParam("region"), [city, setCity] = useUrlParam("city"), [status, setStatus] = useUrlParam("status"), [healthFilter, setHealthFilter] = useUrlParam("health"), [sortValue, setSort] = useUrlParam("sort"), [view, setView] = useUrlParam("view");
+  const isSoftwareView = view === "software";
   const [orderModalOpen, setOrderModalOpen] = useState(false);
   const [batchScanStarting, setBatchScanStarting] = useState(false);
   const [trackedBatch, setTrackedBatch] = useState<{
@@ -205,18 +207,44 @@ export default function Servers() {
   return protect(
           <section className="panel">
             <div className="panelHead">
-              <div>
-                <h2>服务器列表</h2>
-                <p>管理服务器档案、Agent 与 UFW 状态</p>
+              <div className="serverHeadLeft">
+                <div>
+                  <h2>{isSoftwareView ? "软件版本" : "服务器列表"}</h2>
+                  <p>{isSoftwareView ? "汇总各服务器最近一次体检报告中的软件版本分布" : "管理服务器档案、Agent 与 UFW 状态"}</p>
+                </div>
+                <div className="dashSegTabs serverViewTabs" role="group" aria-label="服务器页面视图">
+                  <button
+                    type="button"
+                    aria-pressed={!isSoftwareView}
+                    className={!isSoftwareView ? "active" : ""}
+                    onClick={() => setView("")}
+                  >
+                    服务器列表
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={isSoftwareView}
+                    className={isSoftwareView ? "active" : ""}
+                    onClick={() => setView("software")}
+                  >
+                    软件版本
+                  </button>
+                </div>
               </div>
               <div className="headerActions">
-                {servers.length > 1 && (
+                {!isSoftwareView && servers.length > 1 && (
                   <button type="button" className="ghost" onClick={() => setOrderModalOpen(true)}>卡片排序</button>
                 )}
                 <button className="ghost" onClick={() => setAgentDownloads({ arch: "amd64" })}>下载 Agent</button>
                 <button className="primary" onClick={() => openServer()}>新建服务器</button>
               </div>
             </div>
+            {isSoftwareView ? (
+              <FleetSoftwareView
+                onOpenServerHealth={(serverId) => openModal({ kind: "serverIDS", serverId, tab: "health" })}
+              />
+            ) : (
+            <>
             <div className="filters serverFilters">
               <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索名称、分组、地址、服务商或备注" aria-label="搜索服务器" />
               {(hasNamedGroups || !!groupFilter) && (
@@ -673,6 +701,8 @@ if [ "$(id -u)" -eq 0 ]; then sh "$mui_uninstall"; else sudo sh "$mui_uninstall"
               </table>
               {!visibleServers.length && <Empty text={servers.length ? "没有符合筛选条件的服务器" : "还没有服务器，点击右上角添加"} />}
             </TableWrap>
+            </>
+            )}
             {orderModalOpen && <ServerOrderModal onClose={() => setOrderModalOpen(false)} />}
           </section>,
   );

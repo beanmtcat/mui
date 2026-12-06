@@ -1,5 +1,11 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { api, mutation, type HealthRiskyPort, type HealthSettingsResponse } from "../api";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  api,
+  mutation,
+  type HealthRiskyPort,
+  type HealthSettingsResponse,
+  type HealthVersionDataStatus,
+} from "../api";
 import { useApp } from "../app/context";
 import { useBusy } from "../app/ui";
 
@@ -19,11 +25,22 @@ const FALLBACK_DEFAULT_PORTS: HealthRiskyPort[] = [
   { port: 27017, name: "MongoDB" },
 ];
 
+function formatDateTimeShort(iso?: string): string {
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  return new Date(ms).toLocaleString();
+}
+
 export default function HealthSettingsCard() {
   const { refreshTick, act } = useApp();
   const { busy, run } = useBusy();
   const [loaded, setLoaded] = useState(false);
   const [refreshIndex, setRefreshIndex] = useState(true);
+  const [fetchVersionData, setFetchVersionData] = useState(true);
+  const [versionData, setVersionData] = useState<HealthVersionDataStatus | null>(null);
+  const [refreshingVD, setRefreshingVD] = useState(false);
+  const [vdNotice, setVdNotice] = useState("");
   const [riskyPorts, setRiskyPorts] = useState<HealthRiskyPort[]>(FALLBACK_DEFAULT_PORTS);
   const [defaultPorts, setDefaultPorts] = useState<HealthRiskyPort[]>(FALLBACK_DEFAULT_PORTS);
   const [newPort, setNewPort] = useState("");
@@ -31,18 +48,63 @@ export default function HealthSettingsCard() {
   const [formError, setFormError] = useState("");
   const [formNotice, setFormNotice] = useState("");
 
+  const applyResponse = useCallback((res: HealthSettingsResponse) => {
+    setRefreshIndex(res.refreshIndex !== false);
+    setFetchVersionData(res.fetchVersionData !== false);
+    setRiskyPorts(Array.isArray(res.riskyPorts) ? res.riskyPorts : FALLBACK_DEFAULT_PORTS);
+    if (Array.isArray(res.defaultRiskyPorts) && res.defaultRiskyPorts.length > 0) {
+      setDefaultPorts(res.defaultRiskyPorts);
+    }
+    if (res.versionData) {
+      setVersionData(res.versionData);
+    }
+    setLoaded(true);
+  }, []);
+
   useEffect(() => {
     api<HealthSettingsResponse>("/api/settings/health")
-      .then((res) => {
-        setRefreshIndex(res.refreshIndex !== false);
-        setRiskyPorts(Array.isArray(res.riskyPorts) ? res.riskyPorts : FALLBACK_DEFAULT_PORTS);
-        if (Array.isArray(res.defaultRiskyPorts) && res.defaultRiskyPorts.length > 0) {
-          setDefaultPorts(res.defaultRiskyPorts);
-        }
-        setLoaded(true);
-      })
+      .then(applyResponse)
       .catch((e) => setFormError((e as Error).message.replace(/^\/api\/[^\s:]+:\s*/, "")));
-  }, [refreshTick]);
+  }, [refreshTick, applyResponse]);
+
+  // Poll settings while a background version-data refresh is in flight.
+  useEffect(() => {
+    if (!versionData?.refreshing) return;
+    const timer = setInterval(() => {
+      api<HealthSettingsResponse>("/api/settings/health")
+        .then((res) => {
+          if (res.versionData) {
+            setVersionData(res.versionData);
+            if (!res.versionData.refreshing) {
+              setVdNotice("版本数据刷新完成");
+            }
+          }
+        })
+        .catch(() => {});
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [versionData?.refreshing]);
+
+  const triggerVersionDataRefresh = async () => {
+    setFormError("");
+    setVdNotice("");
+    setRefreshingVD(true);
+    try {
+      const st = await mutation<HealthVersionDataStatus>("/api/settings/health/version-data/refresh", "POST");
+      setVersionData(st);
+      if (st.started) {
+        setVdNotice("已在后台开始刷新版本数据…");
+      } else if (st.refreshing) {
+        setVdNotice("版本数据正在后台刷新中…");
+      } else if (st.cooldownSeconds && st.cooldownSeconds > 0) {
+        setVdNotice(`刚刚已刷新，请约 ${st.cooldownSeconds} 秒后再试（当前展示最新缓存状态）`);
+      }
+    } catch (err) {
+      setFormError((err as Error).message.replace(/^\/api\/[^\s:]+:\s*/, ""));
+    } finally {
+      setRefreshingVD(false);
+    }
+  };
 
   const addPort = () => {
     setFormError("");
@@ -92,13 +154,10 @@ export default function HealthSettingsCard() {
       try {
         const res = await mutation<HealthSettingsResponse>("/api/settings/health", "PUT", {
           refreshIndex,
+          fetchVersionData,
           riskyPorts,
         });
-        setRefreshIndex(res.refreshIndex !== false);
-        setRiskyPorts(Array.isArray(res.riskyPorts) ? res.riskyPorts : []);
-        if (Array.isArray(res.defaultRiskyPorts) && res.defaultRiskyPorts.length > 0) {
-          setDefaultPorts(res.defaultRiskyPorts);
-        }
+        applyResponse(res);
         setFormNotice("安全体检设置已保存");
         await act(async () => {}, "安全体检设置已保存");
       } catch (err) {
@@ -108,11 +167,14 @@ export default function HealthSettingsCard() {
     });
   };
 
+  const vdBusy = refreshingVD || !!versionData?.refreshing;
+  const savedOnlineEnabled = versionData ? versionData.enabled : fetchVersionData;
+
   return (
     <div className="telegramSettingsCard healthSettingsCard">
       <h2>安全体检</h2>
       <p>
-        配置服务器安全体检的软件源刷新策略与高危服务暴露面清单。所有体检任务均保持只读，不修改宿主机配置。
+        配置服务器安全体检的软件源刷新策略、在线版本数据获取以及高危服务暴露面清单。所有体检任务均保持只读，不修改宿主机配置。
       </p>
 
       {formError && (
@@ -142,6 +204,90 @@ export default function HealthSettingsCard() {
           <p className="hint healthSettingHint">
             开启后，Agent 会在独立缓存目录按 24 小时节流执行 <code>apt-get update</code> / <code>apk update</code> 以获取最新安全更新列表；关闭后跳过联网刷新，仅基于服务器现有索引做模拟升级，并在 <code>patch.index</code> 中注明。
           </p>
+        </div>
+
+        <div className="healthSettingSection">
+          <div className="healthPortSectionHead">
+            <label className="check telegramMasterSwitch">
+              <input
+                type="checkbox"
+                checked={fetchVersionData}
+                onChange={(e) => {
+                  setFetchVersionData(e.target.checked);
+                  setFormNotice("");
+                }}
+              />
+              <span>在线获取版本数据（默认开启）</span>
+            </label>
+            <button
+              type="button"
+              className="ghost healthActionBtn"
+              disabled={!loaded || busy || vdBusy || !savedOnlineEnabled}
+              title={!savedOnlineEnabled ? "请先开启并保存「在线获取版本数据」" : undefined}
+              onClick={() => void triggerVersionDataRefresh()}
+            >
+              {vdBusy ? "刷新中…" : "立即刷新"}
+            </button>
+          </div>
+          <p className="hint healthSettingHint">
+            开启后，面板在下发体检任务时按 24 小时节流在后台拉取 <code>endoflife.date</code> 与 GitHub（sing-box）公开版本数据，判定时只读本地缓存不联网；关闭后不再发起任何外部请求，仅使用已有缓存与面板内置数据
+            {versionData?.builtinGeneratedAt ? `（内置数据日期：${versionData.builtinGeneratedAt}）` : ""}。
+          </p>
+          {vdNotice && (
+            <div className="healthVersionNotice" role="status">{vdNotice}</div>
+          )}
+          {versionData && versionData.products && versionData.products.length > 0 && (
+            <div className="healthVdTableWrap">
+              <table className="healthVdTable">
+                <thead>
+                  <tr>
+                    <th>产品</th>
+                    <th>数据来源</th>
+                    <th>最后成功更新</th>
+                    <th>最近错误</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {versionData.products.map((item) => (
+                    <tr key={item.product}>
+                      <td>
+                        <strong>{item.label}</strong>
+                        <code className="mono hint healthVdSlug">{item.product}</code>
+                      </td>
+                      <td>
+                        {item.source === "cache" ? (
+                          <span className="pill good healthMiniPill">在线缓存</span>
+                        ) : item.source === "builtin" ? (
+                          <span className="pill neutral healthMiniPill">内置数据</span>
+                        ) : (
+                          <span className="pill warn healthMiniPill">无数据</span>
+                        )}
+                      </td>
+                      <td className="mono hint healthVdTime">
+                        {item.fetchedAt
+                          ? formatDateTimeShort(item.fetchedAt)
+                          : item.source === "builtin"
+                            ? `内置（${versionData.builtinGeneratedAt || "未知"}）`
+                            : "尚未更新"}
+                      </td>
+                      <td className="healthVdErr">
+                        {item.error ? (
+                          <div>
+                            <span className="bad">{item.error}</span>
+                            {item.errorAt && (
+                              <span className="mono hint healthSwSub">（{formatDateTimeShort(item.errorAt)}）</span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="hint">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
 
         <div className="healthSettingSection">

@@ -249,10 +249,28 @@ export type HealthRiskyPort = {
   port: number;
   name: string;
 };
+export type HealthVersionDataProductStatus = {
+  product: string;
+  label: string;
+  source: "cache" | "builtin" | "missing" | string;
+  fetchedAt?: string;
+  error?: string;
+  errorAt?: string;
+};
+export type HealthVersionDataStatus = {
+  enabled: boolean;
+  refreshing: boolean;
+  started?: boolean;
+  cooldownSeconds?: number;
+  builtinGeneratedAt?: string;
+  products: HealthVersionDataProductStatus[];
+};
 export type HealthSettingsResponse = {
   refreshIndex: boolean;
+  fetchVersionData: boolean;
   riskyPorts: HealthRiskyPort[];
   defaultRiskyPorts: HealthRiskyPort[];
+  versionData?: HealthVersionDataStatus;
 };
 export type HealthBatchSkippedItem = {
   serverId: string;
@@ -333,7 +351,36 @@ export type HealthSoftwareVersion = {
   candidateVersion?: string;
   candidateSecurity?: boolean;
   candidatePinned?: boolean;
+  upstreamLatest?: string;
+  upstreamRefOnly?: boolean;
+  supportStatus?: "maintained" | "expiring_soon" | "eol" | "unknown" | "none" | string;
+  supportEolDate?: string;
+  patchBehind?: boolean;
   note?: string;
+};
+export type HealthFleetSoftwareServer = {
+  serverId: string;
+  serverName: string;
+};
+export type HealthFleetSoftwareVersion = {
+  version: string;
+  count: number;
+  servers: HealthFleetSoftwareServer[];
+  hasSecurityUpdate?: boolean;
+  eol?: boolean;
+  patchBehind?: boolean;
+};
+export type HealthFleetSoftwareItem = {
+  name: string;
+  totalServers: number;
+  versions: HealthFleetSoftwareVersion[];
+};
+export type HealthFleetSoftwareResponse = {
+  scannedServers: number;
+  totalSupported: number;
+  versionDataStale?: boolean;
+  versionDataUpdatedAt?: string;
+  items: HealthFleetSoftwareItem[];
 };
 export type ServerHealthReport = {
   serverId: string;
@@ -347,6 +394,8 @@ export type ServerHealthReport = {
   incompleteReason?: string;
   scannedAt?: string;
   agentVersion?: string;
+  versionDataStale?: boolean;
+  versionDataUpdatedAt?: string;
   checks: HealthCheckResult[];
   softwareVersions?: HealthSoftwareVersion[];
   errors?: Record<string, string>;

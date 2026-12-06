@@ -952,6 +952,12 @@ export default function ServerHealthTab({
         </div>
       )}
 
+      {report.scannedAt && report.versionDataStale && (
+        <p className="healthVersionStaleNote" role="note">
+          版本数据可能过期（最后更新：{report.versionDataUpdatedAt || "未知"}）
+        </p>
+      )}
+
       {report.scannedAt && (
         <>
           {failedByCategory.length > 0 ? (
@@ -1094,43 +1100,95 @@ export default function ServerHealthTab({
                         <th>来源</th>
                         <th>当前版本</th>
                         <th>可升级到</th>
+                        <th>上游最新</th>
+                        <th>支持状态</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {report.softwareVersions.map((sw, idx) => (
-                        <tr key={`${sw.source}:${sw.package || sw.name}:${idx}`}>
-                          <td>
-                            <div className="healthSwNameCell">
-                              <strong>{sw.name}</strong>
-                              {sw.package && sw.package.toLowerCase() !== sw.name.toLowerCase() && (
-                                <code className="mono hint healthSwSub">{sw.package}</code>
-                              )}
-                              {sw.note && (
-                                <span className="mono hint healthSwSub">{sw.note}</span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="healthSwSource">{sw.source}</td>
-                          <td className={sw.currentVersion === "未知" ? "hint" : "mono healthSwVer"}>
-                            {sw.currentVersion}
-                          </td>
-                          <td>
-                            {sw.candidateVersion ? (
-                              <span className="healthSwCandCell">
-                                <code className="mono healthSwVer">{sw.candidateVersion}</code>
-                                {sw.candidateSecurity && (
-                                  <span className="pill orange healthMiniPill">安全</span>
-                                )}
-                                {sw.candidatePinned && (
-                                  <span className="pill neutral healthMiniPill">面板固定</span>
-                                )}
+                      {report.softwareVersions.map((sw, idx) => {
+                        const renderSupport = () => {
+                          if (sw.supportStatus === "none" || sw.sourceKind === "panel") {
+                            return <span className="hint">—</span>;
+                          }
+                          if (sw.supportStatus === "maintained") {
+                            return (
+                              <span className="healthSwSupportCell" title={sw.supportEolDate ? `支持截止 ${sw.supportEolDate}` : undefined}>
+                                <span className="pill good healthMiniPill">维护中</span>
+                                {sw.supportEolDate && <span className="mono hint healthSwSub healthSwDate">{sw.supportEolDate}</span>}
                               </span>
-                            ) : (
-                              <span className="hint">—</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                            );
+                          }
+                          if (sw.supportStatus === "expiring_soon") {
+                            return (
+                              <span className="healthSwSupportCell" title={sw.supportEolDate ? `支持截止 ${sw.supportEolDate}` : undefined}>
+                                <span className="pill warn healthMiniPill">即将停止</span>
+                                {sw.supportEolDate && <span className="mono hint healthSwSub healthSwDate">{sw.supportEolDate}</span>}
+                              </span>
+                            );
+                          }
+                          if (sw.supportStatus === "eol") {
+                            return (
+                              <span className="healthSwSupportCell" title={sw.supportEolDate ? `已于 ${sw.supportEolDate} 停止维护` : undefined}>
+                                <span className="pill bad healthMiniPill">已停止</span>
+                                {sw.supportEolDate && <span className="mono hint healthSwSub healthSwDate">{sw.supportEolDate}</span>}
+                              </span>
+                            );
+                          }
+                          return <span className="hint">未知</span>;
+                        };
+                        return (
+                          <tr key={`${sw.source}:${sw.package || sw.name}:${idx}`}>
+                            <td>
+                              <div className="healthSwNameCell">
+                                <strong>{sw.name}</strong>
+                                {sw.package && sw.package.toLowerCase() !== sw.name.toLowerCase() && (
+                                  <code className="mono hint healthSwSub">{sw.package}</code>
+                                )}
+                                {sw.note && (
+                                  <span className="mono hint healthSwSub">{sw.note}</span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="healthSwSource">{sw.source}</td>
+                            <td className={sw.currentVersion === "未知" ? "hint" : "mono healthSwVer"}>
+                              {sw.currentVersion}
+                            </td>
+                            <td>
+                              {sw.candidateVersion ? (
+                                <span className="healthSwCandCell">
+                                  <code className="mono healthSwVer">{sw.candidateVersion}</code>
+                                  {sw.candidateSecurity && (
+                                    <span className="pill orange healthMiniPill">安全</span>
+                                  )}
+                                  {sw.candidatePinned && (
+                                    <span className="pill neutral healthMiniPill">面板固定</span>
+                                  )}
+                                </span>
+                              ) : (
+                                <span className="hint">—</span>
+                              )}
+                            </td>
+                            <td>
+                              {sw.upstreamLatest ? (
+                                <div className="healthSwUpstreamCell">
+                                  <code className="mono healthSwVer">{sw.upstreamLatest}</code>
+                                  {sw.upstreamRefOnly && (
+                                    <span className="hint healthSwSub">发行版有回移补丁，仅供参考</span>
+                                  )}
+                                </div>
+                              ) : sw.upstreamRefOnly ? (
+                                <div className="healthSwUpstreamCell">
+                                  <span className="hint">—</span>
+                                  <span className="hint healthSwSub">发行版有回移补丁，仅供参考</span>
+                                </div>
+                              ) : (
+                                <span className="hint">—</span>
+                              )}
+                            </td>
+                            <td>{renderSupport()}</td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
