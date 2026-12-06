@@ -41,6 +41,7 @@ const CATEGORY_ORDER: { id: string; label: string }[] = [
   { id: "ssh", label: "SSH" },
   { id: "account", label: "账户与权限" },
   { id: "exposure", label: "暴露面" },
+  { id: "app", label: "应用与容器" },
   { id: "system", label: "系统基础" },
 ];
 
@@ -1082,6 +1083,60 @@ export default function ServerHealthTab({
           )}
 
           <div className="healthCollapsedGroup">
+            {report.softwareVersions && report.softwareVersions.length > 0 && (
+              <details className="healthCollapsed healthSwSection">
+                <summary>软件版本（{report.softwareVersions.length} 项）</summary>
+                <div className="healthSwTableWrap">
+                  <table className="healthSwTable">
+                    <thead>
+                      <tr>
+                        <th>软件</th>
+                        <th>来源</th>
+                        <th>当前版本</th>
+                        <th>可升级到</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {report.softwareVersions.map((sw, idx) => (
+                        <tr key={`${sw.source}:${sw.package || sw.name}:${idx}`}>
+                          <td>
+                            <div className="healthSwNameCell">
+                              <strong>{sw.name}</strong>
+                              {sw.package && sw.package.toLowerCase() !== sw.name.toLowerCase() && (
+                                <code className="mono hint healthSwSub">{sw.package}</code>
+                              )}
+                              {sw.note && (
+                                <span className="mono hint healthSwSub">{sw.note}</span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="healthSwSource">{sw.source}</td>
+                          <td className={sw.currentVersion === "未知" ? "hint" : "mono healthSwVer"}>
+                            {sw.currentVersion}
+                          </td>
+                          <td>
+                            {sw.candidateVersion ? (
+                              <span className="healthSwCandCell">
+                                <code className="mono healthSwVer">{sw.candidateVersion}</code>
+                                {sw.candidateSecurity && (
+                                  <span className="pill orange healthMiniPill">安全</span>
+                                )}
+                                {sw.candidatePinned && (
+                                  <span className="pill neutral healthMiniPill">面板固定</span>
+                                )}
+                              </span>
+                            ) : (
+                              <span className="hint">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+            )}
+
             {ignoredChecks.length > 0 && (
               <details className="healthCollapsed">
                 <summary>已忽略 {ignoredChecks.length} 项</summary>

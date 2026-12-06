@@ -707,6 +707,7 @@ func (a *App) buildServerHealthReport(server shared.Server) (shared.ServerHealth
 	out.OSFamily = rep.Facts.OSFamily
 	out.OSPretty = rep.Facts.OSPretty
 	out.Errors = rep.Errors
+	out.SoftwareVersions = buildServerSoftwareVersions(server, &rep.Facts, a.releaseVersion)
 	grade, counts, incompleteReason := computeHealthGrade(checks)
 	out.Grade = grade
 	out.Counts = counts
@@ -1128,6 +1129,131 @@ func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
 		f.System.TimeSyncMethod = shared.SanitizeHealthField(f.System.TimeSyncMethod, 32)
 		f.System.NTPService = shared.SanitizeHealthField(f.System.NTPService, 64)
 		f.System.TimeDetail = shared.SanitizeHealthField(f.System.TimeDetail, 200)
+	}
+	if f.Apps != nil {
+		f.Apps.ForwardVersion = shared.SanitizeHealthField(f.Apps.ForwardVersion, 32)
+		if len(f.Apps.Packages) > 64 {
+			f.Apps.Packages = f.Apps.Packages[:64]
+		}
+		for i := range f.Apps.Packages {
+			p := &f.Apps.Packages[i]
+			p.Name = shared.SanitizeHealthField(p.Name, 128)
+			p.Version = shared.SanitizeHealthField(p.Version, 96)
+			p.Candidate = shared.SanitizeHealthField(p.Candidate, 96)
+			switch p.Origin {
+			case shared.PackageOriginDistro, shared.PackageOriginThirdParty:
+			default:
+				p.Origin = ""
+			}
+			if p.Origin == shared.PackageOriginThirdParty {
+				p.CandidateSecurity = false
+			}
+		}
+		if len(f.Apps.Listeners) > 50 {
+			f.Apps.Listeners = f.Apps.Listeners[:50]
+			f.Apps.ListenersTruncated = true
+		}
+		for i := range f.Apps.Listeners {
+			l := &f.Apps.Listeners[i]
+			l.Path = shared.SanitizeHealthField(l.Path, 256)
+			l.Process = shared.SanitizeHealthField(l.Process, 64)
+			l.Package = shared.SanitizeHealthField(l.Package, 128)
+			switch l.Owner {
+			case shared.ListenerOwnerPackage, shared.ListenerOwnerContainer, shared.ListenerOwnerPanel, shared.ListenerOwnerNone, shared.ListenerOwnerUnknown:
+			default:
+				l.Owner = shared.ListenerOwnerUnknown
+			}
+			if l.Owner != shared.ListenerOwnerPackage {
+				l.Package = ""
+			}
+			if len(l.Ports) > 32 {
+				l.Ports = l.Ports[:32]
+			}
+		}
+		if len(f.Apps.RedisProbes) > 10 {
+			f.Apps.RedisProbes = f.Apps.RedisProbes[:10]
+		}
+		for i := range f.Apps.RedisProbes {
+			rp := &f.Apps.RedisProbes[i]
+			rp.ConnectAddr = shared.SanitizeHealthField(rp.ConnectAddr, 64)
+			rp.ListenAddr = shared.SanitizeHealthField(rp.ListenAddr, 64)
+			rp.ContainerName = shared.SanitizeHealthField(rp.ContainerName, 128)
+			switch rp.Result {
+			case shared.RedisAuthNone, shared.RedisAuthRequired, shared.RedisAuthUnknown:
+			default:
+				rp.Result = shared.RedisAuthUnknown
+			}
+		}
+	}
+	if f.Docker != nil {
+		f.Docker.Version = shared.SanitizeHealthField(f.Docker.Version, 64)
+		if len(f.Docker.Containers) > 100 {
+			if f.Docker.TotalContainers < len(f.Docker.Containers) {
+				f.Docker.TotalContainers = len(f.Docker.Containers)
+			}
+			f.Docker.Containers = f.Docker.Containers[:100]
+			f.Docker.ContainersTruncated = true
+		}
+		if f.Docker.TotalContainers < len(f.Docker.Containers) {
+			f.Docker.TotalContainers = len(f.Docker.Containers)
+		}
+		for i := range f.Docker.Containers {
+			c := &f.Docker.Containers[i]
+			c.ID = shared.SanitizeHealthField(c.ID, 64)
+			c.Name = shared.SanitizeHealthField(c.Name, 128)
+			c.Image = shared.SanitizeHealthField(c.Image, 256)
+			c.ImageID = shared.SanitizeHealthField(c.ImageID, 128)
+			c.ImageOS = shared.SanitizeHealthField(c.ImageOS, 32)
+			c.ImageArch = shared.SanitizeHealthField(c.ImageArch, 32)
+			c.ImageVariant = shared.SanitizeHealthField(c.ImageVariant, 32)
+			c.NetworkMode = shared.SanitizeHealthField(c.NetworkMode, 64)
+			c.InspectError = shared.SanitizeHealthField(c.InspectError, 240)
+			if len(c.RepoTags) > 5 {
+				c.RepoTags = c.RepoTags[:5]
+			}
+			for j := range c.RepoTags {
+				c.RepoTags[j] = shared.SanitizeHealthField(c.RepoTags[j], 256)
+			}
+			if len(c.RepoDigests) > 5 {
+				c.RepoDigests = c.RepoDigests[:5]
+			}
+			for j := range c.RepoDigests {
+				c.RepoDigests[j] = shared.SanitizeHealthField(c.RepoDigests[j], 256)
+			}
+			if len(c.Ports) > 64 {
+				c.Ports = c.Ports[:64]
+			}
+			for j := range c.Ports {
+				c.Ports[j].HostIP = shared.SanitizeHealthField(c.Ports[j].HostIP, 64)
+				c.Ports[j].Proto = strings.ToLower(shared.SanitizeHealthField(c.Ports[j].Proto, 8))
+			}
+			if len(c.Mounts) > 50 {
+				c.Mounts = c.Mounts[:50]
+				c.MountsTruncated = true
+			}
+			for j := range c.Mounts {
+				c.Mounts[j].Source = shared.SanitizeHealthField(c.Mounts[j].Source, 256)
+				c.Mounts[j].Destination = shared.SanitizeHealthField(c.Mounts[j].Destination, 256)
+				c.Mounts[j].Type = shared.SanitizeHealthField(c.Mounts[j].Type, 32)
+			}
+			// Strictly drop any non-allowlisted environment variables on the panel as well.
+			if len(c.VersionEnv) > 0 {
+				cleanEnv := map[string]string{}
+				for k, v := range c.VersionEnv {
+					if !shared.IsAllowedDockerVersionEnv(k) {
+						continue
+					}
+					if cv := shared.SanitizeHealthField(v, 32); cv != "" {
+						cleanEnv[k] = cv
+					}
+				}
+				if len(cleanEnv) > 0 {
+					c.VersionEnv = cleanEnv
+				} else {
+					c.VersionEnv = nil
+				}
+			}
+		}
 	}
 	if len(f.Errors) > 0 {
 		clean := make(map[string]string, len(f.Errors))

@@ -282,7 +282,7 @@ export type HealthOverviewResponse = {
 };
 export type HealthCheckResult = {
   id: string;
-  category: "patch" | "ssh" | "account" | "exposure" | "system" | string;
+  category: "patch" | "ssh" | "account" | "exposure" | "app" | "system" | string;
   title: string;
   status: "pass" | "fail" | "unknown" | "na" | string;
   severity: HealthSeverity | string;
@@ -324,6 +324,17 @@ export type ServerHealthSummary = {
   incompleteReason?: string;
   activeScan?: HealthScanRef;
 };
+export type HealthSoftwareVersion = {
+  name: string;
+  package?: string;
+  source: string;
+  sourceKind?: "package" | "third_party" | "container" | "panel" | "unmanaged" | string;
+  currentVersion: string;
+  candidateVersion?: string;
+  candidateSecurity?: boolean;
+  candidatePinned?: boolean;
+  note?: string;
+};
 export type ServerHealthReport = {
   serverId: string;
   supported: boolean;
@@ -337,6 +348,7 @@ export type ServerHealthReport = {
   scannedAt?: string;
   agentVersion?: string;
   checks: HealthCheckResult[];
+  softwareVersions?: HealthSoftwareVersion[];
   errors?: Record<string, string>;
   activeScan?: HealthScanRef;
   lastFailedScan?: HealthScanRef;

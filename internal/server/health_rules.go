@@ -116,13 +116,14 @@ var riskyServicePorts = map[int]riskyServiceSpec{
 	10250: {Name: "Kubelet", Severity: shared.HealthSeverityHigh},
 }
 
-// healthCheckOrder defines the canonical display order for Phase A + Phase B checks.
+// healthCheckOrder defines the canonical display order for Phase A + Phase B + Phase B2-1 checks.
 var healthCheckOrder = []string{
 	"patch.security",
 	"patch.reboot",
 	"patch.eol",
 	"patch.auto",
 	"patch.index",
+	"pkg.update_available",
 	"ssh.empty_password",
 	"ssh.root_password",
 	"ssh.password_auth",
@@ -135,11 +136,18 @@ var healthCheckOrder = []string{
 	"acct.sudo_nopasswd",
 	"net.firewall",
 	"net.risky_service",
+	"app.singbox",
+	"app.redis_noauth",
+	"docker.privileged",
+	"docker.host_root",
+	"docker.stale_image",
+	"docker.latest_tag",
+	"app.unmanaged",
 	"sys.time_sync",
 	"sys.agent_version",
 }
 
-// evaluateHealthChecks runs all Phase A + Phase B check rules against collected
+// evaluateHealthChecks runs all Phase A + Phase B + Phase B2-1 check rules against collected
 // facts and panel context. It returns evaluated check results in canonical order
 // plus the current interactive login usernames and SSH authorized key baseline
 // values (used to initialize baselines on first successful collection).
@@ -152,6 +160,7 @@ func evaluateHealthChecks(facts shared.HealthFacts, ctx healthEvalContext) ([]sh
 		evalPatchEOL(facts, ctx),
 		evalPatchAuto(facts),
 		evalPatchIndex(facts, ctx),
+		evalPkgUpdateAvailable(facts),
 		evalSSHEmptyPassword(facts),
 		evalSSHRootPassword(facts),
 		evalSSHPasswordAuth(facts, ctx),
@@ -164,6 +173,13 @@ func evaluateHealthChecks(facts shared.HealthFacts, ctx healthEvalContext) ([]sh
 		evalAcctSudoNoPasswd(facts),
 		evalNetFirewall(facts, ctx),
 		evalNetRiskyService(facts, ctx),
+		evalAppSingBox(facts, ctx),
+		evalAppRedisNoAuth(facts),
+		evalDockerPrivileged(facts),
+		evalDockerHostRoot(facts),
+		evalDockerStaleImage(facts, ctx),
+		evalDockerLatestTag(facts),
+		evalAppUnmanaged(facts),
 		evalSysTimeSync(facts),
 		evalSysAgentVersion(ctx),
 	}
