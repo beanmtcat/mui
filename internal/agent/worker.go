@@ -192,24 +192,37 @@ func Run(ctx context.Context) error {
 	// reportHealthResult uploads a completed health.scan report to POST /agent/health.
 	reportHealthResult := func(upload shared.HealthScanUpload) (sent bool) {
 		headers := map[string]string{"X-Server-ID": c.ServerID, "Authorization": "Bearer " + c.Token}
-		if err := sendJSON(ctx, client, "POST", c.URL+"/agent/health", upload, headers, nil, c.Token); err != nil {
-			markRevoked(err)
-			if shouldResetPanelClient(ctx, err) {
-				client = resetPanelClient(client, c.AgentProxy, 15*time.Second)
-			}
-			fmt.Fprintln(os.Stderr, "health report:", err)
-			var refused *serverStatusError
-			if errors.As(err, &refused) && refused.Status >= 400 && refused.Status < 500 && refused.Status != 401 && refused.Status != 408 && refused.Status != 429 {
-				_ = os.Remove(pendingJobPath)
-				return true
-			}
-			return false
-		}
-		if err := os.Remove(pendingJobPath); err != nil && !os.IsNotExist(err) {
-			fmt.Fprintln(os.Stderr, "clear health job:", err)
-			return false
-		}
-		return true
+		return deliverHealthUpload(
+			upload,
+			func(u shared.HealthScanUpload) error {
+				err := sendJSON(ctx, client, "POST", c.URL+"/agent/health", u, headers, nil, c.Token)
+				if err != nil {
+					markRevoked(err)
+					if shouldResetPanelClient(ctx, err) {
+						client = resetPanelClient(client, c.AgentProxy, 15*time.Second)
+					}
+					fmt.Fprintln(os.Stderr, "health report:", err)
+				}
+				return err
+			},
+			func(failed shared.AgentReport) bool {
+				return reportJobResult(failed, shared.Job{ID: upload.JobID, Kind: "health.scan", FencingToken: upload.FencingToken})
+			},
+			func() error {
+				err := os.Remove(pendingJobPath)
+				if err != nil && !os.IsNotExist(err) {
+					fmt.Fprintln(os.Stderr, "clear health job:", err)
+				}
+				return err
+			},
+			func(failed shared.AgentReport) error {
+				err := savePendingJob(failed)
+				if err != nil {
+					fmt.Fprintln(os.Stderr, "persist health failure:", err)
+				}
+				return err
+			},
+		)
 	}
 
 	// executeJob runs one claimed job through the helper and persists the

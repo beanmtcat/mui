@@ -328,3 +328,162 @@ func TestServerHealthEndToEndWorkflow(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentHealthIgnoresUnknownFields(t *testing.T) {
+	p := newTestMui(t)
+	srv := shared.Server{
+		ID: ID(), Name: "srv-future", Status: "online", ManagementMode: "online",
+		AgentVersion: "0.6.38", FirewallMode: "ufw",
+	}
+	token := "future-agent-token"
+	if _, err := p.store.DB.Exec(`INSERT INTO mui_servers(id,data,revision,agent_hash,agent_signs) VALUES($1,$2,$3,$4,1)`, srv.ID, Marshal(srv), 1, Hash(token)); err != nil {
+		t.Fatalf("insert server: %v", err)
+	}
+	code, body := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/scan", nil)
+	if code != 202 {
+		t.Fatalf("queue scan: %d %s", code, body)
+	}
+	job, err := p.store.ClaimJob(srv.ID, true)
+	if err != nil || job == nil {
+		t.Fatalf("claim job: job=%+v err=%v", job, err)
+	}
+
+	// Simulate a newer Agent sending unknown top-level and nested fields.
+	payload := map[string]any{
+		"jobId":        job.ID,
+		"fencingToken": job.FencingToken,
+		"scannedAt":    time.Now().UTC().Format(time.RFC3339),
+		"agentVersion": "0.6.38",
+		"futureField":  "forward-compat",
+		"facts": map[string]any{
+			"osFamily":      "debian",
+			"futureSection": map[string]any{"enabled": true},
+			"ssh": map[string]any{
+				"installed": true,
+				"global": map[string]string{
+					"permitemptypasswords":         "no",
+					"passwordauthentication":       "no",
+					"kbdinteractiveauthentication": "no",
+					"ciphers":                      "chacha20-poly1305@openssh.com",
+					"kexalgorithms":                "curve25519-sha256",
+					"macs":                         "hmac-sha2-256-etm@openssh.com",
+					"maxauthtries":                 "4",
+				},
+				"root": map[string]string{
+					"permitrootlogin":              "prohibit-password",
+					"passwordauthentication":       "no",
+					"kbdinteractiveauthentication": "no",
+				},
+			},
+			"accounts": map[string]any{
+				"passwdRead":       true,
+				"shadowRead":       true,
+				"sudoersChecked":   true,
+				"sudoersInstalled": true,
+				"users":            []map[string]any{{"name": "root", "uid": 0, "shell": "/bin/bash", "isRoot": true}},
+			},
+			"exposure": map[string]any{
+				"ufwInstalled":       true,
+				"ufwStatus":          "active",
+				"ufwDefaultIncoming": "deny",
+				"listenersChecked":   true,
+			},
+			"system": map[string]any{
+				"timeSyncMethod":   "timedatectl",
+				"timeSynchronized": true,
+			},
+		},
+	}
+	raw, _ := json.Marshal(payload)
+	req := httptest.NewRequest("POST", "/agent/health", bytes.NewReader(raw))
+	signHealthAgentRequest(req, srv.ID, token, raw, "00000000000000000000000000000011")
+	w := httptest.NewRecorder()
+	p.handler.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("unknown fields upload: want 200, got %d %s", w.Code, w.Body.String())
+	}
+
+	code, detailBody := healthAPICall(p, "GET", "/api/servers/"+srv.ID+"/health", nil)
+	if code != 200 {
+		t.Fatalf("get health detail: %d %s", code, detailBody)
+	}
+	var report shared.ServerHealthReport
+	if err := json.Unmarshal([]byte(detailBody), &report); err != nil {
+		t.Fatalf("decode report: %v", err)
+	}
+	if report.ScannedAt == nil || report.Grade != shared.HealthGradeGood {
+		t.Fatalf("expected saved good report, got grade=%q scannedAt=%v", report.Grade, report.ScannedAt)
+	}
+}
+
+func TestHealthScanFailureReportAllowsRescanAndShowsLastFailed(t *testing.T) {
+	p := newTestMui(t)
+	srv := shared.Server{
+		ID: ID(), Name: "srv-fail", Status: "online", ManagementMode: "online",
+		AgentVersion: "0.6.37", FirewallMode: "ufw",
+	}
+	token := "fail-agent-token"
+	if _, err := p.store.DB.Exec(`INSERT INTO mui_servers(id,data,revision,agent_hash,agent_signs) VALUES($1,$2,$3,$4,1)`, srv.ID, Marshal(srv), 1, Hash(token)); err != nil {
+		t.Fatalf("insert server: %v", err)
+	}
+
+	code, body := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/scan", nil)
+	if code != 202 {
+		t.Fatalf("queue scan: %d %s", code, body)
+	}
+	job, err := p.store.ClaimJob(srv.ID, true)
+	if err != nil || job == nil {
+		t.Fatalf("claim job: job=%+v err=%v", job, err)
+	}
+
+	// Agent reports failure via POST /agent/report after /agent/health rejected it.
+	const errMsg = "体检结果上报被拒绝：HTTP 400 invalid JSON"
+	reportPayload := shared.AgentReport{
+		JobID:        job.ID,
+		JobKind:      "health.scan",
+		JobStatus:    "failed",
+		JobError:     errMsg,
+		FencingToken: job.FencingToken,
+	}
+	raw, _ := json.Marshal(reportPayload)
+	req := httptest.NewRequest("POST", "/agent/report", bytes.NewReader(raw))
+	signHealthAgentRequest(req, srv.ID, token, raw, "00000000000000000000000000000012")
+	w := httptest.NewRecorder()
+	p.handler.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("POST /agent/report failed health.scan: want 200, got %d %s", w.Code, w.Body.String())
+	}
+
+	op, err := p.store.Operation(job.ID)
+	if err != nil || op.Status != "failed" || op.Error != errMsg {
+		t.Fatalf("expected failed op with error %q, got %+v err=%v", errMsg, op, err)
+	}
+
+	// Health detail surfaces lastFailedScan and clears activeScan.
+	code, detailBody := healthAPICall(p, "GET", "/api/servers/"+srv.ID+"/health", nil)
+	if code != 200 {
+		t.Fatalf("get detail: %d %s", code, detailBody)
+	}
+	var report shared.ServerHealthReport
+	if err := json.Unmarshal([]byte(detailBody), &report); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if report.ActiveScan != nil {
+		t.Fatalf("expected activeScan=nil after failure, got %+v", report.ActiveScan)
+	}
+	if report.LastFailedScan == nil || report.LastFailedScan.Status != "failed" || report.LastFailedScan.Error != errMsg {
+		t.Fatalf("expected lastFailedScan with error %q, got %+v", errMsg, report.LastFailedScan)
+	}
+
+	// Operator can immediately start a fresh health scan.
+	code, rescanBody := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/scan", nil)
+	if code != 202 {
+		t.Fatalf("rescan after failure: want 202, got %d %s", code, rescanBody)
+	}
+	var newOp shared.Operation
+	_ = json.Unmarshal([]byte(rescanBody), &newOp)
+	if newOp.ID == "" || newOp.ID == job.ID {
+		t.Fatalf("expected a new scan op ID, got %+v", newOp)
+	}
+}
+

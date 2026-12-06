@@ -11,6 +11,25 @@ import (
 	"mui/internal/shared"
 )
 
+const sshHardeningDropInPath = "/etc/ssh/sshd_config.d/00-mui-hardening.conf"
+
+func buildSSHRemediation(directiveLines, sshdTestArgs, verifyPattern string) *shared.HealthRemediation {
+	testCmd := "sshd -T"
+	if sshdTestArgs != "" {
+		testCmd += " " + sshdTestArgs
+	}
+	return &shared.HealthRemediation{
+		Debian: fmt.Sprintf(
+			"sudo mkdir -p /etc/ssh/sshd_config.d && printf '%s\\n' | sudo tee -a %s >/dev/null && sudo sshd -t && sudo systemctl reload ssh && sudo %s | grep -iE '%s'",
+			directiveLines, sshHardeningDropInPath, testCmd, verifyPattern,
+		),
+		Alpine: fmt.Sprintf(
+			"mkdir -p /etc/ssh/sshd_config.d && printf '%s\\n' >> %s && sshd -t && rc-service sshd reload && %s | grep -iE '%s'",
+			directiveLines, sshHardeningDropInPath, testCmd, verifyPattern,
+		),
+	}
+}
+
 type healthEvalContext struct {
 	Server              shared.Server
 	AgentVersion        string
@@ -185,10 +204,7 @@ func evalSSHEmptyPassword(facts shared.HealthFacts) shared.HealthCheckResult {
 			res.Actual = "PermitEmptyPasswords yes"
 		}
 		res.Risk = "任何未设置密码的账户都可以无需认证直接通过 SSH 登录服务器，极易导致整机沦陷。"
-		res.Remediation = &shared.HealthRemediation{
-			Debian: "sudo mkdir -p /etc/ssh/sshd_config.d && printf 'PermitEmptyPasswords no\\n' | sudo tee /etc/ssh/sshd_config.d/99-mui-hardening.conf >/dev/null && sudo sshd -t && sudo systemctl reload ssh",
-			Alpine: "mkdir -p /etc/ssh/sshd_config.d && printf 'PermitEmptyPasswords no\\n' > /etc/ssh/sshd_config.d/99-mui-hardening.conf && sshd -t && rc-service sshd reload",
-		}
+		res.Remediation = buildSSHRemediation("PermitEmptyPasswords no", "", "^permitemptypasswords ")
 		return res
 	}
 	res.Status = shared.HealthStatusPass
@@ -239,10 +255,11 @@ func evalSSHRootPassword(facts shared.HealthFacts) shared.HealthCheckResult {
 		res.Status = shared.HealthStatusFail
 		res.Summary = "root 允许使用密码或键盘交互登录 SSH"
 		res.Risk = "root 是公网 SSH 暴力破解的首要目标，开启密码登录后一旦口令较弱或泄露即会直接获得最高权限。"
-		res.Remediation = &shared.HealthRemediation{
-			Debian: "sudo mkdir -p /etc/ssh/sshd_config.d && printf 'PermitRootLogin prohibit-password\\n' | sudo tee -a /etc/ssh/sshd_config.d/99-mui-hardening.conf >/dev/null && sudo sshd -t && sudo systemctl reload ssh",
-			Alpine: "mkdir -p /etc/ssh/sshd_config.d && printf 'PermitRootLogin prohibit-password\\n' >> /etc/ssh/sshd_config.d/99-mui-hardening.conf && sshd -t && rc-service sshd reload",
-		}
+		res.Remediation = buildSSHRemediation(
+			"PermitRootLogin prohibit-password",
+			"-C user=root,host=,addr=",
+			"^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication) ",
+		)
 		return res
 	}
 	res.Status = shared.HealthStatusPass
@@ -295,10 +312,11 @@ func evalSSHPasswordAuth(facts shared.HealthFacts, ctx healthEvalContext) shared
 			res.Summary = "SSH 允许密码或键盘交互登录"
 		}
 		res.Risk = "开启 SSH 密码登录会持续暴露于公网字典爆破与撞库攻击，改用公钥认证可大幅降低被入侵风险。"
-		res.Remediation = &shared.HealthRemediation{
-			Debian: "sudo mkdir -p /etc/ssh/sshd_config.d && printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication no\\n' | sudo tee -a /etc/ssh/sshd_config.d/99-mui-hardening.conf >/dev/null && sudo sshd -t && sudo systemctl reload ssh",
-			Alpine: "mkdir -p /etc/ssh/sshd_config.d && printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication no\\n' >> /etc/ssh/sshd_config.d/99-mui-hardening.conf && sshd -t && rc-service sshd reload",
-		}
+		res.Remediation = buildSSHRemediation(
+			"PasswordAuthentication no\\nKbdInteractiveAuthentication no",
+			"",
+			"^(passwordauthentication|kbdinteractiveauthentication) ",
+		)
 		return res
 	}
 	res.Status = shared.HealthStatusPass
@@ -355,10 +373,11 @@ func evalSSHWeakCrypto(facts shared.HealthFacts) shared.HealthCheckResult {
 		res.Summary = fmt.Sprintf("SSH 启用了 %d 个弱加密/摘要算法", len(weak))
 		res.Actual = strings.Join(weak, ", ")
 		res.Risk = "CBC、arcfour、SHA-1/MD5 类过时算法存在已知密码学弱点或降级风险，建议收敛为现代 AEAD / SHA-2 算法。"
-		res.Remediation = &shared.HealthRemediation{
-			Debian: "sudo mkdir -p /etc/ssh/sshd_config.d && printf 'Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr\\nKexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,diffie-hellman-group16-sha512\\nMACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com\\n' | sudo tee -a /etc/ssh/sshd_config.d/99-mui-hardening.conf >/dev/null && sudo sshd -t && sudo systemctl reload ssh",
-			Alpine: "mkdir -p /etc/ssh/sshd_config.d && printf 'Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr\\nKexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,diffie-hellman-group16-sha512\\nMACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com\\n' >> /etc/ssh/sshd_config.d/99-mui-hardening.conf && sshd -t && rc-service sshd reload",
-		}
+		res.Remediation = buildSSHRemediation(
+			"Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr\\nKexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,diffie-hellman-group16-sha512\\nMACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com",
+			"",
+			"^(ciphers|kexalgorithms|macs) ",
+		)
 		return res
 	}
 	res.Status = shared.HealthStatusPass
@@ -405,10 +424,7 @@ func evalSSHMaxAuthTries(facts shared.HealthFacts) shared.HealthCheckResult {
 		res.Status = shared.HealthStatusFail
 		res.Summary = fmt.Sprintf("SSH 单次连接最大认证尝试次数过高（%d 次，建议不超过 6 次）", n)
 		res.Risk = "单次 TCP 连接允许过多认证尝试会提升暴力破解和密钥枚举的效率。"
-		res.Remediation = &shared.HealthRemediation{
-			Debian: "sudo mkdir -p /etc/ssh/sshd_config.d && printf 'MaxAuthTries 4\\n' | sudo tee -a /etc/ssh/sshd_config.d/99-mui-hardening.conf >/dev/null && sudo sshd -t && sudo systemctl reload ssh",
-			Alpine: "mkdir -p /etc/ssh/sshd_config.d && printf 'MaxAuthTries 4\\n' >> /etc/ssh/sshd_config.d/99-mui-hardening.conf && sshd -t && rc-service sshd reload",
-		}
+		res.Remediation = buildSSHRemediation("MaxAuthTries 4", "", "^maxauthtries ")
 		return res
 	}
 	res.Status = shared.HealthStatusPass

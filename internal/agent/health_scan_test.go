@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -527,3 +529,126 @@ func TestTrimHealthUploadEnforces256KB(t *testing.T) {
 		t.Fatalf("expected trimmed payload <= 64KB, got %d bytes", len(raw))
 	}
 }
+
+func TestParseSSHDTestIgnoresStderrWarnings(t *testing.T) {
+	// Combined stdout+stderr containing OpenSSH deprecation warnings before real directives.
+	merged := `/etc/ssh/sshd_config line 42: Deprecated option UsePrivilegeSeparation
+/etc/ssh/sshd_config line 61: Deprecated option ChallengeResponseAuthentication
+Deprecated option RSAAuthentication
+ChallengeResponseAuthentication is deprecated, use KbdInteractiveAuthentication
+reprocess config line 12: Deprecated option KeyRegenerationInterval
+permitemptypasswords no
+permitrootlogin prohibit-password
+passwordauthentication no
+kbdinteractiveauthentication no
+challengeresponseauthentication no
+maxauthtries 4
+ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com
+`
+	m := parseSSHDTest(merged)
+	if m["challengeresponseauthentication"] != "no" {
+		t.Fatalf("deprecation warning corrupted challengeresponseauthentication: got %q", m["challengeresponseauthentication"])
+	}
+	if m["permitemptypasswords"] != "no" || m["permitrootlogin"] != "prohibit-password" || m["passwordauthentication"] != "no" || m["maxauthtries"] != "4" {
+		t.Fatalf("unexpected parsed sshd map: %#v", m)
+	}
+	if len(m) != 7 {
+		t.Fatalf("warning lines leaked into parsed map (want 7 keys, got %d): %#v", len(m), m)
+	}
+}
+
+func TestDeliverHealthUploadRejectionHandling(t *testing.T) {
+	origPath := pendingJobPath
+	t.Cleanup(func() { pendingJobPath = origPath })
+
+	for _, tc := range []struct {
+		name           string
+		status         int
+		body           string
+		wantPersisted  bool
+		wantReportCall bool
+		wantErrSubstr  string
+	}{
+		{
+			name:           "HTTP 400 converts to failed AgentReport",
+			status:         400,
+			body:           `{"error":"invalid payload"}`,
+			wantPersisted:  true,
+			wantReportCall: true,
+			wantErrSubstr:  "体检结果上报被拒绝：HTTP 400 invalid payload",
+		},
+		{
+			name:           "HTTP 404 converts to failed AgentReport",
+			status:         404,
+			body:           `{"error":"health scan job not found"}`,
+			wantPersisted:  true,
+			wantReportCall: true,
+			wantErrSubstr:  "体检结果上报被拒绝：HTTP 404 health scan job not found",
+		},
+		{
+			name:           "HTTP 409 drops pending job without reporting failed",
+			status:         409,
+			body:           `{"error":"fencing token mismatch"}`,
+			wantPersisted:  false,
+			wantReportCall: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pendingJobPath = filepath.Join(t.TempDir(), "pending-job.json")
+			job := shared.Job{ID: "job-health-1", Kind: "health.scan", FencingToken: "tok-abc"}
+			upload := shared.HealthScanUpload{
+				JobID:        job.ID,
+				FencingToken: job.FencingToken,
+				AgentVersion: Version,
+			}
+			if err := savePendingHealthUpload(job, upload); err != nil {
+				t.Fatalf("savePendingHealthUpload: %v", err)
+			}
+
+			var reported *shared.AgentReport
+			deliverHealthUpload(
+				upload,
+				func(shared.HealthScanUpload) error {
+					return &serverStatusError{Status: tc.status, Body: tc.body}
+				},
+				func(r shared.AgentReport) bool {
+					cp := r
+					reported = &cp
+					// Simulate /agent/report temporarily failing so pending-job.json stays persisted for inspection.
+					return false
+				},
+				func() error { return os.Remove(pendingJobPath) },
+				savePendingJob,
+			)
+
+			if tc.wantReportCall {
+				if reported == nil {
+					t.Fatalf("expected reportFailed to be invoked")
+				}
+				if reported.JobID != job.ID || reported.JobKind != "health.scan" || reported.JobStatus != "failed" || reported.FencingToken != job.FencingToken {
+					t.Fatalf("unexpected failed report metadata: %+v", *reported)
+				}
+				if reported.JobError != tc.wantErrSubstr {
+					t.Fatalf("JobError=%q, want %q", reported.JobError, tc.wantErrSubstr)
+				}
+			} else if reported != nil {
+				t.Fatalf("did not expect reportFailed to be invoked, got %+v", *reported)
+			}
+
+			if tc.wantPersisted {
+				pending := loadPendingJob()
+				if pending.Health != nil {
+					t.Fatalf("expected Health upload cleared from pending-job.json, got %+v", pending.Health)
+				}
+				if pending.Report.JobID != job.ID || pending.Report.JobKind != "health.scan" || pending.Report.JobStatus != "failed" || pending.Report.FencingToken != job.FencingToken || pending.Report.JobError != tc.wantErrSubstr {
+					t.Fatalf("unexpected persisted pending report: %+v", pending.Report)
+				}
+			} else {
+				if _, err := os.Stat(pendingJobPath); !os.IsNotExist(err) {
+					t.Fatalf("expected pending-job.json deleted on 409, stat err=%v", err)
+				}
+			}
+		})
+	}
+}
+

@@ -35,7 +35,7 @@ type trafficState struct {
 	lastEntryProtErr             string
 }
 
-const pendingJobPath = DataDir + "/pending-job.json"
+var pendingJobPath = DataDir + "/pending-job.json"
 
 // Samples wait here while the panel is unreachable. Thirty-second samples of a
 // busy host fill this in about a week; beyond that the oldest are dropped.

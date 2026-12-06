@@ -413,22 +413,25 @@ func parseOSRelease(content string) (family, id, version, pretty string) {
 }
 
 // parseSSHDTest extracts relevant lowercased key/value pairs from `sshd -T`.
+// Because stderr is merged with stdout, warning lines (such as deprecated option
+// notices) are ignored by requiring both an allowlisted key and an exact
+// two-field "key value" line shape (none of the allowlisted directives carry
+// spaces in their sshd -T value).
 func parseSSHDTest(out string) map[string]string {
 	res := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
 			continue
 		}
-		idx := strings.IndexAny(line, " \t")
-		if idx <= 0 {
-			continue
-		}
-		key := strings.ToLower(strings.TrimSpace(line[:idx]))
+		key := strings.ToLower(fields[0])
 		if !sshdRelevantKeys[key] {
 			continue
 		}
-		val := shared.SanitizeHealthField(line[idx+1:], 1024)
+		val := shared.SanitizeHealthField(fields[1], 1024)
+		if val == "" {
+			continue
+		}
 		if _, exists := res[key]; !exists {
 			res[key] = strings.ToLower(val)
 		}
@@ -972,3 +975,91 @@ func trimHealthUpload(upload *shared.HealthScanUpload, maxBytes int) {
 // Keep unused import check happy if netip isn't referenced directly.
 var _ = netip.Addr{}
 var _ = os.ErrNotExist
+
+type healthUploadRejection int
+
+const (
+	healthUploadRetry healthUploadRejection = iota
+	healthUploadDrop
+	healthUploadReportFailed
+)
+
+// classifyHealthUploadError decides what the worker should do when POST
+// /agent/health fails:
+//   - 409 (fencing token mismatch) or 410 (credential revoked): drop local
+//     pending job without reporting failure.
+//   - Other non-retryable 4xx (excluding 401/408/429): convert the pending job
+//     into a failed AgentReport for /agent/report so the panel marks the
+//     health.scan task failed instead of reclaiming and rescanning every 5 min.
+//   - 401/408/429, 5xx, or transport errors: keep pending and retry later.
+func classifyHealthUploadError(upload shared.HealthScanUpload, err error) (healthUploadRejection, shared.AgentReport) {
+	var refused *serverStatusError
+	if !errors.As(err, &refused) {
+		return healthUploadRetry, shared.AgentReport{}
+	}
+	if refused.Status < 400 || refused.Status >= 500 || refused.Status == 401 || refused.Status == 408 || refused.Status == 429 {
+		return healthUploadRetry, shared.AgentReport{}
+	}
+	if refused.Status == 409 || refused.Status == 410 {
+		return healthUploadDrop, shared.AgentReport{}
+	}
+	panelMsg := extractPanelErrorMessage(refused.Body)
+	jobErr := fmt.Sprintf("体检结果上报被拒绝：HTTP %d", refused.Status)
+	if panelMsg != "" {
+		jobErr += " " + panelMsg
+	}
+	return healthUploadReportFailed, shared.AgentReport{
+		JobID:        upload.JobID,
+		JobKind:      "health.scan",
+		JobStatus:    "failed",
+		JobError:     jobErr,
+		FencingToken: upload.FencingToken,
+	}
+}
+
+func extractPanelErrorMessage(body string) string {
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return ""
+	}
+	var payload struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal([]byte(trimmed), &payload) == nil && strings.TrimSpace(payload.Error) != "" {
+		return shared.SanitizeHealthField(payload.Error, healthMaxErrorRunes)
+	}
+	return shared.SanitizeHealthField(trimmed, healthMaxErrorRunes)
+}
+
+// deliverHealthUpload posts a completed health.scan upload to POST /agent/health
+// and updates pendingJobPath on success, drop (409/410), or rejection (other 4xx).
+func deliverHealthUpload(
+	upload shared.HealthScanUpload,
+	post func(shared.HealthScanUpload) error,
+	reportFailed func(shared.AgentReport) bool,
+	clearPending func() error,
+	persistFailed func(shared.AgentReport) error,
+) bool {
+	if err := post(upload); err != nil {
+		action, failedReport := classifyHealthUploadError(upload, err)
+		switch action {
+		case healthUploadDrop:
+			_ = clearPending()
+			return true
+		case healthUploadReportFailed:
+			if perr := persistFailed(failedReport); perr != nil {
+				return false
+			}
+			if reportFailed != nil {
+				return reportFailed(failedReport)
+			}
+			return true
+		default:
+			return false
+		}
+	}
+	if err := clearPending(); err != nil && !os.IsNotExist(err) {
+		return false
+	}
+	return true
+}

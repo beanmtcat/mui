@@ -1,6 +1,7 @@
 package server
 
 import (
+	"strings"
 	"testing"
 
 	"mui/internal/shared"
@@ -391,3 +392,92 @@ func TestComputeHealthGrade(t *testing.T) {
 		t.Fatalf("high failure must override incomplete, got %q", grade)
 	}
 }
+
+func TestSSHRemediationCommandsUse00DropInAppendAndVerify(t *testing.T) {
+	failFacts := shared.HealthFacts{
+		SSH: &shared.HealthSSHFacts{
+			Installed: true,
+			Global: map[string]string{
+				"permitemptypasswords":         "yes",
+				"passwordauthentication":       "yes",
+				"kbdinteractiveauthentication": "yes",
+				"ciphers":                      "aes128-cbc",
+				"kexalgorithms":                "diffie-hellman-group1-sha1",
+				"macs":                         "hmac-sha1",
+				"maxauthtries":                 "10",
+			},
+			Root: map[string]string{
+				"permitemptypasswords":         "yes",
+				"permitrootlogin":              "yes",
+				"passwordauthentication":       "yes",
+				"kbdinteractiveauthentication": "no",
+			},
+		},
+	}
+
+	checks := []shared.HealthCheckResult{
+		evalSSHEmptyPassword(failFacts),
+		evalSSHRootPassword(failFacts),
+		evalSSHPasswordAuth(failFacts, healthEvalContext{}),
+		evalSSHWeakCrypto(failFacts),
+		evalSSHMaxAuthTries(failFacts),
+	}
+
+	for _, c := range checks {
+		t.Run(c.ID, func(t *testing.T) {
+			if c.Status != shared.HealthStatusFail {
+				t.Fatalf("expected fail status, got %q", c.Status)
+			}
+			if !c.SSHWarning {
+				t.Fatalf("expected SSHWarning=true")
+			}
+			if c.Remediation == nil {
+				t.Fatalf("expected remediation commands")
+			}
+			deb := c.Remediation.Debian
+			alp := c.Remediation.Alpine
+
+			// Both must write to 00-mui-hardening.conf (never 99-).
+			for name, cmd := range map[string]string{"Debian": deb, "Alpine": alp} {
+				if !strings.Contains(cmd, sshHardeningDropInPath) {
+					t.Fatalf("%s command missing %s: %s", name, sshHardeningDropInPath, cmd)
+				}
+				if strings.Contains(cmd, "99-mui-hardening.conf") {
+					t.Fatalf("%s command still references 99-mui-hardening.conf: %s", name, cmd)
+				}
+			}
+
+			// Append-only checks.
+			if !strings.Contains(deb, "sudo tee -a "+sshHardeningDropInPath) {
+				t.Fatalf("Debian command must append with sudo tee -a: %s", deb)
+			}
+			if strings.Contains(deb, "sudo tee "+sshHardeningDropInPath) {
+				t.Fatalf("Debian command must not overwrite with tee: %s", deb)
+			}
+			if !strings.Contains(alp, ">> "+sshHardeningDropInPath) {
+				t.Fatalf("Alpine command must append with >>: %s", alp)
+			}
+			if strings.Contains(alp, " > "+sshHardeningDropInPath) {
+				t.Fatalf("Alpine command must not overwrite with >: %s", alp)
+			}
+			if strings.Contains(alp, "sudo ") {
+				t.Fatalf("Alpine command should not use sudo: %s", alp)
+			}
+
+			// Post-reload verification step checks.
+			debReload := strings.Index(deb, "systemctl reload ssh")
+			debVerify := strings.Index(deb, "sudo sshd -T")
+			debGrep := strings.Index(deb, "| grep -iE '")
+			if debReload < 0 || debVerify < debReload || debGrep < debVerify {
+				t.Fatalf("Debian command missing post-reload sshd -T verification: %s", deb)
+			}
+			alpReload := strings.Index(alp, "rc-service sshd reload")
+			alpVerify := strings.Index(alp, "sshd -T")
+			alpGrep := strings.Index(alp, "| grep -iE '")
+			if alpReload < 0 || alpVerify < alpReload || alpGrep < alpVerify {
+				t.Fatalf("Alpine command missing post-reload sshd -T verification: %s", alp)
+			}
+		})
+	}
+}
+

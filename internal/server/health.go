@@ -570,9 +570,7 @@ func (a *App) agentHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in shared.HealthScanUpload
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
+	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&in); err != nil {
 		errorJSON(w, 400, "invalid JSON: "+err.Error())
 		return
 	}
