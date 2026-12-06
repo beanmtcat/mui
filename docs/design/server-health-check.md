@@ -394,7 +394,8 @@ sing-box    1.12.9 × 10 台                1.12.4 × 1 台
 | --- | --- | --- |
 | A | 采集与展示：helper `health.scan`、`/agent/health`、面板判定和存储、弹窗标签页、服务器列表徽章。检查项先做 SSH（`ssh.keys` 除外）、账户、暴露面、系统基础 | 是 |
 | B | 补丁与漏洞：独立索引刷新、安全更新、需重启、支持期表、自动更新；`ssh.keys` 公钥基线 | 是 |
-| B2 | 应用与容器：软件清单（面板组件、Docker 只读接口、手动安装的监听程序）、2.6 节的检查项、2.7 节的软件版本一览和版本数据源（endoflife.date 拉取与缓存）、面板内置的 sing-box 公告、服务器页的软件版本视图 | 是 |
+| B2-1 | 应用与容器（采集与本地规则）：Agent 采集关注清单系统包（含截断前候选版本与第三方源标记）、`mui-forward` 版本、只读 Docker Unix socket 接口（4 条白名单 GET 路径、严格限制 9 个版本环境变量）、非回环监听程序归属（`dpkg -S` / `apk info --who-owns` + cgroup + 面板组件，绝不执行目标程序）、Redis 无密码 `PING` 探测；面板规则 `app.singbox`、`app.redis_noauth`、`docker.privileged`、`docker.host_root`、`docker.stale_image`、`docker.latest_tag`、`app.unmanaged`、`pkg.update_available`；单台服务器的「软件版本」分区 | 是 |
+| B2-2 | 应用与容器（在线版本数据与跨机汇总）：`endoflife.date` 在线拉取与 24 小时缓存（含内置离线数据回退与设置开关）、`app.eol` 与 `app.patch_behind` 检查项、面板内置 sing-box 安全公告、服务器页的「软件版本」跨机汇总视图 | 否（只改面板） |
 | C | 忽略、基线确认、批量体检、设置项 | 否（只改面板） |
 | D（暂不做） | 一键修复：启用 unattended-upgrades、安装安全更新。SSH 配置的修改必须先用 `sshd -t` 校验，保留当前连接，并在超时未确认时自动回滚 | 是 |
 | E | 镜像漏洞扫描：`mui-trivy` 容器与漏洞库持久卷、面板内置 Trivy 客户端、扫描队列、按「摘要 + 架构」去重和缓存、`image.vuln` 检查项与结果展示、可选的 Docker Hub 账号 | 否（只改面板和部署；依赖 B2 上报的镜像摘要） |

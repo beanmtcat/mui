@@ -45,32 +45,38 @@ var (
 	debianKernelPkgRe = regexp.MustCompile(`^linux-image-(?:unsigned-)?([0-9][^\s]+)$`)
 )
 
+type parsedSimUpdate struct {
+	Update shared.HealthPackageUpdate
+	Origin string // distro | third_party | ""
+}
+
 func collectPatchFacts(ctx context.Context, env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) {
 	collectPatchFactsWithOptions(ctx, env, facts, nil, recordErr)
 }
 
-func collectPatchFactsWithOptions(ctx context.Context, env healthEnv, facts *shared.HealthFacts, opts *shared.HealthScanOptions, recordErr func(string, error)) {
+func collectPatchFactsWithOptions(ctx context.Context, env healthEnv, facts *shared.HealthFacts, opts *shared.HealthScanOptions, recordErr func(string, error)) map[string]parsedSimUpdate {
 	pf := &shared.HealthPatchFacts{}
 	facts.Patches = pf
 	skipRefresh := opts != nil && opts.SkipIndexRefresh
 
 	switch {
 	case facts.OSFamily == "alpine":
-		collectAPKPatchFacts(ctx, env, pf, skipRefresh, recordErr)
+		return collectAPKPatchFacts(ctx, env, pf, skipRefresh, recordErr)
 	case facts.OSFamily == "debian" || facts.OSFamily == "ubuntu":
-		collectAPTPatchFacts(ctx, env, pf, skipRefresh, recordErr)
+		return collectAPTPatchFacts(ctx, env, pf, skipRefresh, recordErr)
 	default:
 		if _, err := env.LookPath("apt-get"); err == nil {
-			collectAPTPatchFacts(ctx, env, pf, skipRefresh, recordErr)
+			return collectAPTPatchFacts(ctx, env, pf, skipRefresh, recordErr)
 		} else if _, err := env.LookPath("apk"); err == nil {
-			collectAPKPatchFacts(ctx, env, pf, skipRefresh, recordErr)
+			return collectAPKPatchFacts(ctx, env, pf, skipRefresh, recordErr)
 		} else {
 			pf.PackageManager = "unknown"
+			return nil
 		}
 	}
 }
 
-func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthPatchFacts, skipRefresh bool, recordErr func(string, error)) {
+func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthPatchFacts, skipRefresh bool, recordErr func(string, error)) map[string]parsedSimUpdate {
 	pf.PackageManager = "apt"
 	if skipRefresh {
 		pf.IndexRefreshDisabled = true
@@ -81,7 +87,7 @@ func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 		recordErr("patch_sim", fmt.Errorf("未找到 apt-get 命令: %w", err))
 		collectAPTRebootFacts(ctx, env, pf)
 		collectAPTAutoUpdateFacts(ctx, env, pf, recordErr)
-		return
+		return nil
 	}
 
 	if locked, lerr := env.CheckPOSIXLock(dpkgFrontendLockPath); lerr == nil && locked {
@@ -98,6 +104,7 @@ func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 		pf.IndexRefreshedAt = &last
 	}
 
+	var simMap map[string]parsedSimUpdate
 	aptConfPath, prepErr := prepareIsolatedAPTConfig(env, stateDir, aptListsDir, aptCacheDir)
 	if prepErr != nil {
 		recordErr("patch_sim", fmt.Errorf("初始化独立 apt 目录失败: %w", prepErr))
@@ -134,8 +141,9 @@ func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 			if serr != nil {
 				recordErr("patch_sim", serr)
 			} else {
-				updates := parseAPTSimulate(simOut)
-				applyParsedUpdates(pf, updates)
+				detailed := parseAPTSimulateDetailed(simOut)
+				simMap = indexParsedSimUpdates(detailed)
+				applyParsedUpdates(pf, extractSimUpdates(detailed))
 			}
 		} else if skipRefresh && dirHasRegularIndexFiles(env, "/var/lib/apt/lists") {
 			// Helper's isolated index has never been refreshed yet; simulate read-only
@@ -150,8 +158,9 @@ func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 			if serr != nil {
 				recordErr("patch_sim", serr)
 			} else {
-				updates := parseAPTSimulate(simOut)
-				applyParsedUpdates(pf, updates)
+				detailed := parseAPTSimulateDetailed(simOut)
+				simMap = indexParsedSimUpdates(detailed)
+				applyParsedUpdates(pf, extractSimUpdates(detailed))
 			}
 		} else if skipRefresh {
 			recordErr("patch_sim", errors.New("已关闭刷新软件源且本地无可用索引，无法模拟升级"))
@@ -164,6 +173,7 @@ func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 
 	collectAPTRebootFacts(ctx, env, pf)
 	collectAPTAutoUpdateFacts(ctx, env, pf, recordErr)
+	return simMap
 }
 
 // prepareIsolatedAPTConfig creates private apt-lists/partial and
@@ -286,7 +296,7 @@ func collectAPTAutoUpdateFacts(ctx context.Context, env healthEnv, pf *shared.He
 	}
 }
 
-func collectAPKPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthPatchFacts, skipRefresh bool, recordErr func(string, error)) {
+func collectAPKPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthPatchFacts, skipRefresh bool, recordErr func(string, error)) map[string]parsedSimUpdate {
 	pf.PackageManager = "apk"
 	if skipRefresh {
 		pf.IndexRefreshDisabled = true
@@ -296,7 +306,7 @@ func collectAPKPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 	if err != nil {
 		recordErr("patch_sim", fmt.Errorf("未找到 apk 命令: %w", err))
 		collectAPKRebootFacts(ctx, env, pf, "")
-		return
+		return nil
 	}
 
 	if locked, lerr := env.CheckProcLock(apkDBLockPath); lerr == nil && locked {
@@ -312,6 +322,7 @@ func collectAPKPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 		pf.IndexRefreshedAt = &last
 	}
 
+	var simMap map[string]parsedSimUpdate
 	if err := env.MkdirAll(apkCacheDir, 0755); err != nil {
 		recordErr("patch_sim", fmt.Errorf("初始化独立 apk 缓存目录失败: %w", err))
 	} else if !pf.Locked {
@@ -351,6 +362,7 @@ func collectAPKPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 					}
 				} else {
 					updates := parseAPKUpgradeSimulate(simOut)
+					simMap = indexAPKSimUpdates(updates)
 					applyParsedUpdates(pf, updates)
 				}
 			} else if skipRefresh {
@@ -364,6 +376,7 @@ func collectAPKPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 					}
 				} else {
 					updates := parseAPKUpgradeSimulate(simOut)
+					simMap = indexAPKSimUpdates(updates)
 					applyParsedUpdates(pf, updates)
 				}
 			} else if pf.IndexRefreshError != "" {
@@ -375,6 +388,7 @@ func collectAPKPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 	}
 
 	collectAPKRebootFacts(ctx, env, pf, apkBin)
+	return simMap
 }
 
 func collectAPKRebootFacts(ctx context.Context, env healthEnv, pf *shared.HealthPatchFacts, apkBin string) {
@@ -462,7 +476,11 @@ func firstTrimmedLine(s string) string {
 
 // parseAPTSimulate parses `apt-get -s dist-upgrade` output into package update records.
 func parseAPTSimulate(out string) []shared.HealthPackageUpdate {
-	var updates []shared.HealthPackageUpdate
+	return extractSimUpdates(parseAPTSimulateDetailed(out))
+}
+
+func parseAPTSimulateDetailed(out string) []parsedSimUpdate {
+	var updates []parsedSimUpdate
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "Inst ") {
@@ -483,46 +501,118 @@ func parseAPTSimulate(out string) []shared.HealthPackageUpdate {
 		if candidate == "" {
 			continue
 		}
-		updates = append(updates, shared.HealthPackageUpdate{
-			Name:      name,
-			Current:   current,
-			Candidate: candidate,
-			Security:  aptOriginsContainSecurity(rest),
+		origin, isSecurity := classifyAPTOrigins(rest)
+		updates = append(updates, parsedSimUpdate{
+			Update: shared.HealthPackageUpdate{
+				Name:      name,
+				Current:   current,
+				Candidate: candidate,
+				Security:  isSecurity,
+			},
+			Origin: origin,
 		})
 	}
 	return updates
 }
 
-// aptOriginsContainSecurity inspects the origin list inside an apt Inst line
-// such as "Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64]" or
-// "Debian-Security:12/oldstable-security [arm64]" and returns true if any
-// origin's archive name ends with "-security".
-func aptOriginsContainSecurity(raw string) bool {
+func extractSimUpdates(detailed []parsedSimUpdate) []shared.HealthPackageUpdate {
+	out := make([]shared.HealthPackageUpdate, 0, len(detailed))
+	for _, d := range detailed {
+		out = append(out, d.Update)
+	}
+	return out
+}
+
+func indexParsedSimUpdates(detailed []parsedSimUpdate) map[string]parsedSimUpdate {
+	if len(detailed) == 0 {
+		return nil
+	}
+	out := make(map[string]parsedSimUpdate, len(detailed))
+	for _, d := range detailed {
+		out[d.Update.Name] = d
+	}
+	return out
+}
+
+func indexAPKSimUpdates(updates []shared.HealthPackageUpdate) map[string]parsedSimUpdate {
+	if len(updates) == 0 {
+		return nil
+	}
+	out := make(map[string]parsedSimUpdate, len(updates))
+	for _, u := range updates {
+		out[u.Name] = parsedSimUpdate{
+			Update: u,
+			Origin: "", // apk upgrade --simulate does not emit repo origin metadata.
+		}
+	}
+	return out
+}
+
+func isDistroAPTOrigin(originName string) bool {
+	switch strings.ToLower(strings.TrimSpace(originName)) {
+	case "ubuntu", "ubuntuesm", "ubuntuesmapps", "ubuntuesminfra",
+		"debian", "debian-security", "raspbian":
+		return true
+	}
+	return false
+}
+
+// classifyAPTOrigins inspects the origin list inside an apt Inst line such as:
+//   - "Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64]" -> ("distro", true)
+//   - "Debian-Security:12/oldstable-security [arm64]" -> ("distro", true)
+//   - "Docker:noble [amd64]" -> ("third_party", false)
+//   - "apt.postgresql.org:noble-pgdg [amd64]" -> ("third_party", false)
+// Third-party repositories NEVER receive Security=true, even if an archive ends with "-security".
+func classifyAPTOrigins(raw string) (origin string, security bool) {
 	s := strings.TrimSpace(raw)
 	if idx := strings.LastIndex(s, "["); idx >= 0 {
 		s = strings.TrimSpace(s[:idx])
 	}
 	if s == "" {
-		return false
+		return "", false
 	}
+	hasDistro := false
+	hasDistroSecurity := false
+	hasAnyOrigin := false
 	for _, part := range strings.Split(s, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
 		}
+		hasAnyOrigin = true
+		originName, suitePart, hasColon := strings.Cut(part, ":")
+		distro := hasColon && isDistroAPTOrigin(originName)
+		if distro {
+			hasDistro = true
+		}
 		archive := part
-		if slash := strings.LastIndex(part, "/"); slash >= 0 {
-			archive = part[slash+1:]
+		if hasColon {
+			archive = suitePart
+		}
+		if slash := strings.LastIndex(archive, "/"); slash >= 0 {
+			archive = archive[slash+1:]
 		}
 		archive = strings.TrimSpace(archive)
 		if fields := strings.Fields(archive); len(fields) > 0 {
 			archive = fields[0]
 		}
-		if strings.HasSuffix(strings.ToLower(archive), "-security") {
-			return true
+		if distro && strings.HasSuffix(strings.ToLower(archive), "-security") {
+			hasDistroSecurity = true
 		}
 	}
-	return false
+	if hasDistro {
+		return shared.PackageOriginDistro, hasDistroSecurity
+	}
+	if hasAnyOrigin {
+		return shared.PackageOriginThirdParty, false
+	}
+	return "", false
+}
+
+// aptOriginsContainSecurity is kept as a helper wrapper over classifyAPTOrigins.
+func aptOriginsContainSecurity(raw string) bool {
+	_, sec := classifyAPTOrigins(raw)
+	return sec
 }
 
 // parseAPKUpgradeSimulate parses `apk upgrade --simulate` output for both

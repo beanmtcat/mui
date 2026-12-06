@@ -12,6 +12,10 @@ const (
 	// and POST /agent/health.
 	HealthMinAgentVersion = "0.6.37"
 
+	// PinnedSingBoxVersion is the panel's pinned sing-box release version
+	// (kept in sync with deploy/build-agent.sh and deploy/Agent.Dockerfile).
+	PinnedSingBoxVersion = "1.14.4"
+
 	// MaxHealthReportBytes caps POST /agent/health request payloads at 256 KiB.
 	MaxHealthReportBytes = 256 << 10
 
@@ -38,6 +42,7 @@ const (
 	HealthCategorySSH      = "ssh"
 	HealthCategoryAccount  = "account"
 	HealthCategoryExposure = "exposure"
+	HealthCategoryApp      = "app"
 	HealthCategorySystem   = "system"
 
 	HealthBaselineLoginUser = "login_user"
@@ -46,7 +51,47 @@ const (
 	SSHKeyFileIssueOversized  = "oversized"
 	SSHKeyFileIssueReadError  = "read_error"
 	SSHKeyFileIssueNotRegular = "not_regular"
+
+	PackageOriginDistro     = "distro"
+	PackageOriginThirdParty = "third_party"
+
+	ListenerOwnerPackage   = "package"
+	ListenerOwnerContainer = "container"
+	ListenerOwnerPanel     = "panel"
+	ListenerOwnerNone      = "none"
+	ListenerOwnerUnknown   = "unknown"
+
+	RedisAuthNone     = "noauth"
+	RedisAuthRequired = "auth_required"
+	RedisAuthUnknown  = "unknown"
 )
+
+// DockerAllowedVersionEnvVars lists the ONLY container/image environment
+// variable names permitted to leave a host during health.scan. Any other
+// environment variable name or value (e.g. database passwords) is ignored and
+// discarded on both the Agent and the panel.
+var DockerAllowedVersionEnvVars = []string{
+	"PG_VERSION",
+	"NGINX_VERSION",
+	"REDIS_VERSION",
+	"MYSQL_VERSION",
+	"MARIADB_VERSION",
+	"MONGO_VERSION",
+	"HAPROXY_VERSION",
+	"CADDY_VERSION",
+	"HTTPD_VERSION",
+}
+
+// IsAllowedDockerVersionEnv reports whether name is one of the allowlisted
+// Docker software-version environment variables.
+func IsAllowedDockerVersionEnv(name string) bool {
+	for _, k := range DockerAllowedVersionEnvVars {
+		if k == name {
+			return true
+		}
+	}
+	return false
+}
 
 var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]`)
 
@@ -233,6 +278,107 @@ type HealthSystemFacts struct {
 	TimeDetail       string `json:"timeDetail,omitempty"`
 }
 
+// HealthPackageVersion records one installed package from the Agent's watched
+// software list together with its candidate update (captured before Updates truncation).
+type HealthPackageVersion struct {
+	Name              string `json:"name"`
+	Version           string `json:"version"`
+	Candidate         string `json:"candidate,omitempty"`
+	CandidateSecurity bool   `json:"candidateSecurity,omitempty"`
+	Origin            string `json:"origin,omitempty"` // distro | third_party | ""
+}
+
+// HealthListenerProcess records package/container/panel ownership facts for one
+// non-loopback listening process without ever executing the binary.
+type HealthListenerProcess struct {
+	Path    string `json:"path,omitempty"`
+	Process string `json:"process,omitempty"`
+	Ports   []int  `json:"ports,omitempty"`
+	Owner   string `json:"owner"`             // package | container | panel | none | unknown
+	Package string `json:"package,omitempty"` // populated when Owner == "package"
+	Deleted bool   `json:"deleted,omitempty"`
+}
+
+// HealthRedisProbe records the unauthenticated PING probe outcome for one Redis listener.
+type HealthRedisProbe struct {
+	Port          int    `json:"port"`
+	ConnectAddr   string `json:"connectAddr"`
+	ListenAddr    string `json:"listenAddr"`
+	ContainerName string `json:"containerName,omitempty"`
+	Result        string `json:"result"` // noauth | auth_required | unknown
+}
+
+// HealthAppsFacts holds watched OS package versions, panel forwarder version,
+// non-loopback listener ownership, and Redis no-auth probe results.
+type HealthAppsFacts struct {
+	PackagesChecked    bool                    `json:"packagesChecked,omitempty"`
+	Packages           []HealthPackageVersion  `json:"packages,omitempty"`
+	ForwardVersion     string                  `json:"forwardVersion,omitempty"`
+	ListenersChecked   bool                    `json:"listenersChecked,omitempty"`
+	Listeners          []HealthListenerProcess `json:"listeners,omitempty"`
+	ListenersTruncated bool                    `json:"listenersTruncated,omitempty"`
+	RedisProbes        []HealthRedisProbe      `json:"redisProbes,omitempty"`
+}
+
+// HealthDockerPort describes one published container port binding on the host.
+type HealthDockerPort struct {
+	HostIP        string `json:"hostIp,omitempty"`
+	HostPort      int    `json:"hostPort"`
+	ContainerPort int    `json:"containerPort"`
+	Proto         string `json:"proto,omitempty"` // tcp | udp
+}
+
+// HealthDockerMount describes one container mount point.
+type HealthDockerMount struct {
+	Source      string `json:"source,omitempty"`
+	Destination string `json:"destination,omitempty"`
+	RW          bool   `json:"rw,omitempty"`
+	Type        string `json:"type,omitempty"`
+}
+
+// HealthDockerContainer holds read-only facts collected for one running Docker container.
+type HealthDockerContainer struct {
+	ID              string              `json:"id,omitempty"`
+	Name            string              `json:"name"`
+	Image           string              `json:"image"`
+	ImageID         string              `json:"imageId,omitempty"`
+	RepoTags        []string            `json:"repoTags,omitempty"`
+	RepoDigests     []string            `json:"repoDigests,omitempty"`
+	ImageCreatedAt  *time.Time          `json:"imageCreatedAt,omitempty"`
+	ImageOS         string              `json:"imageOs,omitempty"`
+	ImageArch       string              `json:"imageArch,omitempty"`
+	ImageVariant    string              `json:"imageVariant,omitempty"`
+	Privileged      bool                `json:"privileged,omitempty"`
+	NetworkMode     string              `json:"networkMode,omitempty"`
+	Ports           []HealthDockerPort  `json:"ports,omitempty"`
+	Mounts          []HealthDockerMount `json:"mounts,omitempty"`
+	MountsTruncated bool                `json:"mountsTruncated,omitempty"`
+	VersionEnv      map[string]string   `json:"versionEnv,omitempty"`
+	InspectError    string              `json:"inspectError,omitempty"`
+}
+
+// HealthDockerFacts holds read-only facts collected from the local Docker Engine socket.
+type HealthDockerFacts struct {
+	DockerPresent       bool                    `json:"dockerPresent"`
+	Version             string                  `json:"version,omitempty"`
+	Containers          []HealthDockerContainer `json:"containers,omitempty"`
+	ContainersTruncated bool                    `json:"containersTruncated,omitempty"`
+	TotalContainers     int                     `json:"totalContainers,omitempty"`
+}
+
+// HealthSoftwareVersion describes one row in the per-server Software Versions table.
+type HealthSoftwareVersion struct {
+	Name              string `json:"name"`
+	Package           string `json:"package,omitempty"`
+	Source            string `json:"source"`
+	SourceKind        string `json:"sourceKind,omitempty"`
+	CurrentVersion    string `json:"currentVersion"`
+	CandidateVersion  string `json:"candidateVersion,omitempty"`
+	CandidateSecurity bool   `json:"candidateSecurity,omitempty"`
+	CandidatePinned   bool   `json:"candidatePinned,omitempty"`
+	Note              string `json:"note,omitempty"`
+}
+
 // HealthFacts is the raw, read-only factual snapshot collected on a server.
 // Evaluation and grading happen exclusively on the panel.
 type HealthFacts struct {
@@ -246,6 +392,8 @@ type HealthFacts struct {
 	Accounts   *HealthAccountFacts  `json:"accounts,omitempty"`
 	Exposure   *HealthExposureFacts `json:"exposure,omitempty"`
 	System     *HealthSystemFacts   `json:"system,omitempty"`
+	Apps       *HealthAppsFacts     `json:"apps,omitempty"`
+	Docker     *HealthDockerFacts   `json:"docker,omitempty"`
 	Errors     map[string]string    `json:"errors,omitempty"`
 }
 
@@ -418,19 +566,20 @@ type HealthOverviewResponse struct {
 
 // ServerHealthReport is returned by GET /api/servers/{id}/health.
 type ServerHealthReport struct {
-	ServerID          string              `json:"serverId"`
-	Supported         bool                `json:"supported"`
-	UnsupportedReason string              `json:"unsupportedReason,omitempty"`
-	MinAgentVersion   string              `json:"minAgentVersion"`
-	OSFamily          string              `json:"osFamily,omitempty"`
-	OSPretty          string              `json:"osPretty,omitempty"`
-	Grade             string              `json:"grade"`
-	Counts            HealthCounts        `json:"counts"`
-	IncompleteReason  string              `json:"incompleteReason,omitempty"`
-	ScannedAt         *time.Time          `json:"scannedAt,omitempty"`
-	AgentVersion      string              `json:"agentVersion,omitempty"`
-	Checks            []HealthCheckResult `json:"checks"`
-	Errors            map[string]string   `json:"errors,omitempty"`
-	ActiveScan        *HealthScanRef      `json:"activeScan,omitempty"`
-	LastFailedScan    *HealthScanRef      `json:"lastFailedScan,omitempty"`
+	ServerID          string                  `json:"serverId"`
+	Supported         bool                    `json:"supported"`
+	UnsupportedReason string                  `json:"unsupportedReason,omitempty"`
+	MinAgentVersion   string                  `json:"minAgentVersion"`
+	OSFamily          string                  `json:"osFamily,omitempty"`
+	OSPretty          string                  `json:"osPretty,omitempty"`
+	Grade             string                  `json:"grade"`
+	Counts            HealthCounts            `json:"counts"`
+	IncompleteReason  string                  `json:"incompleteReason,omitempty"`
+	ScannedAt         *time.Time              `json:"scannedAt,omitempty"`
+	AgentVersion      string                  `json:"agentVersion,omitempty"`
+	Checks            []HealthCheckResult     `json:"checks"`
+	SoftwareVersions  []HealthSoftwareVersion `json:"softwareVersions,omitempty"`
+	Errors            map[string]string       `json:"errors,omitempty"`
+	ActiveScan        *HealthScanRef          `json:"activeScan,omitempty"`
+	LastFailedScan    *HealthScanRef          `json:"lastFailedScan,omitempty"`
 }

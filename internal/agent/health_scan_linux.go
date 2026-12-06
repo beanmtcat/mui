@@ -102,6 +102,29 @@ func (e *linuxHealthEnv) IsOpenRC() bool {
 	return openRC()
 }
 
+func (e *linuxHealthEnv) ReadLink(path string) (string, error) {
+	return os.Readlink(path)
+}
+
+func (e *linuxHealthEnv) SelfExePath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
+		return resolved
+	}
+	return exe
+}
+
+func (e *linuxHealthEnv) FindDockerSocket() string {
+	return findDockerSocketOS()
+}
+
+func (e *linuxHealthEnv) ProbeRedis(ctx context.Context, addr string, port int) string {
+	return probeRedisTCP(ctx, addr, port)
+}
+
 func (e *linuxHealthEnv) RunningProcesses() ([]string, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {

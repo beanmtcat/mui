@@ -73,6 +73,10 @@ type healthEnv interface {
 	CheckProcLock(path string) (bool, error)
 	IsOpenRC() bool
 	RunningProcesses() ([]string, error)
+	ReadLink(path string) (string, error)
+	SelfExePath() string
+	FindDockerSocket() string
+	ProbeRedis(ctx context.Context, addr string, port int) string
 }
 
 func collectHealthFacts(parent context.Context, env healthEnv) shared.HealthFacts {
@@ -119,14 +123,21 @@ func collectHealthFactsWithOptions(parent context.Context, env healthEnv, opts *
 	// 3b. SSH authorized public keys audit (root + login accounts).
 	collectSSHKeyFacts(env, &facts, sshdGlobalOut, passwdRaw, passwdOK, recordErr)
 
-	// 4. Exposure (UFW verbose + non-loopback TCP listeners).
-	collectExposureFacts(ctx, env, &facts, recordErr)
+	// 4. Exposure (UFW verbose + TCP listeners; returns all TCP listeners for Redis probing).
+	allTCPListeners := collectExposureFacts(ctx, env, &facts, recordErr)
 
 	// 5. System basics (time synchronization).
 	collectSystemFacts(ctx, env, &facts, recordErr)
 
-	// 6. OS patch status, reboot state, auto-updates, and index freshness.
-	collectPatchFactsWithOptions(ctx, env, &facts, opts, recordErr)
+	// 6. OS patch status, reboot state, auto-updates, and index freshness
+	// (returns pre-truncation simulated updates for watched system packages).
+	simUpdates := collectPatchFactsWithOptions(ctx, env, &facts, opts, recordErr)
+
+	// 7. Docker read-only facts (via local Unix socket allowlist, no CLI).
+	collectDockerFacts(ctx, env, &facts, recordErr)
+
+	// 8. Watched system packages, panel components, non-loopback listener ownership, and Redis no-auth probe.
+	collectAppsFacts(ctx, env, &facts, allTCPListeners, simUpdates, recordErr)
 
 	if len(facts.Errors) == 0 {
 		facts.Errors = nil
@@ -248,7 +259,7 @@ func collectSudoersFacts(env healthEnv, acct *shared.HealthAccountFacts, recordE
 	acct.SudoNoPasswd = rules
 }
 
-func collectExposureFacts(ctx context.Context, env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) {
+func collectExposureFacts(ctx context.Context, env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) []shared.IDSListenPort {
 	exp := &shared.HealthExposureFacts{}
 	facts.Exposure = exp
 
@@ -278,31 +289,32 @@ func collectExposureFacts(ctx context.Context, env healthEnv, facts *shared.Heal
 		out, err := env.Run(ctx, ssBin, "-H", "-lntp")
 		if err != nil {
 			recordErr("listeners", err)
-		} else {
-			listeners := parseNonLoopbackTCPListeners(out)
-			if len(listeners) > healthMaxListeners {
-				listeners = listeners[:healthMaxListeners]
-			}
-			exp.ListenersChecked = true
-			exp.Listeners = listeners
+			return nil
 		}
-		return
+		listeners := parseNonLoopbackTCPListeners(out)
+		if len(listeners) > healthMaxListeners {
+			listeners = listeners[:healthMaxListeners]
+		}
+		exp.ListenersChecked = true
+		exp.Listeners = listeners
+		return parseAllSSTCPListeners(out)
 	}
 	if netstatBin, err := env.LookPath("netstat"); err == nil {
 		out, err := env.Run(ctx, netstatBin, "-lntp")
 		if err != nil {
 			recordErr("listeners", err)
-		} else {
-			listeners := parseNetstatTCPListeners(out)
-			if len(listeners) > healthMaxListeners {
-				listeners = listeners[:healthMaxListeners]
-			}
-			exp.ListenersChecked = true
-			exp.Listeners = listeners
+			return nil
 		}
-		return
+		listeners := parseNetstatTCPListeners(out)
+		if len(listeners) > healthMaxListeners {
+			listeners = listeners[:healthMaxListeners]
+		}
+		exp.ListenersChecked = true
+		exp.Listeners = listeners
+		return parseAllNetstatTCPListeners(out)
 	}
 	recordErr("listeners", errors.New("未找到 ss 或 netstat 命令"))
+	return nil
 }
 
 func collectSystemFacts(ctx context.Context, env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) {
@@ -1035,6 +1047,92 @@ func trimHealthUpload(upload *shared.HealthScanUpload, maxBytes int) {
 		upload.Facts.SSH.Keys.Keys = upload.Facts.SSH.Keys.Keys[:100]
 		upload.Facts.SSH.Keys.Truncated = true
 	}
+	if encodedLen() <= maxBytes {
+		return
+	}
+	// Phase B2-1 payload trimming order:
+	//   1. Trim container mounts (setting MountsTruncated per container);
+	//   2. Trim container count (setting ContainersTruncated);
+	//   3. Trim unmanaged/unknown listener processes (setting ListenersTruncated).
+	if upload.Facts.Docker != nil && len(upload.Facts.Docker.Containers) > 0 {
+		// Step 1a: cap mounts per container to 10 (keeping sensitive mounts first).
+		for i := range upload.Facts.Docker.Containers {
+			c := &upload.Facts.Docker.Containers[i]
+			if len(c.Mounts) > 10 {
+				c.Mounts = trimContainerMountsKeepingSensitive(c.Mounts, 10)
+				c.MountsTruncated = true
+			}
+		}
+		if encodedLen() <= maxBytes {
+			return
+		}
+		// Step 1b: drop mounts completely if still over cap.
+		for i := range upload.Facts.Docker.Containers {
+			c := &upload.Facts.Docker.Containers[i]
+			if len(c.Mounts) > 0 {
+				c.Mounts = nil
+				c.MountsTruncated = true
+			}
+		}
+		if encodedLen() <= maxBytes {
+			return
+		}
+		// Step 2: trim container count until within cap (preserving TotalContainers).
+		if upload.Facts.Docker.TotalContainers < len(upload.Facts.Docker.Containers) {
+			upload.Facts.Docker.TotalContainers = len(upload.Facts.Docker.Containers)
+		}
+		for len(upload.Facts.Docker.Containers) > 0 && encodedLen() > maxBytes {
+			next := len(upload.Facts.Docker.Containers) / 2
+			upload.Facts.Docker.Containers = upload.Facts.Docker.Containers[:next]
+			upload.Facts.Docker.ContainersTruncated = true
+		}
+		if encodedLen() <= maxBytes {
+			return
+		}
+	}
+	// Step 3: trim listener processes until within cap.
+	if upload.Facts.Apps != nil && len(upload.Facts.Apps.Listeners) > 0 {
+		for len(upload.Facts.Apps.Listeners) > 0 && encodedLen() > maxBytes {
+			next := len(upload.Facts.Apps.Listeners) / 2
+			upload.Facts.Apps.Listeners = upload.Facts.Apps.Listeners[:next]
+			upload.Facts.Apps.ListenersTruncated = true
+		}
+	}
+}
+
+func trimContainerMountsKeepingSensitive(mounts []shared.HealthDockerMount, limit int) []shared.HealthDockerMount {
+	if len(mounts) <= limit {
+		return mounts
+	}
+	isImportant := func(m shared.HealthDockerMount) bool {
+		src := filepath.Clean(m.Source)
+		dst := filepath.Clean(m.Destination)
+		if strings.HasSuffix(src, "/docker.sock") || strings.HasSuffix(dst, "/docker.sock") {
+			return true
+		}
+		if m.RW && (src == "/" || src == "/etc" || src == "/root") {
+			return true
+		}
+		return false
+	}
+	out := make([]shared.HealthDockerMount, 0, limit)
+	rest := make([]shared.HealthDockerMount, 0, len(mounts))
+	for _, m := range mounts {
+		if isImportant(m) {
+			if len(out) < limit {
+				out = append(out, m)
+			}
+		} else {
+			rest = append(rest, m)
+		}
+	}
+	for _, m := range rest {
+		if len(out) >= limit {
+			break
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 // Keep unused import check happy if netip isn't referenced directly.

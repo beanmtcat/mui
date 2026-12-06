@@ -422,8 +422,12 @@ type fakeHealthEnv struct {
 	stateDir   string
 	now        time.Time
 	kernelRel  string
-	openRC     bool
-	procs      []string
+	openRC       bool
+	procs        []string
+	links        map[string]string
+	selfExe      string
+	dockerSocket string
+	probeRedis   func(ctx context.Context, addr string, port int) string
 }
 
 type fakeHealthRunCall struct {
@@ -564,6 +568,22 @@ func (f *fakeHealthEnv) CheckProcLock(path string) (bool, error) {
 func (f *fakeHealthEnv) IsOpenRC() bool { return f.openRC }
 func (f *fakeHealthEnv) RunningProcesses() ([]string, error) {
 	return f.procs, nil
+}
+func (f *fakeHealthEnv) ReadLink(path string) (string, error) {
+	if target, ok := f.links[path]; ok {
+		return target, nil
+	}
+	return "", fs.ErrNotExist
+}
+func (f *fakeHealthEnv) SelfExePath() string { return f.selfExe }
+func (f *fakeHealthEnv) FindDockerSocket() string {
+	return f.dockerSocket
+}
+func (f *fakeHealthEnv) ProbeRedis(ctx context.Context, addr string, port int) string {
+	if f.probeRedis != nil {
+		return f.probeRedis(ctx, addr, port)
+	}
+	return probeRedisTCP(ctx, addr, port)
 }
 
 func TestCollectHealthFactsCommandErrorsAndAlpine(t *testing.T) {
