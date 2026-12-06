@@ -44,7 +44,10 @@ var builtInOSEOLTable = map[string]osEOLEntry{
 	"alpine:3.23":  {Label: "Alpine Linux 3.23", EOL: time.Date(2027, 11, 1, 0, 0, 0, 0, time.UTC), Note: "main 仓库支持"},
 }
 
-var safePkgNameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.+:_-]*$`)
+var (
+	safePkgNameRe   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.+:_-]*$`)
+	safeShellPathRe = regexp.MustCompile(`^[a-zA-Z0-9/_.,:@+-]+$`)
+)
 
 func agentUpgradeRequiredSummary() string {
 	return fmt.Sprintf("需要升级 Agent 到 %s 以上", shared.HealthMinAgentVersion)
@@ -646,6 +649,41 @@ func evalPatchIndex(facts shared.HealthFacts, ctx healthEvalContext) shared.Heal
 	return res
 }
 
+func sshKeysAuditIncomplete(kf *shared.HealthSSHKeysFacts) bool {
+	if kf == nil {
+		return false
+	}
+	return kf.Truncated || kf.IncompleteFilesTruncated || len(kf.IncompleteFiles) > 0
+}
+
+func sshKeyFileIssueOrder(reason string) int {
+	switch reason {
+	case shared.SSHKeyFileIssueOversized:
+		return 0
+	case shared.SSHKeyFileIssueNotRegular:
+		return 1
+	default:
+		return 2
+	}
+}
+
+func formatSSHKeyFileIssueLabel(issue shared.HealthSSHKeyFileIssue) string {
+	switch issue.Reason {
+	case shared.SSHKeyFileIssueOversized:
+		if issue.Size > 0 {
+			return fmt.Sprintf("超过 64 KB（%d 字节）", issue.Size)
+		}
+		return "超过 64 KB"
+	case shared.SSHKeyFileIssueNotRegular:
+		return "不是普通文件"
+	default:
+		if issue.Error != "" {
+			return "读取出错（" + issue.Error + "）"
+		}
+		return "读取出错"
+	}
+}
+
 // ssh.keys
 func evalSSHKeys(facts shared.HealthFacts, ctx healthEvalContext) (shared.HealthCheckResult, []string) {
 	res := shared.HealthCheckResult{
@@ -742,15 +780,125 @@ func evalSSHKeys(facts shared.HealthFacts, ctx healthEvalContext) (shared.Health
 		return strings.Compare(a.Fingerprint, b.Fingerprint)
 	})
 
+	incompleteFiles := append([]shared.HealthSSHKeyFileIssue(nil), kf.IncompleteFiles...)
+	slices.SortFunc(incompleteFiles, func(a, b shared.HealthSSHKeyFileIssue) int {
+		pa := sshKeyFileIssueOrder(a.Reason)
+		pb := sshKeyFileIssueOrder(b.Reason)
+		if pa != pb {
+			return pa - pb
+		}
+		if a.User != b.User {
+			return strings.Compare(a.User, b.User)
+		}
+		return strings.Compare(a.Path, b.Path)
+	})
+
+	var oversizedPaths []string
+	for _, f := range incompleteFiles {
+		if f.Reason == shared.SSHKeyFileIssueOversized && f.Path != "" {
+			oversizedPaths = append(oversizedPaths, f.Path)
+		}
+	}
+
+	totalKeys := kf.TotalKeys
+	if totalKeys < len(kf.Keys) {
+		totalKeys = len(kf.Keys)
+	}
+	incomplete := sshKeysAuditIncomplete(kf)
+
 	cmdNote := ""
 	if kf.HasAuthorizedKeysCommand {
 		cmdNote = "（另有 AuthorizedKeysCommand，未纳入审计）"
 	}
 
-	if len(findings) > 0 {
+	buildActual := func() string {
+		var parts []string
+		if kf.Truncated {
+			parts = append(parts, fmt.Sprintf("共 %d 把，只审计了 %d 把", totalKeys, len(kf.Keys)))
+		} else {
+			parts = append(parts, fmt.Sprintf("共审计 %d 把授权公钥", len(kf.Keys)))
+		}
+		if len(findings) > 0 {
+			parts = append(parts, fmt.Sprintf("异常公钥 %d 把", len(findings)))
+		}
+		if len(incompleteFiles) > 0 {
+			var fileParts []string
+			limit := len(incompleteFiles)
+			if limit > 5 {
+				limit = 5
+			}
+			for _, f := range incompleteFiles[:limit] {
+				fileParts = append(fileParts, fmt.Sprintf("%s:%s（%s）", f.User, f.Path, formatSSHKeyFileIssueLabel(f)))
+			}
+			desc := "未完整审计文件：" + strings.Join(fileParts, "、")
+			if len(incompleteFiles) > limit || kf.IncompleteFilesTruncated {
+				if kf.IncompleteFilesTruncated {
+					desc += fmt.Sprintf(" 等（列表已截断，仅保留前 %d 项）", len(incompleteFiles))
+				} else {
+					desc += fmt.Sprintf(" 等共 %d 个", len(incompleteFiles))
+				}
+			}
+			parts = append(parts, desc)
+		}
+		if kf.UsedDefaultPaths {
+			parts = append(parts, "sshd -T 不可用，按默认路径 .ssh/authorized_keys 审计")
+		}
+		if kf.HasAuthorizedKeysCommand {
+			parts = append(parts, "另有 AuthorizedKeysCommand，未纳入审计")
+		}
+		return strings.Join(parts, "；")
+	}
+
+	if len(findings) > 0 || incomplete {
 		res.Status = shared.HealthStatusFail
 		res.SSHKeys = findings
+		res.SSHKeyIncompleteFiles = incompleteFiles
+		res.SSHKeyIncompleteFilesTruncated = kf.IncompleteFilesTruncated
+		res.SSHKeysTotal = totalKeys
+		res.SSHKeysTruncated = kf.Truncated
+		res.Actual = buildActual()
+
+		incompleteClause := ""
+		if incomplete {
+			var detailParts []string
+			if len(oversizedPaths) == 1 {
+				detailParts = append(detailParts, fmt.Sprintf("%s 超过 64 KB，正常的 authorized_keys 不会这么大，可能被人为填充用来隐藏公钥", oversizedPaths[0]))
+			} else if len(oversizedPaths) > 1 {
+				detailParts = append(detailParts, fmt.Sprintf("%s 等 %d 个文件超过 64 KB，正常的 authorized_keys 不会这么大，可能被人为填充用来隐藏公钥", oversizedPaths[0], len(oversizedPaths)))
+			}
+			if kf.Truncated {
+				detailParts = append(detailParts, fmt.Sprintf("共 %d 把，只审计了 %d 把", totalKeys, len(kf.Keys)))
+			} else if len(oversizedPaths) == 0 && len(incompleteFiles) > 0 {
+				detailParts = append(detailParts, fmt.Sprintf("%d 个文件未完整读取", len(incompleteFiles)))
+			}
+			if len(detailParts) > 0 {
+				incompleteClause = "授权公钥未能完整审计：" + strings.Join(detailParts, "；")
+			} else {
+				incompleteClause = "授权公钥未能完整审计"
+			}
+		}
+
 		switch {
+		case untrustedCount > 0 && incomplete:
+			res.Severity = shared.HealthSeverityHigh
+			preview := untrustedBriefs
+			if len(preview) > 2 {
+				preview = append(preview[:2], fmt.Sprintf("等 %d 把", untrustedCount))
+			}
+			summary := fmt.Sprintf("发现 %d 把基线外授权公钥（%s），且%s", untrustedCount, strings.Join(preview, "、"), incompleteClause)
+			if weakCount > 0 {
+				summary += fmt.Sprintf("；另有 %d 把弱算法公钥", weakCount)
+			}
+			res.Summary = summary + cmdNote
+			res.Risk = "同时检测到基线外未授权公钥与未完整审计文件或数量截断：攻击者可能已植入后门公钥，或通过填充超大文件/海量公钥隐藏更多后门。"
+		case incomplete:
+			res.Severity = shared.HealthSeverityMedium
+			summary := incompleteClause
+			if weakCount > 0 {
+				summary += fmt.Sprintf("；另有 %d 把弱算法公钥", weakCount)
+			}
+			res.Summary = summary + cmdNote
+			res.Risk = "未能完整审计 authorized_keys 时，超出 64 KB、读取失败或被截断的部分可能隐藏未授权后门公钥；完成完整审计前不会建立公钥基线。"
 		case untrustedCount > 0 && weakCount > 0:
 			res.Severity = shared.HealthSeverityHigh
 			preview := untrustedBriefs
@@ -773,13 +921,26 @@ func evalSSHKeys(facts shared.HealthFacts, ctx healthEvalContext) (shared.Health
 			res.Risk = "DSA（ssh-dss）和小于 2048 位的 RSA 密钥强度不足，建议替换为 Ed25519 或至少 3072 位 RSA 公钥。"
 		}
 
-		res.Actual = fmt.Sprintf("共审计 %d 把授权公钥，异常 %d 把", len(kf.Keys), len(findings))
-		if kf.HasAuthorizedKeysCommand {
-			res.Actual += "；另有 AuthorizedKeysCommand，未纳入审计"
+		if incomplete {
+			targetPath := "/root/.ssh/authorized_keys"
+			for _, f := range incompleteFiles {
+				if safeShellPathRe.MatchString(f.Path) {
+					targetPath = f.Path
+					break
+				}
+			}
+			res.Remediation = &shared.HealthRemediation{
+				Debian: fmt.Sprintf("sudo ls -l %s && sudo wc -c %s && sudo ssh-keygen -lf %s   # 人工检查后精简文件，清理多余注释、非法内容或未授权公钥行，切勿使用自动删除脚本", targetPath, targetPath, targetPath),
+				Alpine: fmt.Sprintf("ls -l %s && wc -c %s && ssh-keygen -lf %s   # 人工检查后精简文件，清理多余注释、非法内容或未授权公钥行，切勿使用自动删除脚本", targetPath, targetPath, targetPath),
+			}
+		} else {
+			res.Remediation = &shared.HealthRemediation{
+				Debian: "sudo ssh-keygen -lf /root/.ssh/authorized_keys   # 其他用户请检查对应家目录的 .ssh/authorized_keys；核对指纹后用 sudo nano / vi 手动删除对应公钥行，切勿使用自动删除脚本",
+				Alpine: "ssh-keygen -lf /root/.ssh/authorized_keys   # 其他用户请检查对应家目录的 .ssh/authorized_keys；核对指纹后用 vi 手动删除对应公钥行，切勿使用自动删除脚本",
+			}
 		}
-		res.Remediation = &shared.HealthRemediation{
-			Debian: "sudo ssh-keygen -lf /root/.ssh/authorized_keys   # 其他用户请检查对应家目录的 .ssh/authorized_keys；核对指纹后用 sudo nano / vi 手动删除对应公钥行，切勿使用自动删除脚本",
-			Alpine: "ssh-keygen -lf /root/.ssh/authorized_keys   # 其他用户请检查对应家目录的 .ssh/authorized_keys；核对指纹后用 vi 手动删除对应公钥行，切勿使用自动删除脚本",
+		if incomplete {
+			return res, nil
 		}
 		return res, baselineValues
 	}
@@ -791,10 +952,7 @@ func evalSSHKeys(facts shared.HealthFacts, ctx healthEvalContext) (shared.Health
 	} else {
 		res.Summary = fmt.Sprintf("授权公钥均在基线内且算法安全（共 %d 把）%s", len(kf.Keys), cmdNote)
 	}
-	res.Actual = fmt.Sprintf("共审计 %d 把授权公钥", len(kf.Keys))
-	if kf.HasAuthorizedKeysCommand {
-		res.Actual += "；另有 AuthorizedKeysCommand，未纳入审计"
-	}
+	res.Actual = buildActual()
 	return res, baselineValues
 }
 

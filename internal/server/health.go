@@ -740,7 +740,7 @@ func (a *App) agentHealth(w http.ResponseWriter, r *http.Request) {
 			Values: currentLoginUsers,
 		})
 	}
-	if !sshKeyBaselineInitialized && in.Facts.SSH != nil && in.Facts.SSH.Keys != nil && in.Facts.SSH.Keys.Checked && in.Facts.Errors["ssh_keys"] == "" {
+	if !sshKeyBaselineInitialized && in.Facts.SSH != nil && in.Facts.SSH.Keys != nil && in.Facts.SSH.Keys.Checked && in.Facts.Errors["ssh_keys"] == "" && !sshKeysAuditIncomplete(in.Facts.SSH.Keys) {
 		initBaselines = append(initBaselines, healthBaselineInit{
 			Kind:   shared.HealthBaselineSSHKey,
 			Values: currentSSHKeys,
@@ -779,8 +779,14 @@ func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
 			kf.AuthorizedKeysFiles[i] = shared.SanitizeHealthField(kf.AuthorizedKeysFiles[i], 256)
 		}
 		if len(kf.Keys) > 500 {
+			if kf.TotalKeys < len(kf.Keys) {
+				kf.TotalKeys = len(kf.Keys)
+			}
 			kf.Keys = kf.Keys[:500]
 			kf.Truncated = true
+		}
+		if kf.TotalKeys < len(kf.Keys) {
+			kf.TotalKeys = len(kf.Keys)
 		}
 		for i := range kf.Keys {
 			k := &kf.Keys[i]
@@ -793,6 +799,29 @@ func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
 			}
 			for j := range k.Options {
 				k.Options[j] = shared.SanitizeHealthField(k.Options[j], 32)
+			}
+		}
+		if len(kf.IncompleteFiles) > 50 {
+			kf.IncompleteFiles = kf.IncompleteFiles[:50]
+			kf.IncompleteFilesTruncated = true
+		}
+		for i := range kf.IncompleteFiles {
+			item := &kf.IncompleteFiles[i]
+			item.User = shared.SanitizeHealthField(item.User, 64)
+			item.Path = shared.SanitizeHealthField(item.Path, 256)
+			switch item.Reason {
+			case shared.SSHKeyFileIssueOversized:
+				if item.Size < 0 {
+					item.Size = 0
+				}
+				item.Error = ""
+			case shared.SSHKeyFileIssueNotRegular:
+				item.Size = 0
+				item.Error = ""
+			default:
+				item.Reason = shared.SSHKeyFileIssueReadError
+				item.Size = 0
+				item.Error = shared.SanitizeHealthField(item.Error, 64)
 			}
 		}
 	}

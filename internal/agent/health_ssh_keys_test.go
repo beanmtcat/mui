@@ -6,11 +6,14 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -235,3 +238,254 @@ func TestCollectSSHKeysSymlinkToShadowNeverLeaksContent(t *testing.T) {
 		}
 	}
 }
+
+func makeTestEd25519Line(t *testing.T, comment string) (line, fingerprint string) {
+	t.Helper()
+	pubRaw, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ed25519: %v", err)
+	}
+	pub, err := ssh.NewPublicKey(pubRaw)
+	if err != nil {
+		t.Fatalf("ssh.NewPublicKey: %v", err)
+	}
+	line = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))) + " " + comment
+	return line, ssh.FingerprintSHA256(pub)
+}
+
+func TestCollectSSHKeysIncompleteFilesAndTruncation(t *testing.T) {
+	t.Run("70KB padded file hides trailing key and records oversized", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "root-home")
+		sshDir := filepath.Join(home, ".ssh")
+		if err := os.MkdirAll(sshDir, 0700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		firstLine, firstFP := makeTestEd25519Line(t, "visible-before-64k")
+		hiddenLine, hiddenFP := makeTestEd25519Line(t, "hidden-after-64k")
+
+		// Build >70 KB file: 1 visible key at top + 66 KB comment padding + 1 hidden key at end.
+		var buf strings.Builder
+		buf.WriteString(firstLine + "\n")
+		padLine := "#" + strings.Repeat("A", 126) + "\n" // 128 bytes/line
+		for buf.Len() < 66*1024 {
+			buf.WriteString(padLine)
+		}
+		buf.WriteString(hiddenLine + "\n")
+		// Pad past 70 KB total.
+		for buf.Len() < 70*1024 {
+			buf.WriteString(padLine)
+		}
+
+		authPath := filepath.Join(sshDir, "authorized_keys")
+		if err := os.WriteFile(authPath, []byte(buf.String()), 0600); err != nil {
+			t.Fatalf("write oversized authorized_keys: %v", err)
+		}
+
+		env := &fakeHealthEnv{useRealFS: true}
+		passwdRaw := "root:x:0:0:root:" + home + ":/bin/bash\n"
+		facts := shared.HealthFacts{Errors: map[string]string{}}
+		collectSSHKeyFacts(env, &facts, "authorizedkeysfile .ssh/authorized_keys\n", passwdRaw, true, func(k string, err error) {
+			facts.Errors[k] = err.Error()
+		})
+
+		kf := facts.SSH.Keys
+		if kf.UsedDefaultPaths {
+			t.Fatalf("expected UsedDefaultPaths=false when sshd -T had authorizedkeysfile")
+		}
+		if len(kf.IncompleteFiles) != 1 {
+			t.Fatalf("want 1 incomplete file, got %+v", kf.IncompleteFiles)
+		}
+		inc := kf.IncompleteFiles[0]
+		if inc.User != "root" || inc.Path != authPath || inc.Reason != shared.SSHKeyFileIssueOversized || inc.Size < 70*1024 || inc.Error != "" {
+			t.Fatalf("unexpected oversized issue: %+v", inc)
+		}
+
+		// Visible key within first 64 KB is reported; trailing key past 66 KB is NOT.
+		foundVisible := false
+		for _, k := range kf.Keys {
+			if k.Fingerprint == firstFP {
+				foundVisible = true
+			}
+			if k.Fingerprint == hiddenFP {
+				t.Fatalf("trailing key beyond 64 KB should NOT have been parsed")
+			}
+		}
+		if !foundVisible {
+			t.Fatalf("expected key inside first 64 KB to still be parsed and reported")
+		}
+	})
+
+	t.Run("unreadable file records read_error without leaking file content", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "ops-home")
+		sshDir := filepath.Join(home, ".ssh")
+		if err := os.MkdirAll(sshDir, 0700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		authPath := filepath.Join(sshDir, "authorized_keys")
+		secretPayload := "SECRET_CONTENT_MUST_NOT_LEAK_998877\n"
+		if err := os.WriteFile(authPath, []byte(secretPayload), 0000); err != nil {
+			t.Fatalf("write 0000 file: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(authPath, 0600) })
+
+		env := &fakeHealthEnv{useRealFS: true}
+		if os.Geteuid() == 0 {
+			// Root bypasses mode 0000; simulate EACCES explicitly.
+			env.keyReads = map[string]healthKeyFileRead{
+				authPath: {ErrorKind: "permission denied"},
+			}
+		}
+		passwdRaw := "ops:x:1000:1000:Ops:" + home + ":/bin/bash\n"
+		facts := shared.HealthFacts{Errors: map[string]string{}}
+		collectSSHKeyFacts(env, &facts, "authorizedkeysfile .ssh/authorized_keys\n", passwdRaw, true, func(k string, err error) {
+			facts.Errors[k] = err.Error()
+		})
+
+		kf := facts.SSH.Keys
+		if len(kf.IncompleteFiles) != 1 {
+			t.Fatalf("want 1 read_error entry, got %+v", kf.IncompleteFiles)
+		}
+		inc := kf.IncompleteFiles[0]
+		if inc.User != "ops" || inc.Path != authPath || inc.Reason != shared.SSHKeyFileIssueReadError || inc.Size != 0 || inc.Error == "" {
+			t.Fatalf("unexpected read_error issue: %+v", inc)
+		}
+		raw, _ := json.Marshal(facts)
+		if strings.Contains(string(raw), "SECRET_CONTENT_MUST_NOT_LEAK") {
+			t.Fatalf("file content leaked into upload: %s", string(raw))
+		}
+	})
+
+	t.Run("directory, symlink-to-directory, and FIFO record not_regular without blocking", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "u-home")
+		sshDir := filepath.Join(home, ".ssh")
+		if err := os.MkdirAll(sshDir, 0700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		dirAsFile := filepath.Join(sshDir, "authorized_keys")
+		if err := os.Mkdir(dirAsFile, 0700); err != nil {
+			t.Fatalf("mkdir authorized_keys: %v", err)
+		}
+		fifoPath := filepath.Join(sshDir, "authorized_keys2")
+		if err := syscall.Mkfifo(fifoPath, 0600); err != nil {
+			t.Fatalf("mkfifo: %v", err)
+		}
+		symDirTarget := filepath.Join(tmp, "some-dir")
+		if err := os.Mkdir(symDirTarget, 0700); err != nil {
+			t.Fatalf("mkdir target: %v", err)
+		}
+		symPath := filepath.Join(sshDir, "authorized_keys3")
+		if err := os.Symlink(symDirTarget, symPath); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+
+		env := &fakeHealthEnv{useRealFS: true}
+		passwdRaw := "alice:x:1001:1001:Alice:" + home + ":/bin/bash\n"
+		facts := shared.HealthFacts{Errors: map[string]string{}}
+
+		done := make(chan struct{})
+		go func() {
+			collectSSHKeyFacts(env, &facts, "authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2 .ssh/authorized_keys3\n", passwdRaw, true, func(k string, err error) {
+				facts.Errors[k] = err.Error()
+			})
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("collectSSHKeyFacts blocked on FIFO!")
+		}
+
+		kf := facts.SSH.Keys
+		if len(kf.IncompleteFiles) != 3 {
+			t.Fatalf("want 3 not_regular issues (dir, fifo, symlink->dir), got %+v", kf.IncompleteFiles)
+		}
+		for _, inc := range kf.IncompleteFiles {
+			if inc.Reason != shared.SSHKeyFileIssueNotRegular || inc.Size != 0 || inc.Error != "" {
+				t.Fatalf("expected not_regular with zero size/error, got %+v", inc)
+			}
+		}
+	})
+
+	t.Run("600 keys reports 500, Truncated=true, TotalKeys=600, and still traverses remaining files", func(t *testing.T) {
+		var u1File1, u1File2, u2File1 strings.Builder
+		for i := 0; i < 300; i++ {
+			line, _ := makeTestEd25519Line(t, fmt.Sprintf("u1-a-%d", i))
+			u1File1.WriteString(line + "\n")
+		}
+		for i := 0; i < 250; i++ {
+			line, _ := makeTestEd25519Line(t, fmt.Sprintf("u1-b-%d", i))
+			u1File2.WriteString(line + "\n")
+		}
+		for i := 0; i < 50; i++ {
+			line, _ := makeTestEd25519Line(t, fmt.Sprintf("u2-%d", i))
+			u2File1.WriteString(line + "\n")
+		}
+
+		env := &fakeHealthEnv{
+			files: map[string]string{
+				"/home/u1/.ssh/authorized_keys":  u1File1.String(),
+				"/home/u1/.ssh/authorized_keys2": u1File2.String(),
+				"/home/u2/.ssh/authorized_keys":  u2File1.String(),
+			},
+			keyReads: map[string]healthKeyFileRead{
+				// Second file for u2 is oversized: must still be visited after hitting 500 keys!
+				"/home/u2/.ssh/authorized_keys2": {
+					Data:      []byte("# padded\n"),
+					Size:      72000,
+					Oversized: true,
+				},
+			},
+		}
+		passwdRaw := "u1:x:1001:1001::/home/u1:/bin/bash\nu2:x:1002:1002::/home/u2:/bin/bash\n"
+		facts := shared.HealthFacts{Errors: map[string]string{}}
+		collectSSHKeyFacts(env, &facts, "", passwdRaw, true, func(k string, err error) {
+			facts.Errors[k] = err.Error()
+		})
+
+		kf := facts.SSH.Keys
+		if !kf.UsedDefaultPaths {
+			t.Fatalf("expected UsedDefaultPaths=true when sshd -T output empty")
+		}
+		if len(kf.Keys) != 500 {
+			t.Fatalf("want 500 keys reported, got %d", len(kf.Keys))
+		}
+		if !kf.Truncated || kf.TotalKeys != 600 {
+			t.Fatalf("want Truncated=true TotalKeys=600, got Truncated=%v TotalKeys=%d", kf.Truncated, kf.TotalKeys)
+		}
+		if len(kf.IncompleteFiles) != 1 || kf.IncompleteFiles[0].User != "u2" || kf.IncompleteFiles[0].Reason != shared.SSHKeyFileIssueOversized {
+			t.Fatalf("expected u2 oversized file still discovered past 500 keys, got %+v", kf.IncompleteFiles)
+		}
+	})
+
+	t.Run("missing file (ENOENT) and non-directory parent (ENOTDIR) record nothing", func(t *testing.T) {
+		tmp := t.TempDir()
+		homeMissing := filepath.Join(tmp, "missing-home")
+		if err := os.MkdirAll(homeMissing, 0700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		homeNotDir := filepath.Join(tmp, "notdir-home")
+		if err := os.MkdirAll(homeNotDir, 0700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		// Make ~/.ssh a regular file so ~/.ssh/authorized_keys returns ENOTDIR.
+		if err := os.WriteFile(filepath.Join(homeNotDir, ".ssh"), []byte("not a dir"), 0600); err != nil {
+			t.Fatalf("write .ssh file: %v", err)
+		}
+
+		env := &fakeHealthEnv{useRealFS: true}
+		passwdRaw := "u1:x:1001:1001::" + homeMissing + ":/bin/bash\nu2:x:1002:1002::" + homeNotDir + ":/bin/bash\n"
+		facts := shared.HealthFacts{Errors: map[string]string{}}
+		collectSSHKeyFacts(env, &facts, "authorizedkeysfile .ssh/authorized_keys\n", passwdRaw, true, func(k string, err error) {
+			facts.Errors[k] = err.Error()
+		})
+
+		kf := facts.SSH.Keys
+		if len(kf.IncompleteFiles) != 0 || len(kf.Keys) != 0 || kf.Truncated {
+			t.Fatalf("expected clean empty audit on ENOENT/ENOTDIR, got %+v", kf)
+		}
+	})
+}
+

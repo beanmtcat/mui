@@ -74,6 +74,10 @@ func (e *linuxHealthEnv) ReadRegularFileLimit(path string, maxBytes int64) ([]by
 	return io.ReadAll(io.LimitReader(f, maxBytes))
 }
 
+func (e *linuxHealthEnv) ReadAuthorizedKeyFile(path string, maxBytes int64) healthKeyFileRead {
+	return readAuthorizedKeyFileOS(path, maxBytes)
+}
+
 // CheckPOSIXLock tests with F_GETLK whether another process holds a conflicting
 // POSIX lock on path (e.g. /var/lib/dpkg/lock-frontend) without ever acquiring
 // a lock itself.

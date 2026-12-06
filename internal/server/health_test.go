@@ -651,4 +651,146 @@ func TestBaselineStateMigrationBackfillsExistingLoginUsers(t *testing.T) {
 	}
 }
 
+func TestSSHKeyIncompleteFirstScanDelaysBaselineUntilComplete(t *testing.T) {
+	p := newTestMui(t)
+	srv := shared.Server{
+		ID: ID(), Name: "srv-oversized-keys", Status: "online", ManagementMode: "online",
+		AgentVersion: "0.6.37", FirewallMode: "ufw",
+	}
+	token := "oversized-agent-token"
+	if _, err := p.store.DB.Exec(`INSERT INTO mui_servers(id,data,revision,agent_hash,agent_signs) VALUES($1,$2,$3,$4,1)`, srv.ID, Marshal(srv), 1, Hash(token)); err != nil {
+		t.Fatalf("insert server: %v", err)
+	}
+
+	refreshed := time.Now().UTC().Add(-time.Hour)
+	submitKeys := func(nonce string, kf *shared.HealthSSHKeysFacts) shared.ServerHealthReport {
+		t.Helper()
+		code, body := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/scan", nil)
+		if code != 202 {
+			t.Fatalf("queue scan: %d %s", code, body)
+		}
+		job, err := p.store.ClaimJob(srv.ID, true)
+		if err != nil || job == nil {
+			t.Fatalf("claim job: job=%+v err=%v", job, err)
+		}
+		facts := shared.HealthFacts{
+			OSFamily:  "ubuntu",
+			OSID:      "ubuntu",
+			OSVersion: "24.04",
+			SSH: &shared.HealthSSHFacts{
+				Installed: true,
+				Global: map[string]string{
+					"permitemptypasswords":         "no",
+					"passwordauthentication":       "no",
+					"kbdinteractiveauthentication": "no",
+					"ciphers":                      "chacha20-poly1305@openssh.com",
+					"kexalgorithms":                "curve25519-sha256",
+					"macs":                         "hmac-sha2-256-etm@openssh.com",
+					"maxauthtries":                 "4",
+				},
+				Root: map[string]string{
+					"permitrootlogin":              "prohibit-password",
+					"passwordauthentication":       "no",
+					"kbdinteractiveauthentication": "no",
+				},
+				Keys: kf,
+			},
+			Patches: &shared.HealthPatchFacts{
+				PackageManager:               "apt",
+				IndexRefreshedAt:             &refreshed,
+				Simulated:                    true,
+				RebootChecked:                true,
+				RunningKernel:                "6.8.0-51-generic",
+				LatestInstalledKernel:        "6.8.0-51-generic",
+				AutoUpdateChecked:            true,
+				UnattendedUpgradesInstalled:  true,
+				APTPeriodicUnattendedUpgrade: "1",
+				APTDailyUpgradeTimerState:    "enabled",
+			},
+			Accounts: &shared.HealthAccountFacts{
+				PasswdRead:       true,
+				ShadowRead:       true,
+				SudoersChecked:   true,
+				SudoersInstalled: true,
+				Users:            []shared.HealthPasswdUser{{Name: "root", UID: 0, Shell: "/bin/bash", IsRoot: true}},
+			},
+			Exposure: &shared.HealthExposureFacts{
+				UFWInstalled:       true,
+				UFWStatus:          "active",
+				UFWDefaultIncoming: "deny",
+				ListenersChecked:   true,
+			},
+			System: &shared.HealthSystemFacts{
+				TimeSyncMethod:   "timedatectl",
+				TimeSynchronized: boolPtr(true),
+			},
+		}
+		raw, _ := json.Marshal(shared.HealthScanUpload{
+			JobID:        job.ID,
+			FencingToken: job.FencingToken,
+			ScannedAt:    time.Now().UTC(),
+			AgentVersion: "0.6.37",
+			Facts:        facts,
+		})
+		req := httptest.NewRequest("POST", "/agent/health", bytes.NewReader(raw))
+		signHealthAgentRequest(req, srv.ID, token, raw, nonce)
+		w := httptest.NewRecorder()
+		p.handler.ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Fatalf("POST /agent/health: want 200, got %d %s", w.Code, w.Body.String())
+		}
+		code, detailBody := healthAPICall(p, "GET", "/api/servers/"+srv.ID+"/health", nil)
+		if code != 200 {
+			t.Fatalf("GET health: %d %s", code, detailBody)
+		}
+		var rep shared.ServerHealthReport
+		if err := json.Unmarshal([]byte(detailBody), &rep); err != nil {
+			t.Fatalf("decode report: %v", err)
+		}
+		return rep
+	}
+
+	k1 := shared.HealthAuthorizedKey{User: "root", Type: "ssh-ed25519", Fingerprint: "SHA256:LegitKey1", Comment: "admin"}
+	k2 := shared.HealthAuthorizedKey{User: "root", Type: "ssh-ed25519", Fingerprint: "SHA256:BackdoorKey2", Comment: "evil"}
+
+	// Scan 1: oversized authorized_keys -> must fail MEDIUM and NOT initialize ssh_key baseline.
+	rep1 := submitKeys("00000000000000000000000000000031", &shared.HealthSSHKeysFacts{
+		Checked: true,
+		Keys:    []shared.HealthAuthorizedKey{k1},
+		IncompleteFiles: []shared.HealthSSHKeyFileIssue{
+			{User: "root", Path: "/root/.ssh/authorized_keys", Reason: shared.SSHKeyFileIssueOversized, Size: 71680},
+		},
+	})
+	if rep1.Grade != shared.HealthGradeMedium {
+		t.Fatalf("scan 1 oversized want grade=medium, got %q", rep1.Grade)
+	}
+	initAfter1, err := p.store.LoadHealthBaselineState(srv.ID, shared.HealthBaselineSSHKey)
+	if err != nil || initAfter1 {
+		t.Fatalf("scan 1 incomplete audit MUST NOT initialize ssh_key baseline, got initialized=%v err=%v", initAfter1, err)
+	}
+
+	// Scan 2: file cleaned up, complete audit succeeds -> establishes ssh_key baseline now.
+	rep2 := submitKeys("00000000000000000000000000000032", &shared.HealthSSHKeysFacts{
+		Checked: true,
+		Keys:    []shared.HealthAuthorizedKey{k1},
+	})
+	if rep2.Grade != shared.HealthGradeGood {
+		t.Fatalf("scan 2 complete audit want grade=good, got %q", rep2.Grade)
+	}
+	initAfter2, err := p.store.LoadHealthBaselineState(srv.ID, shared.HealthBaselineSSHKey)
+	if err != nil || !initAfter2 {
+		t.Fatalf("scan 2 complete audit should initialize ssh_key baseline, got initialized=%v err=%v", initAfter2, err)
+	}
+
+	// Scan 3: a second key appears -> flagged HIGH against baseline established in scan 2.
+	rep3 := submitKeys("00000000000000000000000000000033", &shared.HealthSSHKeysFacts{
+		Checked: true,
+		Keys:    []shared.HealthAuthorizedKey{k1, k2},
+	})
+	if rep3.Grade != shared.HealthGradeHigh {
+		t.Fatalf("scan 3 new key want grade=high, got %q", rep3.Grade)
+	}
+}
+
+
 

@@ -412,6 +412,8 @@ type fakeHealthEnv struct {
 	runs       map[string]struct{ out string; err error }
 	runCalls   []fakeHealthRunCall
 	files      map[string]string
+	keyReads   map[string]healthKeyFileRead
+	useRealFS  bool
 	modTimes   map[string]time.Time
 	dirs       map[string][]string
 	exists     map[string]bool
@@ -472,6 +474,30 @@ func (f *fakeHealthEnv) ReadRegularFileLimit(path string, maxBytes int64) ([]byt
 		return b[:maxBytes], nil
 	}
 	return b, nil
+}
+
+func (f *fakeHealthEnv) ReadAuthorizedKeyFile(path string, maxBytes int64) healthKeyFileRead {
+	if r, ok := f.keyReads[path]; ok {
+		return r
+	}
+	if f.useRealFS {
+		return readAuthorizedKeyFileOS(path, maxBytes)
+	}
+	s, ok := f.files[path]
+	if !ok {
+		return healthKeyFileRead{Missing: true}
+	}
+	b := []byte(s)
+	size := int64(len(b))
+	oversized := maxBytes > 0 && size > maxBytes
+	if oversized {
+		b = b[:maxBytes]
+	}
+	return healthKeyFileRead{
+		Data:      b,
+		Size:      size,
+		Oversized: oversized,
+	}
 }
 
 func (f *fakeHealthEnv) ReadDir(path string) ([]string, error) {

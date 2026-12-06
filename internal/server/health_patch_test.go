@@ -374,3 +374,152 @@ func TestHealthRuleSSHKeys(t *testing.T) {
 		t.Fatalf("expected untrusted sorted before weak: %+v", r4.SSHKeys)
 	}
 }
+
+func TestHealthRuleSSHKeysIncompleteAuditsAndDefaultPaths(t *testing.T) {
+	goodKey := shared.HealthAuthorizedKey{User: "root", Type: "ssh-ed25519", Fingerprint: "SHA256:GoodKey"}
+	backdoorKey := shared.HealthAuthorizedKey{User: "root", Type: "ssh-ed25519", Fingerprint: "SHA256:BackdoorKey"}
+
+	t.Run("oversized fails medium with explicit callout and inspection remediation", func(t *testing.T) {
+		r, baseVals := evalSSHKeys(shared.HealthFacts{
+			SSH: &shared.HealthSSHFacts{
+				Keys: &shared.HealthSSHKeysFacts{
+					Checked: true,
+					Keys:    []shared.HealthAuthorizedKey{goodKey},
+					IncompleteFiles: []shared.HealthSSHKeyFileIssue{
+						{User: "root", Path: "/root/.ssh/authorized_keys", Reason: shared.SSHKeyFileIssueOversized, Size: 71680},
+					},
+				},
+			},
+		}, healthEvalContext{SSHKeyBaselineInitialized: false})
+		if r.Status != shared.HealthStatusFail || r.Severity != shared.HealthSeverityMedium {
+			t.Fatalf("oversized want fail/medium, got status=%q sev=%q", r.Status, r.Severity)
+		}
+		if baseVals != nil {
+			t.Fatalf("incomplete audit must not return baseline values, got %v", baseVals)
+		}
+		if !strings.Contains(r.Summary, "授权公钥未能完整审计") {
+			t.Fatalf("summary missing incomplete notice: %q", r.Summary)
+		}
+		if !strings.Contains(r.Summary, "/root/.ssh/authorized_keys 超过 64 KB，正常的 authorized_keys 不会这么大，可能被人为填充用来隐藏公钥") {
+			t.Fatalf("summary missing oversized callout: %q", r.Summary)
+		}
+		if len(r.SSHKeyIncompleteFiles) != 1 || r.SSHKeyIncompleteFiles[0].Size != 71680 {
+			t.Fatalf("expected incomplete files attached to result: %+v", r.SSHKeyIncompleteFiles)
+		}
+		if r.Remediation == nil || !strings.Contains(r.Remediation.Debian, "ls -l /root/.ssh/authorized_keys") || !strings.Contains(r.Remediation.Debian, "wc -c /root/.ssh/authorized_keys") || !strings.Contains(r.Remediation.Debian, "ssh-keygen -lf /root/.ssh/authorized_keys") {
+			t.Fatalf("unexpected incomplete remediation: %+v", r.Remediation)
+		}
+		if strings.Contains(r.Remediation.Debian, "sed -i") || strings.Contains(r.Remediation.Debian, "truncate") {
+			t.Fatalf("remediation must not auto-delete: %+v", r.Remediation)
+		}
+	})
+
+	t.Run("read_error fails medium", func(t *testing.T) {
+		r, _ := evalSSHKeys(shared.HealthFacts{
+			SSH: &shared.HealthSSHFacts{
+				Keys: &shared.HealthSSHKeysFacts{
+					Checked: true,
+					IncompleteFiles: []shared.HealthSSHKeyFileIssue{
+						{User: "ops", Path: "/home/ops/.ssh/authorized_keys", Reason: shared.SSHKeyFileIssueReadError, Error: "permission denied"},
+					},
+				},
+			},
+		}, healthEvalContext{SSHKeyBaselineInitialized: true})
+		if r.Status != shared.HealthStatusFail || r.Severity != shared.HealthSeverityMedium {
+			t.Fatalf("read_error want fail/medium, got %+v", r)
+		}
+		if !strings.Contains(r.Summary, "授权公钥未能完整审计") || !strings.Contains(r.Actual, "permission denied") {
+			t.Fatalf("unexpected read_error summary/actual: %q / %q", r.Summary, r.Actual)
+		}
+	})
+
+	t.Run("truncated key count fails medium and states total", func(t *testing.T) {
+		r, _ := evalSSHKeys(shared.HealthFacts{
+			SSH: &shared.HealthSSHFacts{
+				Keys: &shared.HealthSSHKeysFacts{
+					Checked:   true,
+					Keys:      []shared.HealthAuthorizedKey{goodKey},
+					TotalKeys: 600,
+					Truncated: true,
+				},
+			},
+		}, healthEvalContext{
+			SSHKeyBaselineInitialized: true,
+			SSHKeyBaseline:            map[string]bool{"root:SHA256:GoodKey": true},
+		})
+		if r.Status != shared.HealthStatusFail || r.Severity != shared.HealthSeverityMedium {
+			t.Fatalf("truncated want fail/medium, got %+v", r)
+		}
+		if !strings.Contains(r.Summary, "授权公钥未能完整审计") || !strings.Contains(r.Summary, "共 600 把") {
+			t.Fatalf("truncated summary must report total keys: %q", r.Summary)
+		}
+		if !r.SSHKeysTruncated || r.SSHKeysTotal != 600 {
+			t.Fatalf("expected structured truncation fields, got total=%d truncated=%v", r.SSHKeysTotal, r.SSHKeysTruncated)
+		}
+	})
+
+	t.Run("incomplete plus untrusted key escalates to high and lists both", func(t *testing.T) {
+		r, _ := evalSSHKeys(shared.HealthFacts{
+			SSH: &shared.HealthSSHFacts{
+				Keys: &shared.HealthSSHKeysFacts{
+					Checked: true,
+					Keys:    []shared.HealthAuthorizedKey{goodKey, backdoorKey},
+					IncompleteFiles: []shared.HealthSSHKeyFileIssue{
+						{User: "root", Path: "/root/.ssh/authorized_keys", Reason: shared.SSHKeyFileIssueOversized, Size: 70000},
+					},
+				},
+			},
+		}, healthEvalContext{
+			SSHKeyBaselineInitialized: true,
+			SSHKeyBaseline:            map[string]bool{"root:SHA256:GoodKey": true},
+		})
+		if r.Status != shared.HealthStatusFail || r.Severity != shared.HealthSeverityHigh {
+			t.Fatalf("untrusted + oversized must escalate to high, got status=%q sev=%q", r.Status, r.Severity)
+		}
+		if !strings.Contains(r.Summary, "SHA256:BackdoorKey") || !strings.Contains(r.Summary, "授权公钥未能完整审计") {
+			t.Fatalf("summary must list both untrusted key and incomplete audit: %q", r.Summary)
+		}
+		if len(r.SSHKeys) != 1 || len(r.SSHKeyIncompleteFiles) != 1 {
+			t.Fatalf("expected both findings and incomplete files attached: keys=%+v files=%+v", r.SSHKeys, r.SSHKeyIncompleteFiles)
+		}
+	})
+
+	t.Run("default paths note appears in actual without changing pass status", func(t *testing.T) {
+		r, _ := evalSSHKeys(shared.HealthFacts{
+			SSH: &shared.HealthSSHFacts{
+				Keys: &shared.HealthSSHKeysFacts{
+					Checked:          true,
+					UsedDefaultPaths: true,
+					Keys:             []shared.HealthAuthorizedKey{goodKey},
+				},
+			},
+		}, healthEvalContext{
+			SSHKeyBaselineInitialized: true,
+			SSHKeyBaseline:            map[string]bool{"root:SHA256:GoodKey": true},
+		})
+		if r.Status != shared.HealthStatusPass {
+			t.Fatalf("default paths note should not affect pass status, got %+v", r)
+		}
+		if !strings.Contains(r.Actual, "sshd -T 不可用，按默认路径 .ssh/authorized_keys 审计") {
+			t.Fatalf("actual missing default paths note: %q", r.Actual)
+		}
+	})
+
+	t.Run("legacy Phase B payload without new fields keeps original behavior", func(t *testing.T) {
+		r, _ := evalSSHKeys(shared.HealthFacts{
+			SSH: &shared.HealthSSHFacts{
+				Keys: &shared.HealthSSHKeysFacts{
+					Checked: true,
+					Keys:    []shared.HealthAuthorizedKey{goodKey},
+				},
+			},
+		}, healthEvalContext{
+			SSHKeyBaselineInitialized: true,
+			SSHKeyBaseline:            map[string]bool{"root:SHA256:GoodKey": true},
+		})
+		if r.Status != shared.HealthStatusPass || strings.Contains(r.Actual, "默认路径") {
+			t.Fatalf("legacy payload behavior changed unexpectedly: %+v", r)
+		}
+	})
+}
+

@@ -6,6 +6,7 @@ import {
   type HealthCounts,
   type HealthGrade,
   type HealthPackageUpdate,
+  type HealthSSHKeyFileIssue,
   type HealthSSHKeyFinding,
   type Operation,
   type ServerHealthReport,
@@ -196,6 +197,82 @@ function SSHKeysBlock({ keys }: { keys: HealthSSHKeyFinding[] }) {
           );
         })}
       </ul>
+    </div>
+  );
+}
+
+function formatFileBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+function SSHIncompleteFilesBlock({
+  files,
+  filesTruncated,
+  keysTotal,
+  keysTruncated,
+}: {
+  files: HealthSSHKeyFileIssue[];
+  filesTruncated?: boolean;
+  keysTotal?: number;
+  keysTruncated?: boolean;
+}) {
+  const reasonMeta = (reason: string) => {
+    if (reason === "oversized") return { label: "超过 64 KB", cls: "pill bad healthMiniPill" };
+    if (reason === "not_regular") return { label: "非普通文件", cls: "pill warn healthMiniPill" };
+    return { label: "读取失败", cls: "pill orange healthMiniPill" };
+  };
+
+  return (
+    <div className="healthDetailListBlock">
+      <div className="healthDetailListHead">
+        <span className="healthFieldLabel">未完整审计</span>
+        <span className="hint">
+          {files.length > 0 && `共 ${files.length} 个文件${filesTruncated ? "（已截断）" : ""}`}
+          {files.length > 0 && keysTruncated ? " · " : ""}
+          {keysTruncated && `公钥共 ${keysTotal ?? 500} 把，仅审计前 500 把`}
+        </span>
+      </div>
+      {files.length > 0 && (
+        <ul className="healthKeyList">
+          {files.map((item) => {
+            const meta = reasonMeta(item.reason);
+            const isOversized = item.reason === "oversized";
+            return (
+              <li
+                key={`${item.user}:${item.path}:${item.reason}`}
+                className={isOversized ? "healthIncompleteFileRow isOversized" : "healthIncompleteFileRow"}
+              >
+                <div className="healthKeyHead">
+                  <span className={meta.cls}>{meta.label}</span>
+                  <strong className="healthKeyUser">{item.user}</strong>
+                  {isOversized && typeof item.size === "number" && item.size > 0 && (
+                    <span className="mono healthFileSize">
+                      {formatFileBytes(item.size)}（{item.size.toLocaleString()} B）
+                    </span>
+                  )}
+                </div>
+                <code className="mono healthKeyFp">{item.path}</code>
+                {isOversized && (
+                  <span className="healthOversizedWarn">
+                    正常的 authorized_keys 不会超过 64 KB，可能被人为填充用来隐藏公钥。
+                  </span>
+                )}
+                {item.reason === "read_error" && (
+                  <span className="hint">
+                    {item.error ? `错误类型：${item.error}` : "无法读取该文件"}
+                  </span>
+                )}
+                {item.reason === "not_regular" && (
+                  <span className="hint">路径指向目录、FIFO 或其他非普通文件，已跳过读取。</span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </div>
   );
 }
@@ -517,6 +594,14 @@ export default function ServerHealthTab({
                           )}
                           {check.sshKeys && check.sshKeys.length > 0 && (
                             <SSHKeysBlock keys={check.sshKeys} />
+                          )}
+                          {((check.sshKeyIncompleteFiles && check.sshKeyIncompleteFiles.length > 0) || check.sshKeysTruncated) && (
+                            <SSHIncompleteFilesBlock
+                              files={check.sshKeyIncompleteFiles || []}
+                              filesTruncated={check.sshKeyIncompleteFilesTruncated}
+                              keysTotal={check.sshKeysTotal}
+                              keysTruncated={check.sshKeysTruncated}
+                            />
                           )}
                           {check.id === "sys.agent_version" && check.canUpgrade ? (
                             <div className="healthUpgradeAction">

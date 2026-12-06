@@ -42,6 +42,10 @@ const (
 
 	HealthBaselineLoginUser = "login_user"
 	HealthBaselineSSHKey    = "ssh_key"
+
+	SSHKeyFileIssueOversized  = "oversized"
+	SSHKeyFileIssueReadError  = "read_error"
+	SSHKeyFileIssueNotRegular = "not_regular"
 )
 
 var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]`)
@@ -111,13 +115,27 @@ type HealthAuthorizedKey struct {
 	Options     []string `json:"options,omitempty"`
 }
 
+// HealthSSHKeyFileIssue records one authorized_keys path that could not be
+// audited completely (exceeded 64 KiB, read error, or non-regular file).
+type HealthSSHKeyFileIssue struct {
+	User   string `json:"user"`
+	Path   string `json:"path"`
+	Reason string `json:"reason"`          // oversized | read_error | not_regular
+	Size   int64  `json:"size,omitempty"`  // populated only when Reason == "oversized"
+	Error  string `json:"error,omitempty"` // sanitized error kind only (never file contents)
+}
+
 // HealthSSHKeysFacts holds sanitized authorized_keys audit facts collected by the helper.
 type HealthSSHKeysFacts struct {
-	Checked                  bool                  `json:"checked"`
-	AuthorizedKeysFiles      []string              `json:"authorizedKeysFiles,omitempty"`
-	HasAuthorizedKeysCommand bool                  `json:"hasAuthorizedKeysCommand,omitempty"`
-	Keys                     []HealthAuthorizedKey `json:"keys,omitempty"`
-	Truncated                bool                  `json:"truncated,omitempty"`
+	Checked                  bool                    `json:"checked"`
+	AuthorizedKeysFiles      []string                `json:"authorizedKeysFiles,omitempty"`
+	UsedDefaultPaths         bool                    `json:"usedDefaultPaths,omitempty"`
+	HasAuthorizedKeysCommand bool                    `json:"hasAuthorizedKeysCommand,omitempty"`
+	Keys                     []HealthAuthorizedKey   `json:"keys,omitempty"`
+	TotalKeys                int                     `json:"totalKeys,omitempty"`
+	Truncated                bool                    `json:"truncated,omitempty"`
+	IncompleteFiles          []HealthSSHKeyFileIssue `json:"incompleteFiles,omitempty"`
+	IncompleteFilesTruncated bool                    `json:"incompleteFilesTruncated,omitempty"`
 }
 
 // HealthSSHFacts holds effective sshd -T key/value pairs and authorized key
@@ -287,8 +305,12 @@ type HealthCheckResult struct {
 	Packages      []HealthPackageUpdate `json:"packages,omitempty"`
 	PackagesTotal int                   `json:"packagesTotal,omitempty"`
 	RebootDays    *int                  `json:"rebootDays,omitempty"`
-	SSHKeys       []HealthSSHKeyFinding `json:"sshKeys,omitempty"`
-	FirstFailedAt *time.Time            `json:"firstFailedAt,omitempty"`
+	SSHKeys                        []HealthSSHKeyFinding   `json:"sshKeys,omitempty"`
+	SSHKeyIncompleteFiles          []HealthSSHKeyFileIssue `json:"sshKeyIncompleteFiles,omitempty"`
+	SSHKeyIncompleteFilesTruncated bool                    `json:"sshKeyIncompleteFilesTruncated,omitempty"`
+	SSHKeysTotal                   int                     `json:"sshKeysTotal,omitempty"`
+	SSHKeysTruncated               bool                    `json:"sshKeysTruncated,omitempty"`
+	FirstFailedAt                  *time.Time              `json:"firstFailedAt,omitempty"`
 }
 
 // HealthScanRef describes an in-flight or most recently failed health.scan job.

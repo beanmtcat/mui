@@ -14,8 +14,21 @@ import (
 const (
 	healthMaxAuthorizedKeyFileBytes = 64 * 1024
 	healthMaxAuthorizedKeys         = 500
+	healthMaxIncompleteKeyFiles     = 50
 	healthMaxKeyCommentRunes        = 64
+	healthMaxKeyPathRunes           = 256
 )
+
+// healthKeyFileRead describes the outcome of opening, fstat'ing, and reading
+// up to 64 KiB of one authorized_keys candidate path.
+type healthKeyFileRead struct {
+	Data       []byte
+	Size       int64
+	Oversized  bool
+	Missing    bool
+	NotRegular bool
+	ErrorKind  string
+}
 
 var defaultAuthorizedKeysFiles = []string{
 	".ssh/authorized_keys",
@@ -177,6 +190,7 @@ func collectSSHKeyFacts(env healthEnv, facts *shared.HealthFacts, sshdGlobalOut,
 	patterns, foundPatterns := parseSSHDAuthorizedKeysFile(sshdGlobalOut)
 	if !foundPatterns {
 		patterns = append([]string(nil), defaultAuthorizedKeysFiles...)
+		kf.UsedDefaultPaths = true
 	}
 	kf.AuthorizedKeysFiles = patterns
 	kf.HasAuthorizedKeysCommand = parseSSHDAuthorizedKeysCommand(sshdGlobalOut)
@@ -184,6 +198,24 @@ func collectSSHKeyFacts(env healthEnv, facts *shared.HealthFacts, sshdGlobalOut,
 	if !passwdOK {
 		recordErr("ssh_keys", errMissingPasswdForSSHKeys)
 		return
+	}
+
+	recordIncomplete := func(issue shared.HealthSSHKeyFileIssue) {
+		issue.User = shared.SanitizeHealthField(issue.User, healthMaxNameRunes)
+		issue.Path = shared.SanitizeHealthField(issue.Path, healthMaxKeyPathRunes)
+		if issue.Reason != shared.SSHKeyFileIssueOversized {
+			issue.Size = 0
+		}
+		if issue.Reason == shared.SSHKeyFileIssueReadError {
+			issue.Error = shared.SanitizeHealthField(issue.Error, 64)
+		} else {
+			issue.Error = ""
+		}
+		if len(kf.IncompleteFiles) >= healthMaxIncompleteKeyFiles {
+			kf.IncompleteFilesTruncated = true
+			return
+		}
+		kf.IncompleteFiles = append(kf.IncompleteFiles, issue)
 	}
 
 	accounts := parsePasswdAuditAccounts(passwdRaw)
@@ -197,31 +229,53 @@ func collectSSHKeyFacts(env healthEnv, facts *shared.HealthFacts, sshdGlobalOut,
 			}
 			seenPath[fullPath] = true
 
-			raw, err := env.ReadRegularFileLimit(fullPath, healthMaxAuthorizedKeyFileBytes)
-			if err != nil {
-				// Missing files, broken symlinks, non-regular files, or unreadable
-				// paths are skipped without ever exposing file contents.
+			readRes := env.ReadAuthorizedKeyFile(fullPath, healthMaxAuthorizedKeyFileBytes)
+			if readRes.Missing {
 				continue
 			}
-			parsed := parseAuthorizedKeysContent(acct.Name, raw)
+			if readRes.NotRegular {
+				recordIncomplete(shared.HealthSSHKeyFileIssue{
+					User:   acct.Name,
+					Path:   fullPath,
+					Reason: shared.SSHKeyFileIssueNotRegular,
+				})
+				continue
+			}
+			if readRes.ErrorKind != "" {
+				recordIncomplete(shared.HealthSSHKeyFileIssue{
+					User:   acct.Name,
+					Path:   fullPath,
+					Reason: shared.SSHKeyFileIssueReadError,
+					Error:  readRes.ErrorKind,
+				})
+				continue
+			}
+			if readRes.Oversized {
+				recordIncomplete(shared.HealthSSHKeyFileIssue{
+					User:   acct.Name,
+					Path:   fullPath,
+					Reason: shared.SSHKeyFileIssueOversized,
+					Size:   readRes.Size,
+				})
+			}
+
+			// Always parse the first 64 KiB (even when oversized) and continue
+			// traversing all remaining files past 500 keys so TotalKeys and any
+			// later incomplete files are accurately accounted for.
+			parsed := parseAuthorizedKeysContent(acct.Name, readRes.Data)
 			for _, k := range parsed {
 				dedup := k.User + "\x00" + k.Fingerprint
 				if seenKey[dedup] {
 					continue
 				}
 				seenKey[dedup] = true
-				if len(kf.Keys) >= healthMaxAuthorizedKeys {
+				kf.TotalKeys++
+				if len(kf.Keys) < healthMaxAuthorizedKeys {
+					kf.Keys = append(kf.Keys, k)
+				} else {
 					kf.Truncated = true
-					break
 				}
-				kf.Keys = append(kf.Keys, k)
 			}
-			if kf.Truncated {
-				break
-			}
-		}
-		if kf.Truncated {
-			break
 		}
 	}
 	kf.Checked = true

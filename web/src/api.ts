@@ -225,6 +225,13 @@ export type HealthSSHKeyFinding = {
   issue: "untrusted" | "weak" | "untrusted_and_weak" | string;
   reason?: string;
 };
+export type HealthSSHKeyFileIssue = {
+  user: string;
+  path: string;
+  reason: "oversized" | "read_error" | "not_regular" | string;
+  size?: number;
+  error?: string;
+};
 export type HealthCheckResult = {
   id: string;
   category: "patch" | "ssh" | "account" | "exposure" | "system" | string;
@@ -241,6 +248,10 @@ export type HealthCheckResult = {
   packagesTotal?: number;
   rebootDays?: number;
   sshKeys?: HealthSSHKeyFinding[];
+  sshKeyIncompleteFiles?: HealthSSHKeyFileIssue[];
+  sshKeyIncompleteFilesTruncated?: boolean;
+  sshKeysTotal?: number;
+  sshKeysTruncated?: boolean;
   firstFailedAt?: string;
 };
 export type HealthScanRef = {

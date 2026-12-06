@@ -60,6 +60,7 @@ type healthEnv interface {
 	LookPath(name string) (string, error)
 	ReadFile(path string) ([]byte, error)
 	ReadRegularFileLimit(path string, maxBytes int64) ([]byte, error)
+	ReadAuthorizedKeyFile(path string, maxBytes int64) healthKeyFileRead
 	ReadDir(path string) ([]string, error)
 	StatExists(path string) bool
 	StatModTime(path string) (time.Time, bool)
@@ -1024,6 +1025,9 @@ func trimHealthUpload(upload *shared.HealthScanUpload, maxBytes int) {
 		return
 	}
 	if upload.Facts.SSH != nil && upload.Facts.SSH.Keys != nil && len(upload.Facts.SSH.Keys.Keys) > 100 {
+		if upload.Facts.SSH.Keys.TotalKeys < len(upload.Facts.SSH.Keys.Keys) {
+			upload.Facts.SSH.Keys.TotalKeys = len(upload.Facts.SSH.Keys.Keys)
+		}
 		upload.Facts.SSH.Keys.Keys = upload.Facts.SSH.Keys.Keys[:100]
 		upload.Facts.SSH.Keys.Truncated = true
 	}
