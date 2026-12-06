@@ -391,7 +391,7 @@ func publicServerOnline(s shared.Server, entry latestMonitorSample, hasSample bo
 	if shared.NoAgentManaged(s) {
 		return false
 	}
-	seenOnline := s.LastSeen != nil && now.Sub(*s.LastSeen) <= 90*time.Second
+	seenOnline := agentOnlineAt(s, now)
 	sampleOnline := hasSample && now.Sub(entry.receivedAt) <= 30*time.Second
 	return seenOnline || sampleOnline
 }

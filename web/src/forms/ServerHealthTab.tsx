@@ -693,6 +693,7 @@ export default function ServerHealthTab({
   }, [report?.activeScan, load]);
 
   const startScan = async () => {
+    setLoadError("");
     setTriggering(true);
     try {
       const op = await mutation<Operation>(`/api/servers/${encodeURIComponent(serverId)}/health/scan`, "POST");
@@ -710,7 +711,7 @@ export default function ServerHealthTab({
       void reloadHealth();
       void load(true);
     } catch (e) {
-      setLoadError((e as Error).message);
+      setLoadError((e as Error).message.replace(/^\/api\/[^\s:]+:\s*/, ""));
     } finally {
       setTriggering(false);
     }
@@ -912,6 +913,13 @@ export default function ServerHealthTab({
         <div className="healthNoticeBox" role="status">
           <strong>当前无法发起体检：</strong>
           <span>{report.unsupportedReason || `需要升级 Agent 到 ${report.minAgentVersion} 或更高版本。`}</span>
+        </div>
+      )}
+
+      {report.supported && !report.activeScan && !loadError && (server?.status === "offline" || server?.status === "pending") && (
+        <div className="healthNoticeBox" role="status">
+          <strong>当前无法发起体检：</strong>
+          <span>Agent 离线，暂时无法体检</span>
         </div>
       )}
 

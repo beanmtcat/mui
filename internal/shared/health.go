@@ -398,6 +398,7 @@ type HealthBatchStatus struct {
 	Skipped      int                      `json:"skipped,omitempty"`
 	Running      int                      `json:"running"`
 	Waiting      int                      `json:"waiting"`
+	FailedItems  []HealthBatchSkippedItem `json:"failedItems,omitempty"`
 	SkippedItems []HealthBatchSkippedItem `json:"skippedItems,omitempty"`
 }
 

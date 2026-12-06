@@ -13,9 +13,10 @@ import (
 
 func seedHealthServerAndUpload(t *testing.T, p *testMui, name, agentToken string, facts shared.HealthFacts, scannedAt time.Time, nonce string) shared.Server {
 	t.Helper()
+	seen := p.app.healthClockNow()
 	srv := shared.Server{
 		ID: ID(), Name: name, Status: "online", ManagementMode: "online",
-		AgentVersion: "0.6.37", FirewallMode: "ufw",
+		AgentVersion: "0.6.37", FirewallMode: "ufw", LastSeen: &seen,
 	}
 	if _, err := p.store.DB.Exec(`INSERT INTO mui_servers(id,data,revision) VALUES($1,$2,$3)`, srv.ID, Marshal(srv), srv.Revision); err != nil {
 		t.Fatalf("insert server %s: %v", name, err)
@@ -29,6 +30,13 @@ func seedHealthServerAndUpload(t *testing.T, p *testMui, name, agentToken string
 
 func uploadHealthFactsForServer(t *testing.T, p *testMui, serverID, agentToken string, facts shared.HealthFacts, scannedAt time.Time, nonce string) {
 	t.Helper()
+	if srv, err := p.store.Server(serverID); err == nil {
+		seen := p.app.healthClockNow()
+		srv.LastSeen = &seen
+		if err := p.store.PutServer(srv); err != nil {
+			t.Fatalf("refresh lastSeen %s: %v", serverID, err)
+		}
+	}
 	code, body := healthAPICall(p, "POST", "/api/servers/"+serverID+"/health/scan", nil)
 	if code != 202 && code != 200 {
 		t.Fatalf("queue scan %s: want 202/200, got %d %s", serverID, code, body)
@@ -310,6 +318,10 @@ func TestHealthIgnoresLifecycleExpiryEscalationAndValidation(t *testing.T) {
 		"days":    7,
 	}); code != 200 {
 		t.Fatalf("re-add ignore: %d %s", code, body)
+	}
+	if s, err := p.store.Server(srv.ID); err == nil {
+		s.LastSeen = nil
+		_ = p.store.PutServer(s)
 	}
 	if code, body := healthAPICall(p, "DELETE", "/api/servers/"+srv.ID, nil); code != 200 {
 		t.Fatalf("delete server: %d %s", code, body)

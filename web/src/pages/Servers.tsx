@@ -174,6 +174,20 @@ export default function Servers() {
     }
   };
 
+  const runningBatchSkipped = useMemo(() => {
+    const initial = healthBatch && trackedBatch && trackedBatch.batchId === healthBatch.batchId ? trackedBatch.initialSkipped : [];
+    const live = healthBatch?.skippedItems || [];
+    const seen = new Set<string>();
+    const out: HealthBatchSkippedItem[] = [];
+    for (const item of [...initial, ...live]) {
+      if (!seen.has(item.serverId)) {
+        seen.add(item.serverId);
+        out.push(item);
+      }
+    }
+    return out;
+  }, [healthBatch, trackedBatch]);
+
   const mergedBatchSkipped = useMemo(() => {
     if (!trackedBatch) return [];
     const seen = new Set<string>();
@@ -186,6 +200,8 @@ export default function Servers() {
     }
     return out;
   }, [trackedBatch]);
+
+  const completedBatchFailed = trackedBatch?.completed?.failedItems || [];
   return protect(
           <section className="panel">
             <div className="panelHead">
@@ -237,6 +253,7 @@ export default function Servers() {
             </div>
             {healthBatch && (() => {
               const completed = healthBatch.done + healthBatch.failed + (healthBatch.skipped || 0);
+              const runningFailed = healthBatch.failedItems || [];
               return (
                 <div className="healthBatchBanner isRunning" role="status">
                   <div className="healthBatchHead">
@@ -248,12 +265,24 @@ export default function Servers() {
                     </span>
                   </div>
                   <progress className="healthBatchProgress" max={Math.max(1, healthBatch.total)} value={completed} />
-                  {trackedBatch && trackedBatch.batchId === healthBatch.batchId && trackedBatch.initialSkipped.length > 0 && (
+                  {runningFailed.length > 0 && (
                     <div className="healthBatchSkippedWrap">
-                      <span className="hint">已跳过 {trackedBatch.initialSkipped.length} 台：</span>
+                      <span className="hint">已失败 {runningFailed.length} 台：</span>
                       <ul className="healthBatchSkippedList">
-                        {trackedBatch.initialSkipped.map((item) => (
-                          <li key={item.serverId}>
+                        {runningFailed.map((item) => (
+                          <li key={`fail-${item.serverId}`}>
+                            <span className="bad">失败</span> · <strong>{item.serverName || item.serverId}</strong>：{item.reason || "执行失败"}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {runningBatchSkipped.length > 0 && (
+                    <div className="healthBatchSkippedWrap">
+                      <span className="hint">已跳过 {runningBatchSkipped.length} 台：</span>
+                      <ul className="healthBatchSkippedList">
+                        {runningBatchSkipped.map((item) => (
+                          <li key={`skip-${item.serverId}`}>
                             <strong>{item.serverName || item.serverId}</strong>：{item.reason}
                           </li>
                         ))}
@@ -278,11 +307,16 @@ export default function Servers() {
                     关闭
                   </button>
                 </div>
-                {mergedBatchSkipped.length > 0 && (
+                {(completedBatchFailed.length > 0 || mergedBatchSkipped.length > 0) && (
                   <ul className="healthBatchSkippedList">
+                    {completedBatchFailed.map((item) => (
+                      <li key={`fail-${item.serverId}`}>
+                        <span className="bad">失败</span> · <strong>{item.serverName || item.serverId}</strong>：{item.reason || "执行失败"}
+                      </li>
+                    ))}
                     {mergedBatchSkipped.map((item) => (
-                      <li key={item.serverId}>
-                        <strong>{item.serverName || item.serverId}</strong>：{item.reason}
+                      <li key={`skip-${item.serverId}`}>
+                        <span className="hint">跳过</span> · <strong>{item.serverName || item.serverId}</strong>：{item.reason}
                       </li>
                     ))}
                   </ul>

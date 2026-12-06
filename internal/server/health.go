@@ -232,6 +232,12 @@ type healthUnsupportedError struct {
 
 func (e *healthUnsupportedError) Error() string { return e.msg }
 
+type healthOfflineError struct {
+	msg string
+}
+
+func (e *healthOfflineError) Error() string { return e.msg }
+
 func (a *App) healthClockNow() time.Time {
 	if a.healthNow != nil {
 		return a.healthNow().UTC()
@@ -458,6 +464,10 @@ func (a *App) queueHealthScan(serverID, ip string) (shared.Operation, bool, erro
 	if ok, reason := healthSupportCheck(server); !ok {
 		return shared.Operation{}, false, &healthUnsupportedError{msg: reason}
 	}
+	now := a.healthClockNow()
+	if !agentOnlineAt(server, now) {
+		return shared.Operation{}, false, &healthOfflineError{msg: healthAgentOfflineReason}
+	}
 	if active, err := a.Store.ActiveHealthScanOp(serverID); err != nil {
 		return shared.Operation{}, false, err
 	} else if active != nil {
@@ -481,7 +491,6 @@ func (a *App) queueHealthScan(serverID, ip string) (shared.Operation, bool, erro
 		return shared.Operation{}, false, err
 	}
 
-	now := time.Now()
 	op := shared.Operation{
 		ID:        ID(),
 		ServerID:  serverID,
@@ -505,9 +514,15 @@ func (a *App) serverHealthScan(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 404, "服务器不存在")
 		return
 	}
+	a.ExpireStuckHealthScans()
 	op, existed, err := a.queueHealthScan(id, a.clientIP(r))
 	if err != nil {
-		errorJSON(w, 409, err.Error())
+		var offline *healthOfflineError
+		if errors.As(err, &offline) {
+			errorJSON(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		errorJSON(w, http.StatusConflict, err.Error())
 		return
 	}
 	status := http.StatusAccepted
@@ -936,6 +951,14 @@ func (a *App) agentHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	if op.Status == "success" {
 		writeJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
+	if op.Status == "failed" || op.Status == "superseded" {
+		errorJSON(w, http.StatusConflict, "health scan job already finished")
+		return
+	}
+	if op.Status != "running" {
+		errorJSON(w, http.StatusConflict, "health scan job is not running")
 		return
 	}
 

@@ -20,6 +20,12 @@ const (
 	healthQueueDispatchStale = 60 * time.Second
 	healthQueuePGLockKey     = int64(0x4d55494845414c54)
 
+	healthAgentOfflineReason = "Agent 离线，暂时无法体检"
+	healthScanQueuedTimeout  = 10 * time.Minute
+	healthScanRunningTimeout = 15 * time.Minute
+	healthScanQueuedErrMsg   = "Agent 未领取体检任务（超过 10 分钟）"
+	healthScanRunningErrMsg  = "Agent 未返回体检结果（超过 15 分钟）"
+
 	healthQueueStatusWaiting     = "waiting"
 	healthQueueStatusDispatching = "dispatching"
 	healthQueueStatusRunning     = "running"
@@ -364,6 +370,11 @@ func (s *Store) HealthBatchStatusByID(batchID string, serverNames map[string]str
 			st.Done++
 		case healthQueueStatusFailed:
 			st.Failed++
+			st.FailedItems = append(st.FailedItems, shared.HealthBatchSkippedItem{
+				ServerID:   sid,
+				ServerName: serverNames[sid],
+				Reason:     reason,
+			})
 		case healthQueueStatusSkipped:
 			st.Skipped++
 			st.SkippedItems = append(st.SkippedItems, shared.HealthBatchSkippedItem{
@@ -405,9 +416,126 @@ func (s *Store) LatestIncompleteHealthBatch(serverNames map[string]string) (*sha
 	return s.HealthBatchStatusByID(batchID, serverNames)
 }
 
-// ProcessHealthScanQueue syncs finished health.scan ops, prunes old completed
-// batches, and dequeues waiting servers up to the global concurrency limit (5).
+type stuckHealthScanCandidate struct {
+	Op        shared.Operation
+	ClaimedAt int64
+	Reason    string
+}
+
+func healthScanExpiredReason(op shared.Operation, claimedAt int64, now time.Time) (string, bool) {
+	if op.Kind != "health.scan" {
+		return "", false
+	}
+	switch op.Status {
+	case "queued":
+		if !op.CreatedAt.IsZero() && now.Sub(op.CreatedAt) > healthScanQueuedTimeout {
+			return healthScanQueuedErrMsg, true
+		}
+	case "running":
+		// Prefer the SQL claimed_at column written exclusively by ClaimJob when
+		// transitioning to running; fall back to op.UpdatedAt / op.CreatedAt if unset.
+		startedAt := op.UpdatedAt
+		if claimedAt > 0 {
+			startedAt = time.UnixMilli(claimedAt).UTC()
+		} else if startedAt.IsZero() {
+			startedAt = op.CreatedAt
+		}
+		if !startedAt.IsZero() && now.Sub(startedAt) > healthScanRunningTimeout {
+			return healthScanRunningErrMsg, true
+		}
+	}
+	return "", false
+}
+
+func (s *Store) operationWithClaimedAt(id string) (shared.Operation, int64, error) {
+	var raw string
+	var claimedAt int64
+	err := s.DB.QueryRow(`SELECT data,claimed_at FROM mui_operations WHERE id=$1`, id).Scan(&raw, &claimedAt)
+	var op shared.Operation
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &op)
+	}
+	return op, claimedAt, err
+}
+
+// FindStuckHealthScanOps returns all non-terminal health.scan operations that
+// have exceeded their queued (10m) or running (15m) timeout as of now.
+func (s *Store) FindStuckHealthScanOps(now time.Time) ([]stuckHealthScanCandidate, error) {
+	rows, err := s.DB.Query(`SELECT data,claimed_at FROM mui_operations WHERE claimed_at>=0 ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []stuckHealthScanCandidate
+	for rows.Next() {
+		var raw string
+		var claimedAt int64
+		if err := rows.Scan(&raw, &claimedAt); err != nil {
+			return nil, err
+		}
+		var op shared.Operation
+		if json.Unmarshal([]byte(raw), &op) != nil {
+			continue
+		}
+		if reason, expired := healthScanExpiredReason(op, claimedAt, now); expired {
+			out = append(out, stuckHealthScanCandidate{
+				Op:        op,
+				ClaimedAt: claimedAt,
+				Reason:    reason,
+			})
+		}
+	}
+	return out, rows.Err()
+}
+
+// ExpireStuckHealthScans fails health.scan operations that stayed queued >10m
+// or running >15m via Store.FinishJob, freeing concurrency slots and writing an
+// audit log entry per expired task. Other operation kinds are untouched.
+func (a *App) ExpireStuckHealthScans() int {
+	now := a.healthClockNow()
+	candidates, err := a.Store.FindStuckHealthScanOps(now)
+	if err != nil {
+		log.Printf("find stuck health scans: %v", err)
+		return 0
+	}
+	expired := 0
+	for _, cand := range candidates {
+		if a.expireStuckHealthScan(cand.Op.ServerID, cand.Op.ID, now) {
+			expired++
+		}
+	}
+	return expired
+}
+
+func (a *App) expireStuckHealthScan(serverID, opID string, now time.Time) bool {
+	unlock := a.lockServer(serverID)
+	defer unlock()
+
+	op, claimedAt, err := a.Store.operationWithClaimedAt(opID)
+	if err != nil || claimedAt < 0 {
+		return false
+	}
+	reason, expired := healthScanExpiredReason(op, claimedAt, now)
+	if !expired {
+		return false
+	}
+	if err := a.Store.FinishJob(op.ID, "failed", reason); err != nil {
+		log.Printf("expire stuck health scan %s: %v", op.ID, err)
+		return false
+	}
+	serverName := serverID
+	if srv, err := a.Store.Server(serverID); err == nil && srv.Name != "" {
+		serverName = srv.Name
+	}
+	a.Store.Audit("health.scan.timeout", serverID, fmt.Sprintf("%s（任务 %s）：%s", serverName, op.ID, reason))
+	return true
+}
+
+// ProcessHealthScanQueue expires stuck health.scan ops, syncs finished ops,
+// prunes old completed batches, and dequeues waiting servers up to the global
+// concurrency limit (5).
 func (a *App) ProcessHealthScanQueue() int {
+	a.ExpireStuckHealthScans()
 	now := a.healthClockNow()
 	if err := a.Store.SyncHealthScanQueue(now); err != nil {
 		log.Printf("sync health scan queue: %v", err)
@@ -433,7 +561,8 @@ func (a *App) ProcessHealthScanQueue() int {
 		op, _, qerr := a.queueHealthScan(item.ServerID, "")
 		if qerr != nil {
 			var unsup *healthUnsupportedError
-			if errors.As(qerr, &unsup) || errors.Is(qerr, sql.ErrNoRows) {
+			var offline *healthOfflineError
+			if errors.As(qerr, &unsup) || errors.As(qerr, &offline) || errors.Is(qerr, sql.ErrNoRows) {
 				reason := qerr.Error()
 				if errors.Is(qerr, sql.ErrNoRows) {
 					reason = "服务器不存在"
@@ -471,6 +600,7 @@ func (a *App) healthBatchScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	a.ExpireStuckHealthScans()
 	now := a.healthClockNow()
 	if err := a.Store.SyncHealthScanQueue(now); err != nil {
 		log.Printf("sync health queue before batch enqueue: %v", err)
@@ -519,6 +649,14 @@ func (a *App) healthBatchScan(w http.ResponseWriter, r *http.Request) {
 				ServerID:   sid,
 				ServerName: srv.Name,
 				Reason:     reason,
+			})
+			continue
+		}
+		if !agentOnlineAt(srv, now) {
+			skipped = append(skipped, shared.HealthBatchSkippedItem{
+				ServerID:   sid,
+				ServerName: srv.Name,
+				Reason:     healthAgentOfflineReason,
 			})
 			continue
 		}

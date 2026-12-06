@@ -560,7 +560,7 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if op.Status == "success" || op.Status == "failed" {
+		if op.Status == "success" || op.Status == "failed" || op.Status == "superseded" {
 			writeJSON(w, 200, map[string]bool{"ok": true})
 			return
 		}

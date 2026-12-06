@@ -539,7 +539,7 @@ func (a *App) serverResourceSnapshot(s shared.Server, now time.Time) (resourceSn
 	if !ok {
 		return resourceSnapshot{}, false
 	}
-	if s.LastSeen != nil && now.Sub(*s.LastSeen) > 90*time.Second && now.Sub(entry.receivedAt) > 90*time.Second {
+	if s.LastSeen != nil && now.Sub(*s.LastSeen) > agentOnlineWindow && now.Sub(entry.receivedAt) > agentOnlineWindow {
 		return resourceSnapshot{}, false
 	}
 	if now.Sub(entry.receivedAt) > 2*time.Minute {

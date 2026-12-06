@@ -267,6 +267,19 @@ func (a *App) reorderServers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "weights": weights})
 }
 
+// agentOnlineWindow matches the 30-second agent report interval: two missed
+// reports (>90s) mean the agent is offline.
+const agentOnlineWindow = 90 * time.Second
+
+// agentOnlineAt reports whether s currently has an online Agent at now:
+// online-managed, not revoked, LastSeen non-nil, and seen within 90 seconds.
+func agentOnlineAt(s shared.Server, now time.Time) bool {
+	if shared.NoAgentManaged(s) || s.Status == "revoked" || s.LastSeen == nil {
+		return false
+	}
+	return now.Sub(*s.LastSeen) <= agentOnlineWindow
+}
+
 // serverStatus derives what the stored status cannot express: a server that
 // stopped reporting is offline, whatever its last report said.
 func serverStatus(s shared.Server) string {
@@ -282,8 +295,7 @@ func serverStatus(s shared.Server) string {
 	if s.LastSeen == nil {
 		return "pending"
 	}
-	// Agents report every 30 seconds; two missed reports mean offline.
-	if time.Since(*s.LastSeen) > 90*time.Second {
+	if !agentOnlineAt(s, time.Now()) {
 		return "offline"
 	}
 	return "online"

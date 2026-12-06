@@ -98,7 +98,119 @@ func runHealthPhaseCStoreSuite(t *testing.T, s *Store) {
 		t.Fatalf("restore default health settings: %v", err)
 	}
 
-	// 4. DeleteServerHealthTx removes ignores and queue rows.
+	// 4. Stuck health.scan detection + FinishJob queue sync (failed items) on SQLite & PostgreSQL.
+	srvID3 := "store-srv3-" + ID()
+	srvID4 := "store-srv4-" + ID()
+	batchStuck := "batch-stuck-" + ID()
+	if err := s.EnqueueHealthScanBatch(batchStuck, []string{srvID3, srvID4}, now); err != nil {
+		t.Fatalf("enqueue stuck batch: %v", err)
+	}
+	qItem3, err := s.claimNextHealthScanQueueItem(now, 5)
+	if err != nil || qItem3 == nil || qItem3.ServerID != srvID3 {
+		t.Fatalf("claim stuck srv3: %+v %v", qItem3, err)
+	}
+	queuedOp := shared.Operation{
+		ID: ID(), ServerID: srvID3, Kind: "health.scan", Status: "queued",
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := s.PutOperation(queuedOp, shared.DesiredState{}); err != nil {
+		t.Fatalf("PutOperation queued: %v", err)
+	}
+	if err := s.finishHealthScanQueueClaim(batchStuck, srvID3, healthQueueStatusRunning, queuedOp.ID, "", now); err != nil {
+		t.Fatalf("attach queuedOp: %v", err)
+	}
+
+	qItem4, err := s.claimNextHealthScanQueueItem(now, 5)
+	if err != nil || qItem4 == nil || qItem4.ServerID != srvID4 {
+		t.Fatalf("claim stuck srv4: %+v %v", qItem4, err)
+	}
+	runningOp := shared.Operation{
+		ID: ID(), ServerID: srvID4, Kind: "health.scan", Status: "running",
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := s.PutOperation(runningOp, shared.DesiredState{}); err != nil {
+		t.Fatalf("PutOperation running: %v", err)
+	}
+	if _, err := s.DB.Exec(`UPDATE mui_operations SET claimed_at=$1 WHERE id=$2`, now.UnixMilli(), runningOp.ID); err != nil {
+		t.Fatalf("set running claimed_at: %v", err)
+	}
+	if err := s.finishHealthScanQueueClaim(batchStuck, srvID4, healthQueueStatusRunning, runningOp.ID, "", now); err != nil {
+		t.Fatalf("attach runningOp: %v", err)
+	}
+
+	// Non-health op (>30m old) must never appear in FindStuckHealthScanOps.
+	otherOp := shared.Operation{
+		ID: ID(), ServerID: srvID3, Kind: "nodes.apply", Status: "queued",
+		CreatedAt: now.Add(-30 * time.Minute), UpdatedAt: now.Add(-30 * time.Minute),
+	}
+	if err := s.PutOperation(otherOp, shared.DesiredState{}); err != nil {
+		t.Fatalf("PutOperation other: %v", err)
+	}
+
+	// At 9m59s: neither queued nor running health.scan is stuck.
+	stuck, err := s.FindStuckHealthScanOps(now.Add(9*time.Minute + 59*time.Second))
+	if err != nil {
+		t.Fatalf("FindStuckHealthScanOps 9m59s: %v", err)
+	}
+	for _, c := range stuck {
+		if c.Op.ID == queuedOp.ID || c.Op.ID == runningOp.ID || c.Op.ID == otherOp.ID {
+			t.Fatalf("unexpected stuck op at 9m59s: %+v", c)
+		}
+	}
+	// At 10m01s: queuedOp is stuck, runningOp is NOT (needs >15m).
+	stuck, err = s.FindStuckHealthScanOps(now.Add(10*time.Minute + time.Second))
+	if err != nil {
+		t.Fatalf("FindStuckHealthScanOps 10m01s: %v", err)
+	}
+	foundQueued, foundRunning := false, false
+	for _, c := range stuck {
+		if c.Op.ID == queuedOp.ID && c.Reason == healthScanQueuedErrMsg {
+			foundQueued = true
+		}
+		if c.Op.ID == runningOp.ID {
+			foundRunning = true
+		}
+		if c.Op.ID == otherOp.ID {
+			t.Fatalf("other op kind leaked into FindStuckHealthScanOps: %+v", c)
+		}
+	}
+	if !foundQueued || foundRunning {
+		t.Fatalf("at 10m01s want queued=true running=false, got queued=%v running=%v", foundQueued, foundRunning)
+	}
+	// At 15m01s: runningOp is stuck too.
+	stuck, err = s.FindStuckHealthScanOps(now.Add(15*time.Minute + time.Second))
+	if err != nil {
+		t.Fatalf("FindStuckHealthScanOps 15m01s: %v", err)
+	}
+	for _, c := range stuck {
+		if c.Op.ID == runningOp.ID && c.Reason == healthScanRunningErrMsg {
+			foundRunning = true
+		}
+	}
+	if !foundRunning {
+		t.Fatalf("at 15m01s expected runningOp in FindStuckHealthScanOps")
+	}
+
+	// FinishJob marks op claimed_at=-1, syncs queue to failed, and repeated sync does not double count.
+	if err := s.FinishJob(queuedOp.ID, "failed", healthScanQueuedErrMsg); err != nil {
+		t.Fatalf("FinishJob queuedOp: %v", err)
+	}
+	if err := s.FinishJob(runningOp.ID, "failed", healthScanRunningErrMsg); err != nil {
+		t.Fatalf("FinishJob runningOp: %v", err)
+	}
+	_ = s.SyncHealthScanQueueByOp(runningOp.ID, "failed", "late duplicate", now)
+	stStuck, err := s.HealthBatchStatusByID(batchStuck, map[string]string{srvID3: "s3", srvID4: "s4"})
+	if err != nil || stStuck == nil || stStuck.Failed != 2 || len(stStuck.FailedItems) != 2 {
+		t.Fatalf("stuck batch status: st=%+v err=%v", stStuck, err)
+	}
+	if stStuck.FailedItems[0].Reason != healthScanQueuedErrMsg || stStuck.FailedItems[1].Reason != healthScanRunningErrMsg {
+		t.Fatalf("stuck batch failed reasons: %+v", stStuck.FailedItems)
+	}
+	// Clean up ops and batch so shared PG DB stays tidy.
+	_, _ = s.DB.Exec(`DELETE FROM mui_operations WHERE id IN ($1,$2,$3)`, queuedOp.ID, runningOp.ID, otherOp.ID)
+	_, _ = s.DB.Exec(`DELETE FROM mui_health_scan_queue WHERE batch_id=$1`, batchStuck)
+
+	// 5. DeleteServerHealthTx removes ignores and queue rows.
 	batch2 := "batch-del-" + ID()
 	if err := s.EnqueueHealthScanBatch(batch2, []string{srvID}, now); err != nil {
 		t.Fatalf("enqueue batch2: %v", err)

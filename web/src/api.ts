@@ -267,6 +267,7 @@ export type HealthBatchStatus = {
   skipped?: number;
   running: number;
   waiting: number;
+  failedItems?: HealthBatchSkippedItem[];
   skippedItems?: HealthBatchSkippedItem[];
 };
 export type HealthBatchScanResponse = {

@@ -52,13 +52,14 @@ func TestServerHealthEndToEndWorkflow(t *testing.T) {
 	p.app.releaseVersion = "0.6.39"
 
 	// Create 3 servers: supported (0.6.37), outdated (0.6.36), offline.
+	seenNow := time.Now().UTC()
 	supportedSrv := shared.Server{
 		ID: ID(), Name: "srv-ok", Status: "online", ManagementMode: "online",
-		AgentVersion: "0.6.37", FirewallMode: "ufw",
+		AgentVersion: "0.6.37", FirewallMode: "ufw", LastSeen: &seenNow,
 	}
 	oldSrv := shared.Server{
 		ID: ID(), Name: "srv-old", Status: "online", ManagementMode: "online",
-		AgentVersion: "0.6.36", FirewallMode: "ufw",
+		AgentVersion: "0.6.36", FirewallMode: "ufw", LastSeen: &seenNow,
 	}
 	offlineSrv := shared.Server{
 		ID: ID(), Name: "srv-offline", Status: "offline", ManagementMode: "offline",
@@ -318,7 +319,11 @@ func TestServerHealthEndToEndWorkflow(t *testing.T) {
 		t.Fatalf("unexpected offline summary: %+v", byID[offlineSrv.ID])
 	}
 
-	// 10. Deleting server cleans up all mui_health_* tables.
+	// 10. Deleting server cleans up all mui_health_* tables (mark offline first as DELETE blocks online agents).
+	if s, err := p.store.Server(supportedSrv.ID); err == nil {
+		s.LastSeen = nil
+		_ = p.store.PutServer(s)
+	}
 	code, _ = healthAPICall(p, "DELETE", "/api/servers/"+supportedSrv.ID, nil)
 	if code != 200 {
 		t.Fatalf("delete server: want 200, got %d", code)
@@ -334,9 +339,10 @@ func TestServerHealthEndToEndWorkflow(t *testing.T) {
 
 func TestAgentHealthIgnoresUnknownFields(t *testing.T) {
 	p := newTestMui(t)
+	seenNow := time.Now().UTC()
 	srv := shared.Server{
 		ID: ID(), Name: "srv-future", Status: "online", ManagementMode: "online",
-		AgentVersion: "0.6.38", FirewallMode: "ufw",
+		AgentVersion: "0.6.38", FirewallMode: "ufw", LastSeen: &seenNow,
 	}
 	token := "future-agent-token"
 	if _, err := p.store.DB.Exec(`INSERT INTO mui_servers(id,data,revision,agent_hash,agent_signs) VALUES($1,$2,$3,$4,1)`, srv.ID, Marshal(srv), 1, Hash(token)); err != nil {
@@ -421,9 +427,10 @@ func TestAgentHealthIgnoresUnknownFields(t *testing.T) {
 
 func TestHealthScanFailureReportAllowsRescanAndShowsLastFailed(t *testing.T) {
 	p := newTestMui(t)
+	seenNow := time.Now().UTC()
 	srv := shared.Server{
 		ID: ID(), Name: "srv-fail", Status: "online", ManagementMode: "online",
-		AgentVersion: "0.6.37", FirewallMode: "ufw",
+		AgentVersion: "0.6.37", FirewallMode: "ufw", LastSeen: &seenNow,
 	}
 	token := "fail-agent-token"
 	if _, err := p.store.DB.Exec(`INSERT INTO mui_servers(id,data,revision,agent_hash,agent_signs) VALUES($1,$2,$3,$4,1)`, srv.ID, Marshal(srv), 1, Hash(token)); err != nil {
@@ -492,9 +499,10 @@ func TestHealthScanFailureReportAllowsRescanAndShowsLastFailed(t *testing.T) {
 
 func TestSSHKeyEmptyFirstScanBaselineStateVulnerabilityFixed(t *testing.T) {
 	p := newTestMui(t)
+	seenNow := time.Now().UTC()
 	srv := shared.Server{
 		ID: ID(), Name: "srv-empty-keys", Status: "online", ManagementMode: "online",
-		AgentVersion: "0.6.37", FirewallMode: "ufw",
+		AgentVersion: "0.6.37", FirewallMode: "ufw", LastSeen: &seenNow,
 	}
 	token := "keys-agent-token"
 	if _, err := p.store.DB.Exec(`INSERT INTO mui_servers(id,data,revision,agent_hash,agent_signs) VALUES($1,$2,$3,$4,1)`, srv.ID, Marshal(srv), 1, Hash(token)); err != nil {
@@ -656,9 +664,10 @@ func TestBaselineStateMigrationBackfillsExistingLoginUsers(t *testing.T) {
 
 func TestSSHKeyIncompleteFirstScanDelaysBaselineUntilComplete(t *testing.T) {
 	p := newTestMui(t)
+	seenNow := time.Now().UTC()
 	srv := shared.Server{
 		ID: ID(), Name: "srv-oversized-keys", Status: "online", ManagementMode: "online",
-		AgentVersion: "0.6.37", FirewallMode: "ufw",
+		AgentVersion: "0.6.37", FirewallMode: "ufw", LastSeen: &seenNow,
 	}
 	token := "oversized-agent-token"
 	if _, err := p.store.DB.Exec(`INSERT INTO mui_servers(id,data,revision,agent_hash,agent_signs) VALUES($1,$2,$3,$4,1)`, srv.ID, Marshal(srv), 1, Hash(token)); err != nil {
