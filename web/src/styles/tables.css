@@ -1547,7 +1547,15 @@ td .menuList button {
 .healthVdErr {
   font-size: 12px;
   overflow-wrap: anywhere;
-  min-width: 140px;
+  min-width: 160px;
+}
+.healthVdErrCell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.healthVdBackoff {
+  font-size: 11.5px;
 }
 .serverHeadLeft {
   display: flex;

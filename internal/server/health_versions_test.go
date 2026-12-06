@@ -374,3 +374,170 @@ func TestFleetSoftwareAggregationAPIAndColumns(t *testing.T) {
 		t.Fatalf("PostgreSQL 14.10 EOL bucket unexpected (must set EOL=true, PatchBehind=false): %+v", v)
 	}
 }
+
+func TestHealthOverviewDoesNotReadFacts(t *testing.T) {
+	p := newTestMui(t)
+	now := time.Date(2026, 12, 6, 16, 0, 0, 0, time.UTC)
+	p.app.healthNow = func() time.Time { return now }
+
+	// Seed scanned server with failures, scanned clean server, unscanned server, and unsupported server.
+	fFail := cleanPhaseCFacts(now)
+	fFail.SSH.Global["permitemptypasswords"] = "yes"
+	fFail.Docker = &shared.HealthDockerFacts{
+		DockerPresent: true,
+		Version:       "29.10.1",
+		Containers: []shared.HealthDockerContainer{{
+			Name:       "pg",
+			Image:      "postgres:16.4-alpine",
+			VersionEnv: map[string]string{"PG_VERSION": "16.4"},
+		}},
+	}
+	sFail := seedHealthServerAndUpload(t, p, "srv-fail", "tok-ov-1", fFail, now, "91000000000000000000000000000001")
+
+	fClean := cleanPhaseCFacts(now)
+	sClean := seedHealthServerAndUpload(t, p, "srv-clean", "tok-ov-2", fClean, now, "91000000000000000000000000000002")
+
+	_ = seedOnlineHealthServer(t, p, "srv-unscanned", "tok-ov-3", now)
+	_ = p.store.PutServer(shared.Server{
+		ID:             ID(),
+		Name:           "srv-offline",
+		ManagementMode: "offline",
+		Status:         "online",
+	})
+
+	// Capture baseline GET /api/health output before touching facts.
+	code, beforeBody := healthAPICall(p, "GET", "/api/health", nil)
+	if code != 200 {
+		t.Fatalf("baseline GET /api/health: %d %s", code, beforeBody)
+	}
+	var before shared.HealthOverviewResponse
+	if err := json.Unmarshal([]byte(beforeBody), &before); err != nil {
+		t.Fatalf("unmarshal baseline overview: %v", err)
+	}
+	byID := map[string]shared.ServerHealthSummary{}
+	for _, item := range before.Servers {
+		byID[item.ServerID] = item
+	}
+	if byID[sFail.ID].Grade != shared.HealthGradeCritical || byID[sFail.ID].ScannedAt == nil || byID[sFail.ID].AgentVersion != shared.HealthMinAgentVersion {
+		t.Fatalf("unexpected sFail overview summary: %+v", byID[sFail.ID])
+	}
+	if byID[sClean.ID].Grade != shared.HealthGradeGood || byID[sClean.ID].ScannedAt == nil {
+		t.Fatalf("unexpected sClean overview summary: %+v", byID[sClean.ID])
+	}
+
+	// Corrupt facts & errors columns in mui_health_reports with unparseable non-JSON garbage.
+	if _, err := p.store.DB.Exec(`UPDATE mui_health_reports SET facts = '{not valid json!!!', errors = '{broken'`); err != nil {
+		t.Fatalf("corrupt facts column: %v", err)
+	}
+
+	// Confirm LoadAllHealthReportMeta succeeds and reads metadata cleanly.
+	meta, err := p.store.LoadAllHealthReportMeta()
+	if err != nil {
+		t.Fatalf("LoadAllHealthReportMeta: %v", err)
+	}
+	if len(meta) != 2 || meta[sFail.ID].AgentVersion != shared.HealthMinAgentVersion || meta[sFail.ID].ScannedAt.IsZero() {
+		t.Fatalf("unexpected report meta: %+v", meta)
+	}
+
+	// GET /api/health must still return 200 and produce the exact same response.
+	code, afterBody := healthAPICall(p, "GET", "/api/health", nil)
+	if code != 200 {
+		t.Fatalf("GET /api/health after corrupting facts: %d %s", code, afterBody)
+	}
+	if afterBody != beforeBody {
+		t.Fatalf("overview output changed after corrupting facts:\nbefore=%s\nafter=%s", beforeBody, afterBody)
+	}
+}
+
+func TestAppPatchBehindFloatingMajorImageTag(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	snap := buildVersionDataSnapshot(nil, loadBuiltinVersionData())
+	ctx := healthEvalContext{Now: now, VersionData: snap}
+
+	// 1. postgres:16 & nginx:1.30-alpine (no VersionEnv): floating major/minor tags ->
+	//    NOT patch-behind, app.eol evaluates normally (maintained), software table shows "—" + note.
+	factsMajorTag := shared.HealthFacts{
+		OSID: "ubuntu", OSVersion: "24.04", OSFamily: "ubuntu",
+		Docker: &shared.HealthDockerFacts{
+			DockerPresent: true,
+			Containers: []shared.HealthDockerContainer{{
+				Name:  "pg-rolling",
+				Image: "postgres:16",
+			}, {
+				Name:  "web-rolling",
+				Image: "nginx:1.30-alpine",
+			}},
+		},
+	}
+	if r := evalAppPatchBehind(factsMajorTag, ctx); r.Status != shared.HealthStatusPass {
+		t.Fatalf("floating major tags (postgres:16, nginx:1.30-alpine) must not fail app.patch_behind, got %+v", r)
+	}
+	if r := evalAppEOL(factsMajorTag, ctx); r.Status != shared.HealthStatusPass {
+		t.Fatalf("postgres:16 / nginx:1.30-alpine eol check unexpected: %+v", r)
+	}
+	swRows := buildServerSoftwareVersions(shared.Server{}, &factsMajorTag, "", snap, now)
+	bySource := map[string]shared.HealthSoftwareVersion{}
+	for _, sw := range swRows {
+		bySource[sw.Source] = sw
+	}
+	if pg := bySource["容器 pg-rolling"]; pg.CandidateVersion != "" || pg.CandidateNote != "标签只固定到大版本" || pg.PatchBehind || pg.SupportStatus != shared.SoftwareSupportMaintained {
+		t.Fatalf("postgres:16 software row unexpected: %+v", pg)
+	}
+	if ng := bySource["容器 web-rolling"]; ng.CandidateVersion != "" || ng.CandidateNote != "标签只固定到大版本" || ng.PatchBehind || ng.SupportStatus != shared.SoftwareSupportMaintained {
+		t.Fatalf("nginx:1.30-alpine software row unexpected: %+v", ng)
+	}
+
+	// 2. postgres:14 (no VersionEnv, EOL cycle 14): floating major tag STILL triggers app.eol!
+	factsEOLMajorTag := shared.HealthFacts{
+		Docker: &shared.HealthDockerFacts{
+			DockerPresent: true,
+			Containers: []shared.HealthDockerContainer{{
+				Name:  "pg-old-major",
+				Image: "postgres:14",
+			}},
+		},
+	}
+	if r := evalAppEOL(factsEOLMajorTag, ctx); r.Status != shared.HealthStatusFail || r.Severity != shared.HealthSeverityMedium {
+		t.Fatalf("EOL floating major tag postgres:14 must still fail app.eol: %+v", r)
+	}
+	if r := evalAppPatchBehind(factsEOLMajorTag, ctx); r.Status != shared.HealthStatusPass {
+		t.Fatalf("EOL floating major tag postgres:14 must not fail app.patch_behind: %+v", r)
+	}
+
+	// 3. postgres:16.4 (no VersionEnv): pinned minor tag with full segment count -> MUST report behind!
+	factsPinnedTag := shared.HealthFacts{
+		Docker: &shared.HealthDockerFacts{
+			DockerPresent: true,
+			Containers: []shared.HealthDockerContainer{{
+				Name:  "pg-pinned",
+				Image: "postgres:16.4",
+			}},
+		},
+	}
+	if r := evalAppPatchBehind(factsPinnedTag, ctx); r.Status != shared.HealthStatusFail || !strings.Contains(r.Actual, "16.4 → 16.16") {
+		t.Fatalf("postgres:16.4 (no env) must fail app.patch_behind: %+v", r)
+	}
+	swPinned := buildServerSoftwareVersions(shared.Server{}, &factsPinnedTag, "", snap, now)
+	if len(swPinned) != 1 || swPinned[0].CandidateVersion != "16.16" || swPinned[0].CandidateNote != "" || !swPinned[0].PatchBehind {
+		t.Fatalf("postgres:16.4 software row unexpected: %+v", swPinned)
+	}
+
+	// 4. postgres:16 WITH PG_VERSION=16.4: version came from env var -> MUST report behind!
+	factsEnvVer := shared.HealthFacts{
+		Docker: &shared.HealthDockerFacts{
+			DockerPresent: true,
+			Containers: []shared.HealthDockerContainer{{
+				Name:       "pg-env",
+				Image:      "postgres:16",
+				VersionEnv: map[string]string{"PG_VERSION": "16.4"},
+			}},
+		},
+	}
+	if r := evalAppPatchBehind(factsEnvVer, ctx); r.Status != shared.HealthStatusFail || !strings.Contains(r.Actual, "16.4 → 16.16") {
+		t.Fatalf("postgres:16 with PG_VERSION=16.4 must fail app.patch_behind: %+v", r)
+	}
+	swEnv := buildServerSoftwareVersions(shared.Server{}, &factsEnvVer, "", snap, now)
+	if len(swEnv) != 1 || swEnv[0].CandidateVersion != "16.16" || swEnv[0].CandidateNote != "" || !swEnv[0].PatchBehind {
+		t.Fatalf("PG_VERSION=16.4 software row unexpected: %+v", swEnv)
+	}
+}

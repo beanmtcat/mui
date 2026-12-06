@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -445,4 +446,187 @@ func TestVersionDataStoreSQLiteAndPostgres(t *testing.T) {
 		})
 		runStoreCheck(t, s)
 	})
+}
+
+func TestVersionDataSelectivePrefetchAndFailureBackoff(t *testing.T) {
+	p := newTestMui(t)
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 6, 16, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	setNow := func(t time.Time) {
+		clockMu.Lock()
+		now = t
+		clockMu.Unlock()
+	}
+	p.app.healthNow = getNow
+
+	builtin := loadBuiltinVersionData()
+	// Seed all 13 products as freshly fetched at now, except redis (25h stale).
+	for _, spec := range trackedVersionProducts {
+		fetchedAt := getNow()
+		if spec.Product == "redis" {
+			fetchedAt = getNow().Add(-25 * time.Hour)
+		}
+		if err := p.store.SaveVersionDataSuccess(spec.Product, fetchedAt, builtin.Products[spec.Product]); err != nil {
+			t.Fatalf("seed %s: %v", spec.Product, err)
+		}
+	}
+
+	var reqMu sync.Mutex
+	reqCounts := map[string]int{}
+	failProduct := ""
+	p.app.versionDataFetchFn = func(_ context.Context, prod trackedVersionProduct, _ time.Time) (productVersionData, error) {
+		reqMu.Lock()
+		reqCounts[prod.Product]++
+		shouldFail := failProduct == prod.Product
+		reqMu.Unlock()
+		if shouldFail {
+			return productVersionData{}, errors.New("HTTP 403 rate limit exceeded")
+		}
+		return builtin.Products[prod.Product], nil
+	}
+
+	srv := seedOnlineHealthServer(t, p, "srv-backoff", "tok-backoff", getNow())
+	triggerScan := func() {
+		t.Helper()
+		// Keep the server's LastSeenAt fresh as injected clock advances and clear previous scan op
+		// so every queueHealthScan call genuinely queues and runs prefetch.
+		seen := getNow()
+		srv.LastSeen = &seen
+		if err := p.store.PutServer(srv); err != nil {
+			t.Fatalf("refresh server heartbeat: %v", err)
+		}
+		if _, err := p.store.DB.Exec(`DELETE FROM mui_operations WHERE server_id=$1`, srv.ID); err != nil {
+			t.Fatalf("clear ops: %v", err)
+		}
+		if _, _, err := p.app.queueHealthScan(srv.ID, "127.0.0.1"); err != nil {
+			t.Fatalf("queueHealthScan: %v", err)
+		}
+		p.app.waitVersionDataRefresh()
+	}
+
+	// 1. Only redis is >24h stale -> ONLY redis is requested; all 12 other products get 0 requests.
+	triggerScan()
+	reqMu.Lock()
+	if reqCounts["redis"] != 1 {
+		t.Fatalf("expected redis requested once, got %d", reqCounts["redis"])
+	}
+	for _, spec := range trackedVersionProducts {
+		if spec.Product == "redis" {
+			continue
+		}
+		if reqCounts[spec.Product] != 0 {
+			t.Fatalf("expected fresh product %s to get 0 requests, got %d", spec.Product, reqCounts[spec.Product])
+		}
+	}
+	// Reset counts and simulate sing-box continuously failing (stale/empty cache).
+	reqCounts = map[string]int{}
+	failProduct = "sing-box"
+	reqMu.Unlock()
+
+	if _, err := p.store.DB.Exec(`DELETE FROM mui_version_data WHERE product='sing-box'`); err != nil {
+		t.Fatalf("delete sing-box cache: %v", err)
+	}
+
+	// 2. Call queueHealthScan 50 times while advancing time by 1 minute per call (total 49m < 1h).
+	// sing-box must be fetched ONLY ONCE; all other products 0 times.
+	failStart := getNow()
+	for i := 0; i < 50; i++ {
+		setNow(failStart.Add(time.Duration(i) * time.Minute))
+		triggerScan()
+	}
+	reqMu.Lock()
+	if reqCounts["sing-box"] != 1 {
+		t.Fatalf("expected failing sing-box to be requested only once within 1h across 50 scans, got %d", reqCounts["sing-box"])
+	}
+	for _, spec := range trackedVersionProducts {
+		if spec.Product == "sing-box" {
+			continue
+		}
+		if reqCounts[spec.Product] != 0 {
+			t.Fatalf("expected other product %s to get 0 requests during sing-box failure, got %d", spec.Product, reqCounts[spec.Product])
+		}
+	}
+	reqMu.Unlock()
+
+	// Verify GET /api/settings/health reports backoff retry window for sing-box.
+	code, body := healthAPICall(p, "GET", "/api/settings/health", nil)
+	if code != 200 {
+		t.Fatalf("GET /api/settings/health: %d %s", code, body)
+	}
+	var settingsResp shared.HealthSettingsResponse
+	if err := json.Unmarshal([]byte(body), &settingsResp); err != nil {
+		t.Fatalf("unmarshal settings: %v", err)
+	}
+	var foundSB *shared.HealthVersionDataProductStatus
+	for i := range settingsResp.VersionData.Products {
+		if settingsResp.VersionData.Products[i].Product == "sing-box" {
+			foundSB = &settingsResp.VersionData.Products[i]
+			break
+		}
+	}
+	if foundSB == nil || foundSB.RetryAt == nil || foundSB.RetryAfterSeconds <= 0 {
+		t.Fatalf("expected sing-box to report retryAt and retryAfterSeconds while backed off, got %+v", foundSB)
+	}
+
+	// 3. Advance past 1 hour (61 minutes after initial failure) -> sing-box is retried once.
+	setNow(failStart.Add(61 * time.Minute))
+	triggerScan()
+	reqMu.Lock()
+	if reqCounts["sing-box"] != 2 {
+		t.Fatalf("expected sing-box to retry after >1h backoff, got count=%d", reqCounts["sing-box"])
+	}
+	for _, spec := range trackedVersionProducts {
+		if spec.Product == "sing-box" {
+			continue
+		}
+		if reqCounts[spec.Product] != 0 {
+			t.Fatalf("expected fresh product %s still at 0 requests after 61m, got %d", spec.Product, reqCounts[spec.Product])
+		}
+	}
+	reqMu.Unlock()
+
+	// 4. Manual refresh ("立即刷新") ignores 1-hour backoff and refreshes ALL 13 products.
+	setNow(failStart.Add(62 * time.Minute))
+	code, body = healthAPICall(p, "POST", "/api/settings/health/version-data/refresh", nil)
+	if code != http.StatusAccepted {
+		t.Fatalf("manual refresh: want 202, got %d %s", code, body)
+	}
+	p.app.waitVersionDataRefresh()
+	reqMu.Lock()
+	if reqCounts["sing-box"] != 3 {
+		t.Fatalf("expected manual refresh to bypass backoff for sing-box (want 3, got %d)", reqCounts["sing-box"])
+	}
+	for _, spec := range trackedVersionProducts {
+		if spec.Product == "sing-box" {
+			continue
+		}
+		if reqCounts[spec.Product] != 1 {
+			t.Fatalf("expected manual refresh to fetch %s once, got %d", spec.Product, reqCounts[spec.Product])
+		}
+	}
+	reqMu.Unlock()
+
+	// 5. Manual refresh within 1-minute cooldown returns 200 without launching another fetch.
+	setNow(failStart.Add(62*time.Minute + 20*time.Second))
+	code, body = healthAPICall(p, "POST", "/api/settings/health/version-data/refresh", nil)
+	if code != http.StatusOK {
+		t.Fatalf("manual refresh inside 1m cooldown: want 200, got %d %s", code, body)
+	}
+	var coolStatus shared.HealthVersionDataStatus
+	if err := json.Unmarshal([]byte(body), &coolStatus); err != nil {
+		t.Fatalf("unmarshal cooldown status: %v", err)
+	}
+	if coolStatus.Started || coolStatus.CooldownSeconds <= 0 {
+		t.Fatalf("expected cooldown response with started=false cooldownSeconds>0, got %+v", coolStatus)
+	}
+	reqMu.Lock()
+	if reqCounts["sing-box"] != 3 {
+		t.Fatalf("cooldown manual refresh must not issue extra fetch, got %d", reqCounts["sing-box"])
+	}
+	reqMu.Unlock()
 }

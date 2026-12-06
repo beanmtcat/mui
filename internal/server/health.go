@@ -58,6 +58,34 @@ func (s *Store) LoadHealthReport(serverID string) (*storedHealthReport, error) {
 	return rep, nil
 }
 
+type storedHealthReportMeta struct {
+	ServerID     string
+	ScannedAt    time.Time
+	AgentVersion string
+}
+
+func (s *Store) LoadAllHealthReportMeta() (map[string]storedHealthReportMeta, error) {
+	rows, err := s.DB.Query(`SELECT server_id,scanned_at,agent_version FROM mui_health_reports`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]storedHealthReportMeta{}
+	for rows.Next() {
+		var id, agentVer string
+		var scannedMs int64
+		if err := rows.Scan(&id, &scannedMs, &agentVer); err != nil {
+			return nil, err
+		}
+		out[id] = storedHealthReportMeta{
+			ServerID:     id,
+			ScannedAt:    time.UnixMilli(scannedMs).UTC(),
+			AgentVersion: agentVer,
+		}
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) LoadAllHealthReports() (map[string]storedHealthReport, error) {
 	rows, err := s.DB.Query(`SELECT server_id,scanned_at,agent_version,facts,errors FROM mui_health_reports`)
 	if err != nil {
@@ -554,7 +582,7 @@ func (a *App) healthOverview(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 500, err.Error())
 		return
 	}
-	reports, err := a.Store.LoadAllHealthReports()
+	reports, err := a.Store.LoadAllHealthReportMeta()
 	if err != nil {
 		errorJSON(w, 500, err.Error())
 		return

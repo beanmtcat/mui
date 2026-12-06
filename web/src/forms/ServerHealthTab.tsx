@@ -1164,6 +1164,11 @@ export default function ServerHealthTab({
                                     <span className="pill neutral healthMiniPill">面板固定</span>
                                   )}
                                 </span>
+                              ) : sw.candidateNote ? (
+                                <div className="healthSwUpstreamCell">
+                                  <span className="hint">—</span>
+                                  <span className="hint healthSwSub">{sw.candidateNote}</span>
+                                </div>
                               ) : (
                                 <span className="hint">—</span>
                               )}

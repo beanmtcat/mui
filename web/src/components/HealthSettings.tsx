@@ -32,6 +32,14 @@ function formatDateTimeShort(iso?: string): string {
   return new Date(ms).toLocaleString();
 }
 
+function formatRetryDuration(seconds: number): string {
+  const sec = Math.max(1, Math.ceil(seconds));
+  if (sec >= 60) {
+    return `${Math.ceil(sec / 60)} 分钟`;
+  }
+  return `${sec} 秒`;
+}
+
 export default function HealthSettingsCard() {
   const { refreshTick, act } = useApp();
   const { busy, run } = useBusy();
@@ -271,12 +279,21 @@ export default function HealthSettingsCard() {
                             : "尚未更新"}
                       </td>
                       <td className="healthVdErr">
-                        {item.error ? (
-                          <div>
-                            <span className="bad">{item.error}</span>
-                            {item.errorAt && (
-                              <span className="mono hint healthSwSub">（{formatDateTimeShort(item.errorAt)}）</span>
+                        {item.error || (item.retryAfterSeconds && item.retryAfterSeconds > 0) ? (
+                          <div className="healthVdErrCell">
+                            {item.error && (
+                              <div>
+                                <span className="bad">{item.error}</span>
+                                {item.errorAt && (
+                                  <span className="mono hint healthSwSub">（{formatDateTimeShort(item.errorAt)}）</span>
+                                )}
+                              </div>
                             )}
+                            {item.retryAfterSeconds && item.retryAfterSeconds > 0 ? (
+                              <span className="hint healthVdBackoff">
+                                最近失败，{formatRetryDuration(item.retryAfterSeconds)}后重试
+                              </span>
+                            ) : null}
                           </div>
                         ) : (
                           <span className="hint">—</span>

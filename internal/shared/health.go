@@ -386,6 +386,7 @@ type HealthSoftwareVersion struct {
 	SourceKind        string `json:"sourceKind,omitempty"`
 	CurrentVersion    string `json:"currentVersion"`
 	CandidateVersion  string `json:"candidateVersion,omitempty"`
+	CandidateNote     string `json:"candidateNote,omitempty"`
 	CandidateSecurity bool   `json:"candidateSecurity,omitempty"`
 	CandidatePinned   bool   `json:"candidatePinned,omitempty"`
 	UpstreamLatest    string `json:"upstreamLatest,omitempty"`
@@ -445,12 +446,14 @@ type HealthSettings struct {
 
 // HealthVersionDataProductStatus describes the cached / built-in status of one tracked version-data product.
 type HealthVersionDataProductStatus struct {
-	Product   string     `json:"product"`
-	Label     string     `json:"label"`
-	Source    string     `json:"source"` // cache | builtin | missing
-	FetchedAt *time.Time `json:"fetchedAt,omitempty"`
-	Error     string     `json:"error,omitempty"`
-	ErrorAt   *time.Time `json:"errorAt,omitempty"`
+	Product           string     `json:"product"`
+	Label             string     `json:"label"`
+	Source            string     `json:"source"` // cache | builtin | missing
+	FetchedAt         *time.Time `json:"fetchedAt,omitempty"`
+	Error             string     `json:"error,omitempty"`
+	ErrorAt           *time.Time `json:"errorAt,omitempty"`
+	RetryAt           *time.Time `json:"retryAt,omitempty"`
+	RetryAfterSeconds int        `json:"retryAfterSeconds,omitempty"`
 }
 
 // HealthVersionDataStatus summarizes online version-data refresh state and per-product cache timestamps.

@@ -256,6 +256,8 @@ export type HealthVersionDataProductStatus = {
   fetchedAt?: string;
   error?: string;
   errorAt?: string;
+  retryAt?: string;
+  retryAfterSeconds?: number;
 };
 export type HealthVersionDataStatus = {
   enabled: boolean;
@@ -349,6 +351,7 @@ export type HealthSoftwareVersion = {
   sourceKind?: "package" | "third_party" | "container" | "panel" | "unmanaged" | string;
   currentVersion: string;
   candidateVersion?: string;
+  candidateNote?: string;
   candidateSecurity?: boolean;
   candidatePinned?: boolean;
   upstreamLatest?: string;

@@ -202,14 +202,31 @@ func productFromImageBase(repo string) (product, displayName string) {
 	}
 }
 
-func identifyContainerVersionProduct(c shared.HealthDockerContainer) (product, displayName, version string) {
+// isFloatingMajorImageTag reports whether a version string came from a Docker
+// image tag (rather than a version environment variable) and specifies fewer
+// numeric segments than the cycle's latest version (e.g. postgres:16 vs 16.16,
+// nginx:1.26 vs 1.26.3). Such rolling major/minor tags track the latest patch
+// on pull and must not be flagged as patch-behind.
+func isFloatingMajorImageTag(version string, fromImageTag bool, cycleLatest string) bool {
+	if !fromImageTag {
+		return false
+	}
+	verSegs, okV := parseNumericVersionSegments(version)
+	latSegs, okL := parseNumericVersionSegments(cycleLatest)
+	if !okV || !okL {
+		return false
+	}
+	return len(verSegs) < len(latSegs)
+}
+
+func identifyContainerVersionProduct(c shared.HealthDockerContainer) (product, displayName, version string, fromImageTag bool) {
 	// 1. Prefer allowlisted version environment variable for both product and version.
 	for _, spec := range containerProductEnvSpecs {
 		if raw := strings.TrimSpace(c.VersionEnv[spec.EnvVar]); raw != "" {
 			product = spec.Product
 			displayName = spec.DisplayName
 			if v := extractLeadingNumericVersion(raw); v != "" {
-				return product, displayName, v
+				return product, displayName, v, false
 			}
 			break
 		}
@@ -220,13 +237,13 @@ func identifyContainerVersionProduct(c shared.HealthDockerContainer) (product, d
 		product, displayName = productFromImageBase(repo)
 	}
 	if product == "" {
-		return "", "", ""
+		return "", "", "", false
 	}
 	// 3. Fallback to leading numeric part of image tag (excluding latest / empty).
 	if v := extractLeadingNumericVersion(tag); v != "" {
-		return product, displayName, v
+		return product, displayName, v, true
 	}
-	return product, displayName, ""
+	return product, displayName, "", false
 }
 
 func containerHasNonLoopbackPort(c shared.HealthDockerContainer) bool {
@@ -244,6 +261,7 @@ type appVersionTarget struct {
 	SourceLabel   string // "容器 <name>" or "Docker Engine"
 	ContainerName string
 	Version       string
+	FromImageTag  bool
 	Exposed       bool
 }
 
@@ -262,7 +280,7 @@ func collectAppVersionTargets(facts shared.HealthFacts) []appVersionTarget {
 		})
 	}
 	for _, c := range facts.Docker.Containers {
-		prod, disp, ver := identifyContainerVersionProduct(c)
+		prod, disp, ver, fromTag := identifyContainerVersionProduct(c)
 		if prod == "" || ver == "" {
 			continue
 		}
@@ -276,6 +294,7 @@ func collectAppVersionTargets(facts shared.HealthFacts) []appVersionTarget {
 			SourceLabel:   "容器 " + name,
 			ContainerName: name,
 			Version:       ver,
+			FromImageTag:  fromTag,
 			Exposed:       containerHasNonLoopbackPort(c),
 		})
 	}
@@ -462,6 +481,7 @@ func evalAppPatchBehind(facts shared.HealthFacts, ctx healthEvalContext) shared.
 	var behind []behindFinding
 	var unknownNotes []string
 	anyExposed := false
+	skippedFloating := 0
 
 	for _, t := range targets {
 		rp, ok := snap.getProduct(t.Product)
@@ -481,6 +501,10 @@ func evalAppPatchBehind(facts shared.HealthFacts, ctx healthEvalContext) shared.
 		}
 		if cyc.Latest == "" {
 			unknownNotes = append(unknownNotes, fmt.Sprintf("%s（%s，大版本 %s 缺少最新小版本数据）", t.DisplayName, t.SourceLabel, cyc.Cycle))
+			continue
+		}
+		if isFloatingMajorImageTag(t.Version, t.FromImageTag, cyc.Latest) {
+			skippedFloating++
 			continue
 		}
 		if cmp, ok := compareNumericVersion(t.Version, cyc.Latest); ok && cmp < 0 {
@@ -543,7 +567,13 @@ func evalAppPatchBehind(facts shared.HealthFacts, ctx healthEvalContext) shared.
 	}
 
 	res.Status = shared.HealthStatusPass
-	res.Summary = fmt.Sprintf("已检查 %d 个软件实例，维护期内的软件均已处于同大版本最新小版本", len(targets))
+	if skippedFloating > 0 && skippedFloating == len(targets) {
+		res.Summary = fmt.Sprintf("已检查 %d 个软件实例，镜像标签仅固定到大版本，未参与小版本落后比对", len(targets))
+	} else if skippedFloating > 0 {
+		res.Summary = fmt.Sprintf("已检查 %d 个软件实例，维护期内的软件均已处于同大版本最新小版本（另有 %d 个仅固定到大版本的镜像标签已跳过）", len(targets), skippedFloating)
+	} else {
+		res.Summary = fmt.Sprintf("已检查 %d 个软件实例，维护期内的软件均已处于同大版本最新小版本", len(targets))
+	}
 	return res
 }
 
@@ -705,7 +735,7 @@ func consultedVersionProducts(server shared.Server, facts *shared.HealthFacts) [
 				list = append(list, "docker-engine")
 			}
 			for _, c := range facts.Docker.Containers {
-				if prod, _, ver := identifyContainerVersionProduct(c); prod != "" && ver != "" {
+				if prod, _, ver, _ := identifyContainerVersionProduct(c); prod != "" && ver != "" {
 					list = append(list, prod)
 				}
 			}

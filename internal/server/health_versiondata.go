@@ -31,6 +31,7 @@ const (
 	versionDataMaxConcurrency   = 3
 	versionDataMaxRespBytes     = 1 << 20 // 1 MiB
 	versionDataRefreshInterval  = 24 * time.Hour
+	versionDataFailureBackoff   = 1 * time.Hour
 	versionDataStaleThreshold   = 7 * 24 * time.Hour
 	versionDataManualCooldown   = 1 * time.Minute
 	versionDataMaxRedirects     = 5
@@ -594,6 +595,17 @@ func (a *App) versionDataStatus(now time.Time, started bool, cooldownSec int) sh
 					st.ErrorAt = &t
 				}
 			}
+			if cfg.FetchVersionData {
+				if rem, inBackoff := versionDataProductBackoffRemaining(row, now); inBackoff {
+					retryAt := row.ErrorAt.UTC().Add(versionDataFailureBackoff)
+					st.RetryAt = &retryAt
+					sec := int((rem + time.Second - 1) / time.Second)
+					if sec < 1 {
+						sec = 1
+					}
+					st.RetryAfterSeconds = sec
+				}
+			}
 		}
 		products = append(products, st)
 	}
@@ -617,9 +629,49 @@ func (a *App) getVersionDataFetcher() *versionDataFetcher {
 	return a.versionDataFetcher
 }
 
+// versionDataProductBackoffRemaining reports whether a product is in the
+// 1-hour failure backoff window: error_at is within 1 hour of now and strictly
+// newer than fetched_at (meaning the latest attempt failed).
+func versionDataProductBackoffRemaining(row storedVersionDataRow, now time.Time) (time.Duration, bool) {
+	if row.ErrorAt.IsZero() {
+		return 0, false
+	}
+	if !row.FetchedAt.IsZero() && !row.ErrorAt.After(row.FetchedAt) {
+		return 0, false
+	}
+	elapsed := now.UTC().Sub(row.ErrorAt.UTC())
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if elapsed >= versionDataFailureBackoff {
+		return 0, false
+	}
+	return versionDataFailureBackoff - elapsed, true
+}
+
+// selectVersionDataPrefetchProducts returns only the tracked products that need
+// an automatic prefetch right now: cache missing/unusable or older than 24h,
+// excluding any product currently inside its 1-hour failure backoff window.
+func selectVersionDataPrefetchProducts(cached map[string]storedVersionDataRow, now time.Time) []trackedVersionProduct {
+	var due []trackedVersionProduct
+	for _, spec := range trackedVersionProducts {
+		row, ok := cached[spec.Product]
+		needsRefresh := !ok || row.FetchedAt.IsZero() || row.Data == nil || !productDataUsable(spec, *row.Data) || now.UTC().Sub(row.FetchedAt.UTC()) >= versionDataRefreshInterval
+		if !needsRefresh {
+			continue
+		}
+		if _, inBackoff := versionDataProductBackoffRemaining(row, now); inBackoff {
+			continue
+		}
+		due = append(due, spec)
+	}
+	return due
+}
+
 // maybePrefetchVersionData checks whether online fetching is enabled and any
-// tracked product cache is missing or older than 24 hours, and if so launches
-// a single non-blocking background refresh. Called from queueHealthScan so
+// eligible tracked product (cache missing or older than 24h, and not in 1-hour
+// failure backoff) needs refreshing, and if so launches a single non-blocking
+// background refresh for only those products. Called from queueHealthScan so
 // evaluation in /agent/health never performs network I/O.
 func (a *App) maybePrefetchVersionData() {
 	cfg, err := a.Store.loadHealthSettings()
@@ -632,23 +684,25 @@ func (a *App) maybePrefetchVersionData() {
 		log.Printf("health versiondata prefetch check: %v", err)
 		return
 	}
-	needsRefresh := false
-	for _, spec := range trackedVersionProducts {
-		row, ok := cached[spec.Product]
-		if !ok || row.FetchedAt.IsZero() || row.Data == nil || now.Sub(row.FetchedAt) >= versionDataRefreshInterval {
-			needsRefresh = true
-			break
-		}
-	}
-	if !needsRefresh {
+	due := selectVersionDataPrefetchProducts(cached, now)
+	if len(due) == 0 {
 		return
 	}
-	a.startVersionDataRefresh(false)
+	a.startVersionDataRefresh(false, due)
 }
 
 // startVersionDataRefresh launches at most one concurrent background refresh.
-// When manual is true, enforces the 1-minute cooldown between manual triggers.
-func (a *App) startVersionDataRefresh(manual bool) (started bool, cooldownSec int) {
+// When manual is true, enforces the 1-minute cooldown between manual triggers
+// and refreshes all tracked products regardless of failure backoff.
+func (a *App) startVersionDataRefresh(manual bool, targets []trackedVersionProduct) (started bool, cooldownSec int) {
+	if manual {
+		targets = trackedVersionProducts
+	}
+	if len(targets) == 0 {
+		return false, 0
+	}
+	list := append([]trackedVersionProduct(nil), targets...)
+
 	now := a.healthClockNow()
 	a.versionDataMu.Lock()
 	if a.versionDataRefreshing {
@@ -681,12 +735,19 @@ func (a *App) startVersionDataRefresh(manual bool) (started bool, cooldownSec in
 			close(done)
 			a.versionDataMu.Unlock()
 		}()
-		a.runVersionDataRefresh()
+		a.runVersionDataRefreshProducts(list)
 	}()
 	return true, 0
 }
 
 func (a *App) runVersionDataRefresh() {
+	a.runVersionDataRefreshProducts(trackedVersionProducts)
+}
+
+func (a *App) runVersionDataRefreshProducts(targets []trackedVersionProduct) {
+	if len(targets) == 0 {
+		return
+	}
 	// Re-check setting right before making any network request.
 	cfg, err := a.Store.loadHealthSettings()
 	if err != nil || !cfg.FetchVersionData {
@@ -701,7 +762,7 @@ func (a *App) runVersionDataRefresh() {
 	sem := make(chan struct{}, versionDataMaxConcurrency)
 	var wg sync.WaitGroup
 
-	for _, spec := range trackedVersionProducts {
+	for _, spec := range targets {
 		spec := spec
 		wg.Add(1)
 		go func() {
@@ -755,7 +816,7 @@ func (a *App) healthVersionDataRefresh(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusBadRequest, "在线获取版本数据已关闭，请先开启后再刷新")
 		return
 	}
-	started, cooldownSec := a.startVersionDataRefresh(true)
+	started, cooldownSec := a.startVersionDataRefresh(true, trackedVersionProducts)
 	if started {
 		a.auditRequest(r, "settings.health.version_data.refresh", "mui_version_data", "triggered")
 	}

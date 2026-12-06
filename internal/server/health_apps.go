@@ -1072,7 +1072,7 @@ func buildServerSoftwareVersions(
 				SupportStatus:  shared.SoftwareSupportUnknown,
 				Note:           c.Image,
 			}
-			if prod, disp, ver := identifyContainerVersionProduct(c); prod != "" {
+			if prod, disp, ver, fromTag := identifyContainerVersionProduct(c); prod != "" {
 				if disp != "" {
 					row.Name = disp
 				}
@@ -1083,7 +1083,9 @@ func buildServerSoftwareVersions(
 							st, eolDate, _ := evaluateCycleSupport(cyc, now)
 							row.SupportStatus = st
 							row.SupportEOLDate = eolDate
-							if st != shared.SoftwareSupportEOL && cyc.Latest != "" {
+							if cyc.Latest != "" && isFloatingMajorImageTag(ver, fromTag, cyc.Latest) {
+								row.CandidateNote = "标签只固定到大版本"
+							} else if st != shared.SoftwareSupportEOL && cyc.Latest != "" {
 								if cmp, ok := compareNumericVersion(ver, cyc.Latest); ok && cmp < 0 {
 									row.CandidateVersion = cyc.Latest
 									row.PatchBehind = true
