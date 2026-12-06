@@ -5,6 +5,8 @@ import {
   type HealthCheckResult,
   type HealthCounts,
   type HealthGrade,
+  type HealthPackageUpdate,
+  type HealthSSHKeyFinding,
   type Operation,
   type ServerHealthReport,
   type ServerHealthSummary,
@@ -31,6 +33,7 @@ const SEVERITY_META: Record<string, { label: string; cls: string; order: number 
 };
 
 const CATEGORY_ORDER: { id: string; label: string }[] = [
+  { id: "patch", label: "补丁与漏洞" },
   { id: "ssh", label: "SSH" },
   { id: "account", label: "账户与权限" },
   { id: "exposure", label: "暴露面" },
@@ -99,6 +102,102 @@ export function buildHealthTooltip(summary?: ServerHealthSummary): string {
     lines.push(`体检进行中（${summary.activeScan.status === "running" ? "执行中" : "排队中"}）`);
   }
   return lines.join("\n");
+}
+
+const PATCH_PKG_COLLAPSE_LIMIT = 20;
+
+function PatchPackagesBlock({
+  packages,
+  total,
+}: {
+  packages: HealthPackageUpdate[];
+  total?: number;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const totalCount = total && total > packages.length ? total : packages.length;
+  const truncatedUpload = totalCount > packages.length;
+  const canCollapse = packages.length > PATCH_PKG_COLLAPSE_LIMIT;
+  const visible = canCollapse && !expanded ? packages.slice(0, PATCH_PKG_COLLAPSE_LIMIT) : packages;
+
+  return (
+    <div className="healthDetailListBlock">
+      <div className="healthDetailListHead">
+        <span className="healthFieldLabel">可升级包</span>
+        <span className="hint">
+          共 {totalCount} 个
+          {truncatedUpload ? `（仅展示关键包明细 ${packages.length} 个）` : ""}
+        </span>
+      </div>
+      <ul className="healthPkgList">
+        {visible.map((pkg) => (
+          <li key={`${pkg.name}@${pkg.candidate}`} className="healthPkgRow">
+            <div className="healthPkgNameWrap">
+              {pkg.critical && <span className="pill orange healthMiniPill">关键</span>}
+              <code className="mono healthPkgName">{pkg.name}</code>
+            </div>
+            <span className="mono hint healthPkgVer">
+              {pkg.current ? `${pkg.current} → ${pkg.candidate}` : `新安装 ${pkg.candidate}`}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {canCollapse && (
+        <button
+          type="button"
+          className="textButton healthListToggle"
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {expanded
+            ? "收起可升级包列表"
+            : `展开其余 ${packages.length - PATCH_PKG_COLLAPSE_LIMIT} 个包（共 ${totalCount} 个）`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function SSHKeysBlock({ keys }: { keys: HealthSSHKeyFinding[] }) {
+  const issueBadge = (issue: string) => {
+    if (issue === "untrusted_and_weak") return { label: "基线外 · 弱密钥", cls: "pill bad healthMiniPill" };
+    if (issue === "untrusted") return { label: "基线外", cls: "pill orange healthMiniPill" };
+    return { label: "弱密钥", cls: "pill accent healthMiniPill" };
+  };
+
+  return (
+    <div className="healthDetailListBlock">
+      <div className="healthDetailListHead">
+        <span className="healthFieldLabel">异常公钥</span>
+        <span className="hint">共 {keys.length} 把</span>
+      </div>
+      <ul className="healthKeyList">
+        {keys.map((item) => {
+          const badge = issueBadge(item.issue);
+          return (
+            <li key={`${item.user}:${item.fingerprint}`} className="healthKeyRow">
+              <div className="healthKeyHead">
+                <span className={badge.cls}>{badge.label}</span>
+                <strong className="healthKeyUser">{item.user}</strong>
+                <code className="mono healthKeyType">
+                  {item.rsaBits ? `${item.type} (${item.rsaBits} 位)` : item.type}
+                </code>
+                {item.options && item.options.length > 0 && (
+                  <span className="mono hint healthKeyOpts">{item.options.join(", ")}</span>
+                )}
+              </div>
+              <code className="mono healthKeyFp">{item.fingerprint}</code>
+              {(item.comment || item.reason) && (
+                <div className="healthKeyMeta hint">
+                  {item.comment && <span>注释：{item.comment}</span>}
+                  {item.comment && item.reason && <span> · </span>}
+                  {item.reason && <span>{item.reason}</span>}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
 }
 
 function RemediationBlock({
@@ -401,11 +500,23 @@ export default function ServerHealthTab({
                               <span className="mono healthActualValue">{check.actual}</span>
                             </div>
                           )}
+                          {check.id === "patch.reboot" && typeof check.rebootDays === "number" && (
+                            <div className="healthFieldRow">
+                              <span className="healthFieldLabel">已等待</span>
+                              <span>{check.rebootDays === 0 ? "不足 1 天" : `${check.rebootDays} 天`}</span>
+                            </div>
+                          )}
                           {check.risk && (
                             <div className="healthFieldRow">
                               <span className="healthFieldLabel">风险说明</span>
                               <span>{check.risk}</span>
                             </div>
+                          )}
+                          {check.packages && check.packages.length > 0 && (
+                            <PatchPackagesBlock packages={check.packages} total={check.packagesTotal} />
+                          )}
+                          {check.sshKeys && check.sshKeys.length > 0 && (
+                            <SSHKeysBlock keys={check.sshKeys} />
                           )}
                           {check.id === "sys.agent_version" && check.canUpgrade ? (
                             <div className="healthUpgradeAction">

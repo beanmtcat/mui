@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"mui/internal/shared"
 )
@@ -83,14 +84,17 @@ func buildSSHRemediation(directiveLines, sshdTestArgs, verifyPattern string) *sh
 }
 
 type healthEvalContext struct {
-	Server              shared.Server
-	AgentVersion        string
-	PanelReleaseVersion string
-	SSHFails24h         int64
-	SSHUniqueIPs24h     int
-	SSHBruteThreshold   int64
-	LoginUserBaseline   map[string]bool
-	BaselineInitialized bool
+	Server                    shared.Server
+	AgentVersion              string
+	PanelReleaseVersion       string
+	Now                       time.Time
+	SSHFails24h               int64
+	SSHUniqueIPs24h           int
+	SSHBruteThreshold         int64
+	LoginUserBaseline         map[string]bool
+	BaselineInitialized       bool
+	SSHKeyBaseline            map[string]bool
+	SSHKeyBaselineInitialized bool
 }
 
 type riskyServiceSpec struct {
@@ -111,13 +115,19 @@ var riskyServicePorts = map[int]riskyServiceSpec{
 	10250: {Name: "Kubelet", Severity: shared.HealthSeverityHigh},
 }
 
-// healthCheckOrder defines the canonical display order for Phase A checks.
+// healthCheckOrder defines the canonical display order for Phase A + Phase B checks.
 var healthCheckOrder = []string{
+	"patch.security",
+	"patch.reboot",
+	"patch.eol",
+	"patch.auto",
+	"patch.index",
 	"ssh.empty_password",
 	"ssh.root_password",
 	"ssh.password_auth",
 	"ssh.weak_crypto",
 	"ssh.max_auth_tries",
+	"ssh.keys",
 	"acct.uid0",
 	"acct.empty_password",
 	"acct.new_login_user",
@@ -128,17 +138,25 @@ var healthCheckOrder = []string{
 	"sys.agent_version",
 }
 
-// evaluateHealthChecks runs all Phase A check rules against collected facts and
-// panel context. It returns evaluated check results in canonical order plus the
-// current interactive login usernames (used to initialize baseline on first scan).
-func evaluateHealthChecks(facts shared.HealthFacts, ctx healthEvalContext) ([]shared.HealthCheckResult, []string) {
+// evaluateHealthChecks runs all Phase A + Phase B check rules against collected
+// facts and panel context. It returns evaluated check results in canonical order
+// plus the current interactive login usernames and SSH authorized key baseline
+// values (used to initialize baselines on first successful collection).
+func evaluateHealthChecks(facts shared.HealthFacts, ctx healthEvalContext) ([]shared.HealthCheckResult, []string, []string) {
+	sshKeysRes, sshKeyValues := evalSSHKeys(facts, ctx)
 	acctNewRes, loginUsers := evalAcctNewLoginUser(facts, ctx)
 	results := []shared.HealthCheckResult{
+		evalPatchSecurity(facts),
+		evalPatchReboot(facts, ctx),
+		evalPatchEOL(facts, ctx),
+		evalPatchAuto(facts),
+		evalPatchIndex(facts, ctx),
 		evalSSHEmptyPassword(facts),
 		evalSSHRootPassword(facts),
 		evalSSHPasswordAuth(facts, ctx),
 		evalSSHWeakCrypto(facts),
 		evalSSHMaxAuthTries(facts),
+		sshKeysRes,
 		evalAcctUID0(facts),
 		evalAcctEmptyPassword(facts),
 		acctNewRes,
@@ -148,7 +166,7 @@ func evaluateHealthChecks(facts shared.HealthFacts, ctx healthEvalContext) ([]sh
 		evalSysTimeSync(facts),
 		evalSysAgentVersion(ctx),
 	}
-	return results, loginUsers
+	return results, loginUsers, sshKeyValues
 }
 
 // computeHealthGrade derives overall server grade and severity/status counters

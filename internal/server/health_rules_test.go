@@ -539,7 +539,7 @@ func TestSSHNotStartedPrivilegeSeparationHint(t *testing.T) {
 				t.Fatalf("expected isSSHServiceNotStarted=true for %q", tc.errMsg)
 			}
 
-			results, _ := evaluateHealthChecks(facts, baseCtx)
+			results, _, _ := evaluateHealthChecks(facts, baseCtx)
 			byID := make(map[string]shared.HealthCheckResult, len(results))
 			for _, r := range results {
 				byID[r.ID] = r
@@ -601,7 +601,7 @@ func TestSSHNotStartedPrivilegeSeparationHint(t *testing.T) {
 			t.Fatalf("expected isSSHServiceNotStarted=true when ssh_root fails with privsep error")
 		}
 
-		results, _ := evaluateHealthChecks(facts, baseCtx)
+		results, _, _ := evaluateHealthChecks(facts, baseCtx)
 		byID := make(map[string]shared.HealthCheckResult, len(results))
 		for _, r := range results {
 			byID[r.ID] = r
@@ -637,7 +637,7 @@ func TestSSHNotStartedPrivilegeSeparationHint(t *testing.T) {
 			t.Fatalf("expected isSSHServiceNotStarted=false for timeout")
 		}
 
-		results, _ := evaluateHealthChecks(facts, baseCtx)
+		results, _, _ := evaluateHealthChecks(facts, baseCtx)
 		byID := make(map[string]shared.HealthCheckResult, len(results))
 		for _, r := range results {
 			byID[r.ID] = r
@@ -680,7 +680,7 @@ func TestSSHNotStartedPrivilegeSeparationHint(t *testing.T) {
 		facts := baseHealthyFacts()
 		facts.Errors = map[string]string{"ssh": openSSHPrivsepErr}
 		facts.Exposure.UFWStatus = "inactive"
-		results, _ := evaluateHealthChecks(facts, baseCtx)
+		results, _, _ := evaluateHealthChecks(facts, baseCtx)
 		grade, _, reason := computeHealthGrade(results)
 		if grade != shared.HealthGradeHigh || reason != "" {
 			t.Fatalf("high failure must override incomplete, got grade=%q reason=%q", grade, reason)

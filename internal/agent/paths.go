@@ -8,8 +8,9 @@ import (
 
 const (
 	ConfigDir          = "/etc/mui-agent"
-	DataDir            = "/var/lib/mui-agent"
-	SocketPath         = "/run/mui-agent/helper.sock"
+	DataDir              = "/var/lib/mui-agent"
+	HelperHealthStateDir = "/var/lib/mui-agent-helper/health"
+	SocketPath           = "/run/mui-agent/helper.sock"
 	ForwardDir                   = "/etc/mui-forward"
 	ForwardConfig                = ForwardDir + "/forwards.json"
 	ForwardEntryProtection       = ForwardDir + "/entry-protection.json"

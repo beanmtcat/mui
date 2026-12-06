@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	healthScanTotalTimeout   = 2 * time.Minute
+	healthScanTotalTimeout   = 3 * time.Minute
 	healthScanCommandTimeout = 20 * time.Second
 	healthMaxOutputBytes     = 512 * 1024
 	healthMaxFileBytes       = 512 * 1024
@@ -56,10 +56,20 @@ var (
 // Debian, Ubuntu, and Alpine samples without needing root or Linux.
 type healthEnv interface {
 	Run(ctx context.Context, name string, args ...string) (string, error)
+	RunWithOptions(ctx context.Context, timeout time.Duration, extraEnv []string, name string, args ...string) (string, error)
 	LookPath(name string) (string, error)
 	ReadFile(path string) ([]byte, error)
+	ReadRegularFileLimit(path string, maxBytes int64) ([]byte, error)
 	ReadDir(path string) ([]string, error)
 	StatExists(path string) bool
+	StatModTime(path string) (time.Time, bool)
+	MkdirAll(path string, perm os.FileMode) error
+	WriteFile(path string, data []byte, perm os.FileMode) error
+	StateDir() string
+	Now() time.Time
+	KernelRelease() (string, error)
+	CheckPOSIXLock(path string) (bool, error)
+	CheckProcLock(path string) (bool, error)
 	IsOpenRC() bool
 	RunningProcesses() ([]string, error)
 }
@@ -96,10 +106,13 @@ func collectHealthFacts(parent context.Context, env healthEnv) shared.HealthFact
 	}
 
 	// 2. SSH effective configuration (global + root Match context).
-	collectSSHFacts(ctx, env, &facts, recordErr)
+	sshdGlobalOut := collectSSHFacts(ctx, env, &facts, recordErr)
 
 	// 3. Accounts (/etc/passwd, /etc/shadow empty passwords only, sudoers).
-	collectAccountFacts(env, &facts, recordErr)
+	passwdRaw, passwdOK := collectAccountFacts(env, &facts, recordErr)
+
+	// 3b. SSH authorized public keys audit (root + login accounts).
+	collectSSHKeyFacts(env, &facts, sshdGlobalOut, passwdRaw, passwdOK, recordErr)
 
 	// 4. Exposure (UFW verbose + non-loopback TCP listeners).
 	collectExposureFacts(ctx, env, &facts, recordErr)
@@ -107,54 +120,62 @@ func collectHealthFacts(parent context.Context, env healthEnv) shared.HealthFact
 	// 5. System basics (time synchronization).
 	collectSystemFacts(ctx, env, &facts, recordErr)
 
+	// 6. OS patch status, reboot state, auto-updates, and index freshness.
+	collectPatchFacts(ctx, env, &facts, recordErr)
+
 	if len(facts.Errors) == 0 {
 		facts.Errors = nil
 	}
 	return facts
 }
 
-func collectSSHFacts(ctx context.Context, env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) {
+func collectSSHFacts(ctx context.Context, env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) string {
 	sshFacts := &shared.HealthSSHFacts{}
 	facts.SSH = sshFacts
 
 	sshdBin, err := env.LookPath("sshd")
 	if err != nil {
 		recordErr("ssh", fmt.Errorf("未找到 sshd 命令: %w", err))
-		return
+		return ""
 	}
 	sshFacts.Installed = true
 
 	out, err := env.Run(ctx, sshdBin, "-T")
 	if err != nil {
 		recordErr("ssh", err)
-		return
+		return ""
 	}
 	sshFacts.Global = parseSSHDTest(out)
 	if len(sshFacts.Global) == 0 {
 		recordErr("ssh", errors.New("sshd -T 未输出有效配置"))
-		return
+		return out
 	}
 
 	rootOut, err := env.Run(ctx, sshdBin, "-T", "-C", "user=root,host=,addr=")
 	if err != nil {
 		recordErr("ssh_root", err)
-		return
+		return out
 	}
 	sshFacts.Root = parseSSHDTest(rootOut)
 	if len(sshFacts.Root) == 0 {
 		recordErr("ssh_root", errors.New("sshd -T -C user=root,host=,addr= 未输出有效配置"))
 	}
+	return out
 }
 
-func collectAccountFacts(env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) {
+func collectAccountFacts(env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) (string, bool) {
 	acct := &shared.HealthAccountFacts{}
 	facts.Accounts = acct
 
+	var passwdRaw string
+	passwdOK := false
 	if raw, err := env.ReadFile("/etc/passwd"); err != nil {
 		recordErr("passwd", err)
 	} else {
+		passwdRaw = string(raw)
+		passwdOK = true
 		acct.PasswdRead = true
-		acct.Users, acct.PasswdTruncated = parsePasswd(string(raw))
+		acct.Users, acct.PasswdTruncated = parsePasswd(passwdRaw)
 	}
 
 	if raw, err := env.ReadFile("/etc/shadow"); err != nil {
@@ -165,6 +186,7 @@ func collectAccountFacts(env healthEnv, facts *shared.HealthFacts, recordErr fun
 	}
 
 	collectSudoersFacts(env, acct, recordErr)
+	return passwdRaw, passwdOK
 }
 
 func collectSudoersFacts(env healthEnv, acct *shared.HealthAccountFacts, recordErr func(string, error)) {
@@ -969,6 +991,41 @@ func trimHealthUpload(upload *shared.HealthScanUpload, maxBytes int) {
 	}
 	if upload.Facts.Exposure != nil && len(upload.Facts.Exposure.Listeners) > 64 {
 		upload.Facts.Exposure.Listeners = upload.Facts.Exposure.Listeners[:64]
+	}
+	if encodedLen() <= maxBytes {
+		return
+	}
+	if upload.Facts.Patches != nil && len(upload.Facts.Patches.Updates) > 0 {
+		// First drop non-security updates, then retain only critical-candidate
+		// security updates so the 256 KiB payload cap is respected without losing
+		// high-severity packages.
+		sec := make([]shared.HealthPackageUpdate, 0, len(upload.Facts.Patches.Updates))
+		for _, u := range upload.Facts.Patches.Updates {
+			if u.Security {
+				sec = append(sec, u)
+			}
+		}
+		if len(sec) < len(upload.Facts.Patches.Updates) {
+			upload.Facts.Patches.Updates = sec
+			upload.Facts.Patches.UpdatesTruncated = true
+		}
+		if encodedLen() > maxBytes {
+			crit := make([]shared.HealthPackageUpdate, 0, 64)
+			for _, u := range upload.Facts.Patches.Updates {
+				if isPayloadCapPriorityPkg(u.Name) {
+					crit = append(crit, u)
+				}
+			}
+			upload.Facts.Patches.Updates = crit
+			upload.Facts.Patches.UpdatesTruncated = true
+		}
+	}
+	if encodedLen() <= maxBytes {
+		return
+	}
+	if upload.Facts.SSH != nil && upload.Facts.SSH.Keys != nil && len(upload.Facts.SSH.Keys.Keys) > 100 {
+		upload.Facts.SSH.Keys.Keys = upload.Facts.SSH.Keys.Keys[:100]
+		upload.Facts.SSH.Keys.Truncated = true
 	}
 }
 

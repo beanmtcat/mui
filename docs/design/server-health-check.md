@@ -56,18 +56,21 @@
 
 **不动系统的软件源**：Debian / Ubuntu 刷新时用 `apt-get -o Dir::State::Lists=<helper 状态目录>/apt-lists -o Dir::Cache=<…>/apt-cache update`，模拟升级时带上同样的参数。这样既不会和系统自己的 `apt` / unattended-upgrades 抢锁，也不会改变系统的软件源状态。刷新最多 24 小时一次。系统的 dpkg 锁被占用（正在升级）时，本项记为「未知：系统正在安装更新」。
 
-**支持期表放在面板里**，不随 Agent 发布。日常数据从 endoflife.date 在线拉取（见 2.7 节），下表只是面板内置的初始值，在线拉取失败时使用，**实现时要按各发行版的官方公告逐条核对**：
+**支持期表放在面板里**，不随 Agent 发布。日常数据在阶段 B2 从 endoflife.date 在线拉取（见 2.7 节），下表是阶段 B 面板内置并按各发行版官方公告核对后的日期：
 
-| 系统 | 安全支持截止 | 说明 |
+| 系统 | 安全支持截止 | 说明 / 出处 |
 | --- | --- | --- |
-| Ubuntu 22.04 | 2027-06 | 标准支持；Ubuntu Pro 可延长，面板不检查 |
-| Ubuntu 24.04 | 2029-06 | |
-| Ubuntu 26.04 | 2031-06 | |
-| Debian 11 | 2026-08-31（LTS 已结束） | 现在已过期，接入的话会直接显示**高** |
-| Debian 12 | 2028-06-30（含 LTS） | |
-| Debian 13 | 以官方公告为准 | |
-| Alpine 3.19 / 3.20 / 3.21 | 已过期 | |
-| Alpine 3.22 / 3.23 | 2027-05 / 2027-11 | |
+| Ubuntu 22.04 | 2027-06-01 | 标准安全支持（不含 Ubuntu Pro / ESM）；来源：Ubuntu `release-cycle`、`distro-info-data/ubuntu.csv` |
+| Ubuntu 24.04 | 2029-05-31 | 标准安全支持（不含 Ubuntu Pro / ESM）；来源：同上 |
+| Ubuntu 26.04 | 2031-05-29 | 标准安全支持（不含 Ubuntu Pro / ESM）；来源：同上 |
+| Debian 11 | 2026-08-31 | 含 Debian LTS（已结束，接入显示**高**）；来源：Debian Wiki `LTS`、`distro-info-data/debian.csv` |
+| Debian 12 | 2028-06-30 | 含 Debian LTS；来源：同上 |
+| Debian 13 | 2030-06-30 | 含 Debian LTS；来源：同上 |
+| Alpine 3.19 | 2025-11-01 | main 仓库支持（已结束）；来源：`alpinelinux.org/releases/` |
+| Alpine 3.20 | 2026-04-01 | main 仓库支持（已结束）；来源：同上 |
+| Alpine 3.21 | 2026-11-01 | main 仓库支持（已结束）；来源：同上 |
+| Alpine 3.22 | 2027-05-01 | main 仓库支持；来源：同上 |
+| Alpine 3.23 | 2027-11-01 | main 仓库支持；来源：同上 |
 
 ### 2.2 SSH
 
@@ -253,11 +256,12 @@ Agent **不会自行定时体检**，只在收到任务时执行一次。
 ### 4.1 Agent / helper
 
 - helper 新增只读操作 `health.scan`：不占写锁，和 `ids.poll` 同一类。
-- 所有命令都用固定参数直接执行，不经过 shell；单条命令超时 20 秒，整次体检限时 2 分钟；用 `nice` / `ionice` 降低优先级。
-- 刷新软件源是唯一需要联网的步骤，只在体检时进行：上次刷新超过 24 小时才刷新。失败时继续用上次的索引，并把 `patch.index` 标为过期。
-- 上次刷新软件源的时间存在 helper 的状态目录里，Agent 重启或升级后不会丢失。公钥和账户的基线不放在服务器上，由面板的 `mui_health_baselines` 保存：第一次体检时面板自动建立基线，之后的体检和基线对比。这样基线不会被服务器上的入侵者篡改。
+- 所有命令都用固定参数直接执行，不经过 shell；单条命令超时 20 秒（其中 `apt-get update` 单条放宽到 90 秒），整次体检总限时 3 分钟（小于 helper 的 4 分钟超时和面板 5 分钟重新认领窗口）；用 `nice` / `ionice` 降低优先级。
+- Debian / Ubuntu 刷新独立索引目录时通过环境变量 `APT_CONFIG` 指向 helper 状态目录下的私有配置文件，将其 `Dir::Etc::main` 指向另一份私有配置文件（复制既有 `/etc/apt/apt.conf` 内容后追加 `#clear APT::Update::Pre-Invoke;`、`#clear APT::Update::Post-Invoke;`、`#clear APT::Update::Post-Invoke-Success;`），从而只清空更新钩子（避免触发 Ubuntu `command-not-found` / ESM 写系统文件），同时保留 `/etc/apt/apt.conf.d` 中的代理等设置。
+- 刷新软件源是唯一需要联网的步骤，只在体检时进行：上次刷新超过 24 小时才刷新。失败时继续用上次的索引，并把 `patch.index` 标为过期（从未成功刷新时 `patch.security` 记为「未知」）。
+- 上次刷新软件源的时间存在 helper 的状态目录（`/var/lib/mui-agent-helper/health`）里，Agent 重启或升级后不会丢失。公钥和账户的基线不放在服务器上，由面板的 `mui_health_baselines` 与 `mui_health_baseline_state` 保存：某类数据第一次采集成功时（即使为空）面板即写入 `mui_health_baseline_state` 建立基线，之后的体检与基线对比。这样基线不会被服务器上的入侵者篡改，也不会因首次 0 公钥导致漏报。
 - 上报体积上限 256 KB。包列表超过 500 个时只报数量和关键包。
-- 兼容旧 Agent：面板按 Agent 版本判断是否支持体检，不支持时「立即体检」按钮不可用，并提示「需要升级 Agent」。新 Agent 配旧面板时不会收到任务，不需要额外处理。
+- 兼容旧 Agent：面板按 Agent 版本判断是否支持体检，不支持时「立即体检」按钮不可用，并提示「需要升级 Agent」；对于缺少补丁或公钥字段的上报，面板将对应检查项判为「不适用」而非「未知」。新 Agent 配旧面板时不会收到任务，不需要额外处理。
 - `managementMode=offline` 的服务器没有在线 Agent，显示「离线管理，不支持体检」。
 
 ### 4.2 面板
@@ -270,6 +274,7 @@ Agent **不会自行定时体检**，只在收到任务时执行一次。
 | `mui_health_results` | server_id、check_id、status、severity、detail（JSON）、first_failed_at | 判定结果；`first_failed_at` 记录第一次在体检中发现该问题的时间 |
 | `mui_health_ignores` | server_id、check_id、reason、until、created_by | 忽略规则 |
 | `mui_health_baselines` | server_id、kind（ssh_key / login_user）、value、accepted_at | 公钥指纹、可登录账户的基线 |
+| `mui_health_baseline_state` | server_id、kind、initialized_at | 记录每台服务器各类基线是否已完成首次建立（即使首次为空），避免首次 0 公钥时后续植入公钥被误当成首次建立基线 |
 
 - 接口：
   - `GET /api/health`：所有服务器的等级和各等级数量，给服务器列表和首页用。

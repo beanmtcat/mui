@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"mui/internal/shared"
@@ -407,13 +408,27 @@ func TestParseNetstatTCPListeners(t *testing.T) {
 }
 
 type fakeHealthEnv struct {
-	bins   map[string]string
-	runs   map[string]struct{ out string; err error }
-	files  map[string]string
-	dirs   map[string][]string
-	exists map[string]bool
-	openRC bool
-	procs  []string
+	bins       map[string]string
+	runs       map[string]struct{ out string; err error }
+	runCalls   []fakeHealthRunCall
+	files      map[string]string
+	modTimes   map[string]time.Time
+	dirs       map[string][]string
+	exists     map[string]bool
+	posixLocks map[string]bool
+	procLocks  map[string]bool
+	stateDir   string
+	now        time.Time
+	kernelRel  string
+	openRC     bool
+	procs      []string
+}
+
+type fakeHealthRunCall struct {
+	Timeout time.Duration
+	Env     []string
+	Name    string
+	Args    []string
 }
 
 func (f *fakeHealthEnv) LookPath(name string) (string, error) {
@@ -423,7 +438,17 @@ func (f *fakeHealthEnv) LookPath(name string) (string, error) {
 	return "", fs.ErrNotExist
 }
 
-func (f *fakeHealthEnv) Run(_ context.Context, name string, args ...string) (string, error) {
+func (f *fakeHealthEnv) Run(ctx context.Context, name string, args ...string) (string, error) {
+	return f.RunWithOptions(ctx, healthScanCommandTimeout, nil, name, args...)
+}
+
+func (f *fakeHealthEnv) RunWithOptions(_ context.Context, timeout time.Duration, extraEnv []string, name string, args ...string) (string, error) {
+	f.runCalls = append(f.runCalls, fakeHealthRunCall{
+		Timeout: timeout,
+		Env:     append([]string(nil), extraEnv...),
+		Name:    name,
+		Args:    append([]string(nil), args...),
+	})
 	key := name + " " + strings.Join(args, " ")
 	if r, ok := f.runs[key]; ok {
 		return r.out, r.err
@@ -438,6 +463,17 @@ func (f *fakeHealthEnv) ReadFile(path string) ([]byte, error) {
 	return nil, fs.ErrNotExist
 }
 
+func (f *fakeHealthEnv) ReadRegularFileLimit(path string, maxBytes int64) ([]byte, error) {
+	b, err := f.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if maxBytes > 0 && int64(len(b)) > maxBytes {
+		return b[:maxBytes], nil
+	}
+	return b, nil
+}
+
 func (f *fakeHealthEnv) ReadDir(path string) ([]string, error) {
 	if d, ok := f.dirs[path]; ok {
 		return d, nil
@@ -446,7 +482,60 @@ func (f *fakeHealthEnv) ReadDir(path string) ([]string, error) {
 }
 
 func (f *fakeHealthEnv) StatExists(path string) bool { return f.exists[path] }
-func (f *fakeHealthEnv) IsOpenRC() bool              { return f.openRC }
+
+func (f *fakeHealthEnv) StatModTime(path string) (time.Time, bool) {
+	if t, ok := f.modTimes[path]; ok {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+func (f *fakeHealthEnv) MkdirAll(path string, _ os.FileMode) error {
+	if f.exists == nil {
+		f.exists = map[string]bool{}
+	}
+	f.exists[path] = true
+	return nil
+}
+
+func (f *fakeHealthEnv) WriteFile(path string, data []byte, _ os.FileMode) error {
+	if f.files == nil {
+		f.files = map[string]string{}
+	}
+	f.files[path] = string(data)
+	return nil
+}
+
+func (f *fakeHealthEnv) StateDir() string {
+	if f.stateDir != "" {
+		return f.stateDir
+	}
+	return "/tmp/fake-health-state"
+}
+
+func (f *fakeHealthEnv) Now() time.Time {
+	if !f.now.IsZero() {
+		return f.now
+	}
+	return time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+}
+
+func (f *fakeHealthEnv) KernelRelease() (string, error) {
+	if f.kernelRel != "" {
+		return f.kernelRel, nil
+	}
+	return "", fs.ErrNotExist
+}
+
+func (f *fakeHealthEnv) CheckPOSIXLock(path string) (bool, error) {
+	return f.posixLocks[path], nil
+}
+
+func (f *fakeHealthEnv) CheckProcLock(path string) (bool, error) {
+	return f.procLocks[path], nil
+}
+
+func (f *fakeHealthEnv) IsOpenRC() bool { return f.openRC }
 func (f *fakeHealthEnv) RunningProcesses() ([]string, error) {
 	return f.procs, nil
 }

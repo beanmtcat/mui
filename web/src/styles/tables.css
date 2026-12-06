@@ -1026,6 +1026,103 @@ td .menuList button {
   color: var(--good);
   font-weight: 700;
 }
+.healthDetailListBlock {
+  display: grid;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+  min-width: 0;
+}
+.healthDetailListHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+.healthMiniPill {
+  font-size: 11px;
+  padding: 1px 6px;
+  line-height: 1.4;
+}
+.healthPkgList,
+.healthKeyList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.healthPkgRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 12px;
+}
+.healthPkgNameWrap {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.healthPkgName {
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.healthPkgVer {
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.healthListToggle {
+  justify-self: start;
+  font-size: 12px;
+}
+.healthKeyRow {
+  display: grid;
+  gap: 3px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 12px;
+  min-width: 0;
+}
+.healthKeyHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.healthKeyUser {
+  color: var(--text);
+}
+.healthKeyType {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.healthKeyOpts {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.healthKeyFp {
+  font-size: 11.5px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.healthKeyMeta {
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
 @media (max-width: 500px) {
   .idsDialogBody {
     padding: 14px;
@@ -1036,6 +1133,10 @@ td .menuList button {
   }
   .healthCheckId {
     margin-left: 0;
+  }
+  .healthPkgRow {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }
 

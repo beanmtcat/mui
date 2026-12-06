@@ -320,7 +320,7 @@ func TestServerHealthEndToEndWorkflow(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("delete server: want 200, got %d", code)
 	}
-	for _, table := range []string{"mui_health_reports", "mui_health_results", "mui_health_baselines"} {
+	for _, table := range []string{"mui_health_reports", "mui_health_results", "mui_health_baselines", "mui_health_baseline_state"} {
 		var cnt int
 		_ = p.store.DB.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE server_id=$1", supportedSrv.ID).Scan(&cnt)
 		if cnt != 0 {
@@ -486,4 +486,169 @@ func TestHealthScanFailureReportAllowsRescanAndShowsLastFailed(t *testing.T) {
 		t.Fatalf("expected a new scan op ID, got %+v", newOp)
 	}
 }
+
+func TestSSHKeyEmptyFirstScanBaselineStateVulnerabilityFixed(t *testing.T) {
+	p := newTestMui(t)
+	srv := shared.Server{
+		ID: ID(), Name: "srv-empty-keys", Status: "online", ManagementMode: "online",
+		AgentVersion: "0.6.37", FirewallMode: "ufw",
+	}
+	token := "keys-agent-token"
+	if _, err := p.store.DB.Exec(`INSERT INTO mui_servers(id,data,revision,agent_hash,agent_signs) VALUES($1,$2,$3,$4,1)`, srv.ID, Marshal(srv), 1, Hash(token)); err != nil {
+		t.Fatalf("insert server: %v", err)
+	}
+
+	refreshed := time.Now().UTC().Add(-time.Hour)
+	baseFacts := func(keys []shared.HealthAuthorizedKey) shared.HealthFacts {
+		return shared.HealthFacts{
+			OSFamily:  "ubuntu",
+			OSID:      "ubuntu",
+			OSVersion: "24.04",
+			OSPretty:  "Ubuntu 24.04.5 LTS",
+			SSH: &shared.HealthSSHFacts{
+				Installed: true,
+				Global: map[string]string{
+					"permitemptypasswords":         "no",
+					"passwordauthentication":       "no",
+					"kbdinteractiveauthentication": "no",
+					"ciphers":                      "chacha20-poly1305@openssh.com",
+					"kexalgorithms":                "curve25519-sha256",
+					"macs":                         "hmac-sha2-256-etm@openssh.com",
+					"maxauthtries":                 "4",
+				},
+				Root: map[string]string{
+					"permitrootlogin":              "prohibit-password",
+					"passwordauthentication":       "no",
+					"kbdinteractiveauthentication": "no",
+				},
+				Keys: &shared.HealthSSHKeysFacts{
+					Checked: true,
+					Keys:    keys,
+				},
+			},
+			Patches: &shared.HealthPatchFacts{
+				PackageManager:               "apt",
+				IndexRefreshedAt:             &refreshed,
+				Simulated:                    true,
+				RebootChecked:                true,
+				RunningKernel:                "6.8.0-51-generic",
+				LatestInstalledKernel:        "6.8.0-51-generic",
+				AutoUpdateChecked:            true,
+				UnattendedUpgradesInstalled:  true,
+				APTPeriodicUnattendedUpgrade: "1",
+				APTDailyUpgradeTimerState:    "enabled",
+			},
+			Accounts: &shared.HealthAccountFacts{
+				PasswdRead:       true,
+				ShadowRead:       true,
+				SudoersChecked:   true,
+				SudoersInstalled: true,
+				Users:            []shared.HealthPasswdUser{{Name: "root", UID: 0, Shell: "/bin/bash", IsRoot: true}},
+			},
+			Exposure: &shared.HealthExposureFacts{
+				UFWInstalled:       true,
+				UFWStatus:          "active",
+				UFWDefaultIncoming: "deny",
+				ListenersChecked:   true,
+			},
+			System: &shared.HealthSystemFacts{
+				TimeSyncMethod:   "timedatectl",
+				TimeSynchronized: boolPtr(true),
+			},
+		}
+	}
+
+	submitScan := func(nonce string, keys []shared.HealthAuthorizedKey) shared.ServerHealthReport {
+		t.Helper()
+		code, body := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/scan", nil)
+		if code != 202 {
+			t.Fatalf("queue scan: %d %s", code, body)
+		}
+		job, err := p.store.ClaimJob(srv.ID, true)
+		if err != nil || job == nil {
+			t.Fatalf("claim job: job=%+v err=%v", job, err)
+		}
+		raw, _ := json.Marshal(shared.HealthScanUpload{
+			JobID:        job.ID,
+			FencingToken: job.FencingToken,
+			ScannedAt:    time.Now().UTC(),
+			AgentVersion: "0.6.37",
+			Facts:        baseFacts(keys),
+		})
+		req := httptest.NewRequest("POST", "/agent/health", bytes.NewReader(raw))
+		signHealthAgentRequest(req, srv.ID, token, raw, nonce)
+		w := httptest.NewRecorder()
+		p.handler.ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Fatalf("POST /agent/health: want 200, got %d %s", w.Code, w.Body.String())
+		}
+		code, detailBody := healthAPICall(p, "GET", "/api/servers/"+srv.ID+"/health", nil)
+		if code != 200 {
+			t.Fatalf("GET health: %d %s", code, detailBody)
+		}
+		var rep shared.ServerHealthReport
+		if err := json.Unmarshal([]byte(detailBody), &rep); err != nil {
+			t.Fatalf("decode report: %v", err)
+		}
+		return rep
+	}
+
+	// Scan 1: 0 authorized keys -> baseline state MUST still be initialized.
+	rep1 := submitScan("00000000000000000000000000000021", nil)
+	if rep1.Grade != shared.HealthGradeGood {
+		t.Fatalf("scan 1 want grade=good, got %q (%+v)", rep1.Grade, rep1.Counts)
+	}
+	initialized, err := p.store.LoadHealthBaselineState(srv.ID, shared.HealthBaselineSSHKey)
+	if err != nil || !initialized {
+		t.Fatalf("expected ssh_key baseline state initialized even with 0 keys, got initialized=%v err=%v", initialized, err)
+	}
+
+	// Scan 2: 1 backdoor key appears -> MUST fail HIGH (not silently absorbed as first scan!).
+	rep2 := submitScan("00000000000000000000000000000022", []shared.HealthAuthorizedKey{
+		{User: "root", Type: "ssh-ed25519", Fingerprint: "SHA256:PlantedBackdoorKey", Comment: "attacker"},
+	})
+	if rep2.Grade != shared.HealthGradeHigh {
+		t.Fatalf("scan 2 with newly planted SSH key must be grade=high, got %q (%+v)", rep2.Grade, rep2.Counts)
+	}
+	var sshKeysCheck *shared.HealthCheckResult
+	for i := range rep2.Checks {
+		if rep2.Checks[i].ID == "ssh.keys" {
+			sshKeysCheck = &rep2.Checks[i]
+			break
+		}
+	}
+	if sshKeysCheck == nil || sshKeysCheck.Status != shared.HealthStatusFail || sshKeysCheck.Severity != shared.HealthSeverityHigh {
+		t.Fatalf("expected ssh.keys fail high, got %+v", sshKeysCheck)
+	}
+	if !strings.Contains(sshKeysCheck.Summary, "root") || !strings.Contains(sshKeysCheck.Summary, "SHA256:PlantedBackdoorKey") {
+		t.Fatalf("expected user and fingerprint in summary, got %q", sshKeysCheck.Summary)
+	}
+}
+
+func TestBaselineStateMigrationBackfillsExistingLoginUsers(t *testing.T) {
+	p := newTestMui(t)
+	srvID := ID()
+	acceptedAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	if _, err := p.store.DB.Exec(
+		`INSERT INTO mui_health_baselines(server_id,kind,value,accepted_at) VALUES($1,$2,$3,$4)`,
+		srvID, shared.HealthBaselineLoginUser, "root", acceptedAt,
+	); err != nil {
+		t.Fatalf("seed legacy baseline: %v", err)
+	}
+	// Run the exact backfill statement from store_migrate.go.
+	if _, err := p.store.DB.Exec(
+		`INSERT INTO mui_health_baseline_state(server_id, kind, initialized_at) SELECT server_id, kind, MIN(accepted_at) FROM mui_health_baselines GROUP BY server_id, kind ON CONFLICT(server_id, kind) DO NOTHING`,
+	); err != nil {
+		t.Fatalf("backfill baseline state: %v", err)
+	}
+	loginInit, err := p.store.LoadHealthBaselineState(srvID, shared.HealthBaselineLoginUser)
+	if err != nil || !loginInit {
+		t.Fatalf("expected login_user backfilled to initialized=true, got %v err=%v", loginInit, err)
+	}
+	sshInit, err := p.store.LoadHealthBaselineState(srvID, shared.HealthBaselineSSHKey)
+	if err != nil || sshInit {
+		t.Fatalf("expected ssh_key to remain initialized=false, got %v err=%v", sshInit, err)
+	}
+}
+
 

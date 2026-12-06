@@ -208,9 +208,26 @@ export type HealthRemediation = {
   debian?: string;
   alpine?: string;
 };
+export type HealthPackageUpdate = {
+  name: string;
+  current?: string;
+  candidate: string;
+  security?: boolean;
+  critical?: boolean;
+};
+export type HealthSSHKeyFinding = {
+  user: string;
+  type: string;
+  fingerprint: string;
+  rsaBits?: number;
+  comment?: string;
+  options?: string[];
+  issue: "untrusted" | "weak" | "untrusted_and_weak" | string;
+  reason?: string;
+};
 export type HealthCheckResult = {
   id: string;
-  category: "ssh" | "account" | "exposure" | "system" | string;
+  category: "patch" | "ssh" | "account" | "exposure" | "system" | string;
   title: string;
   status: "pass" | "fail" | "unknown" | "na" | string;
   severity: HealthSeverity | string;
@@ -220,6 +237,10 @@ export type HealthCheckResult = {
   remediation?: HealthRemediation;
   sshWarning?: boolean;
   canUpgrade?: boolean;
+  packages?: HealthPackageUpdate[];
+  packagesTotal?: number;
+  rebootDays?: number;
+  sshKeys?: HealthSSHKeyFinding[];
   firstFailedAt?: string;
 };
 export type HealthScanRef = {

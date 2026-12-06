@@ -201,13 +201,33 @@ func (s *Store) LoadHealthBaselines(serverID, kind string) (map[string]bool, err
 	return out, rows.Err()
 }
 
+func (s *Store) LoadHealthBaselineState(serverID, kind string) (bool, error) {
+	var one int
+	err := s.DB.QueryRow(
+		`SELECT 1 FROM mui_health_baseline_state WHERE server_id=$1 AND kind=$2`,
+		serverID, kind,
+	).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+type healthBaselineInit struct {
+	Kind   string
+	Values []string
+}
+
 func (s *Store) SaveHealthEvaluation(
 	serverID string,
 	scannedAt time.Time,
 	agentVersion string,
 	facts shared.HealthFacts,
 	results []shared.HealthCheckResult,
-	initLoginBaseline []string,
+	initBaselines []healthBaselineInit,
 ) error {
 	scannedMs := scannedAt.UTC().UnixMilli()
 	errsJSON := "{}"
@@ -245,16 +265,28 @@ func (s *Store) SaveHealthEvaluation(
 		}
 	}
 
-	for _, user := range initLoginBaseline {
-		if user == "" {
+	for _, init := range initBaselines {
+		if init.Kind == "" {
 			continue
 		}
 		if _, err := tx.Exec(
-			`INSERT INTO mui_health_baselines(server_id,kind,value,accepted_at) VALUES($1,$2,$3,$4)
-			 ON CONFLICT(server_id,kind,value) DO NOTHING`,
-			serverID, shared.HealthBaselineLoginUser, user, scannedMs,
+			`INSERT INTO mui_health_baseline_state(server_id,kind,initialized_at) VALUES($1,$2,$3)
+			 ON CONFLICT(server_id,kind) DO NOTHING`,
+			serverID, init.Kind, scannedMs,
 		); err != nil {
 			return err
+		}
+		for _, val := range init.Values {
+			if val == "" {
+				continue
+			}
+			if _, err := tx.Exec(
+				`INSERT INTO mui_health_baselines(server_id,kind,value,accepted_at) VALUES($1,$2,$3,$4)
+				 ON CONFLICT(server_id,kind,value) DO NOTHING`,
+				serverID, init.Kind, val, scannedMs,
+			); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -265,6 +297,7 @@ func (s *Store) DeleteServerHealthTx(tx *sql.Tx, serverID string) error {
 		`DELETE FROM mui_health_reports WHERE server_id=$1`,
 		`DELETE FROM mui_health_results WHERE server_id=$1`,
 		`DELETE FROM mui_health_baselines WHERE server_id=$1`,
+		`DELETE FROM mui_health_baseline_state WHERE server_id=$1`,
 	} {
 		if _, err := tx.Exec(stmt, serverID); err != nil {
 			return err
@@ -650,19 +683,36 @@ func (a *App) agentHealth(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 500, err.Error())
 		return
 	}
-	baselineInitialized := len(loginBaseline) > 0
+	loginBaselineInitialized, err := a.Store.LoadHealthBaselineState(serverID, shared.HealthBaselineLoginUser)
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	sshKeyBaseline, err := a.Store.LoadHealthBaselines(serverID, shared.HealthBaselineSSHKey)
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	sshKeyBaselineInitialized, err := a.Store.LoadHealthBaselineState(serverID, shared.HealthBaselineSSHKey)
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
 
 	evalCtx := healthEvalContext{
-		Server:              server,
-		AgentVersion:        agentVer,
-		PanelReleaseVersion: a.releaseVersion,
-		SSHFails24h:         sshFails24h,
-		SSHUniqueIPs24h:     sshUniqueIPs24h,
-		SSHBruteThreshold:   bruteThreshold,
-		LoginUserBaseline:   loginBaseline,
-		BaselineInitialized: baselineInitialized,
+		Server:                    server,
+		AgentVersion:              agentVer,
+		PanelReleaseVersion:       a.releaseVersion,
+		Now:                       now,
+		SSHFails24h:               sshFails24h,
+		SSHUniqueIPs24h:           sshUniqueIPs24h,
+		SSHBruteThreshold:         bruteThreshold,
+		LoginUserBaseline:         loginBaseline,
+		BaselineInitialized:       loginBaselineInitialized,
+		SSHKeyBaseline:            sshKeyBaseline,
+		SSHKeyBaselineInitialized: sshKeyBaselineInitialized,
 	}
-	results, currentLoginUsers := evaluateHealthChecks(in.Facts, evalCtx)
+	results, currentLoginUsers, currentSSHKeys := evaluateHealthChecks(in.Facts, evalCtx)
 
 	// Preserve first_failed_at for checks that were already failing.
 	prevByID := make(map[string]shared.HealthCheckResult, len(prevResults))
@@ -683,12 +733,21 @@ func (a *App) agentHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var initBaseline []string
-	if !baselineInitialized && in.Facts.Accounts != nil && in.Facts.Accounts.PasswdRead && in.Facts.Errors["passwd"] == "" {
-		initBaseline = currentLoginUsers
+	var initBaselines []healthBaselineInit
+	if !loginBaselineInitialized && in.Facts.Accounts != nil && in.Facts.Accounts.PasswdRead && in.Facts.Errors["passwd"] == "" {
+		initBaselines = append(initBaselines, healthBaselineInit{
+			Kind:   shared.HealthBaselineLoginUser,
+			Values: currentLoginUsers,
+		})
+	}
+	if !sshKeyBaselineInitialized && in.Facts.SSH != nil && in.Facts.SSH.Keys != nil && in.Facts.SSH.Keys.Checked && in.Facts.Errors["ssh_keys"] == "" {
+		initBaselines = append(initBaselines, healthBaselineInit{
+			Kind:   shared.HealthBaselineSSHKey,
+			Values: currentSSHKeys,
+		})
 	}
 
-	if err := a.Store.SaveHealthEvaluation(serverID, scannedAt, agentVer, in.Facts, results, initBaseline); err != nil {
+	if err := a.Store.SaveHealthEvaluation(serverID, scannedAt, agentVer, in.Facts, results, initBaselines); err != nil {
 		errorJSON(w, 500, err.Error())
 		return
 	}
@@ -711,6 +770,59 @@ func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
 	f.OSVersion = shared.SanitizeHealthField(f.OSVersion, 32)
 	f.OSPretty = shared.SanitizeHealthField(f.OSPretty, 96)
 	f.InitSystem = shared.SanitizeHealthField(f.InitSystem, 32)
+	if f.SSH != nil && f.SSH.Keys != nil {
+		kf := f.SSH.Keys
+		if len(kf.AuthorizedKeysFiles) > 16 {
+			kf.AuthorizedKeysFiles = kf.AuthorizedKeysFiles[:16]
+		}
+		for i := range kf.AuthorizedKeysFiles {
+			kf.AuthorizedKeysFiles[i] = shared.SanitizeHealthField(kf.AuthorizedKeysFiles[i], 256)
+		}
+		if len(kf.Keys) > 500 {
+			kf.Keys = kf.Keys[:500]
+			kf.Truncated = true
+		}
+		for i := range kf.Keys {
+			k := &kf.Keys[i]
+			k.User = shared.SanitizeHealthField(k.User, 64)
+			k.Type = shared.SanitizeHealthField(k.Type, 64)
+			k.Fingerprint = shared.SanitizeHealthField(k.Fingerprint, 128)
+			k.Comment = shared.SanitizeHealthField(k.Comment, 64)
+			if len(k.Options) > 16 {
+				k.Options = k.Options[:16]
+			}
+			for j := range k.Options {
+				k.Options[j] = shared.SanitizeHealthField(k.Options[j], 32)
+			}
+		}
+	}
+	if f.Patches != nil {
+		pf := f.Patches
+		pf.PackageManager = shared.SanitizeHealthField(pf.PackageManager, 16)
+		pf.LockDetail = shared.SanitizeHealthField(pf.LockDetail, 128)
+		pf.IndexRefreshError = shared.SanitizeHealthField(pf.IndexRefreshError, 240)
+		if len(pf.Updates) > 500 {
+			pf.Updates = pf.Updates[:500]
+			pf.UpdatesTruncated = true
+		}
+		for i := range pf.Updates {
+			u := &pf.Updates[i]
+			u.Name = shared.SanitizeHealthField(u.Name, 128)
+			u.Current = shared.SanitizeHealthField(u.Current, 96)
+			u.Candidate = shared.SanitizeHealthField(u.Candidate, 96)
+			u.Critical = false // Authoritative critical-package judgment happens on the panel.
+		}
+		if len(pf.RebootRequiredPkgs) > 50 {
+			pf.RebootRequiredPkgs = pf.RebootRequiredPkgs[:50]
+		}
+		for i := range pf.RebootRequiredPkgs {
+			pf.RebootRequiredPkgs[i] = shared.SanitizeHealthField(pf.RebootRequiredPkgs[i], 128)
+		}
+		pf.RunningKernel = shared.SanitizeHealthField(pf.RunningKernel, 96)
+		pf.LatestInstalledKernel = shared.SanitizeHealthField(pf.LatestInstalledKernel, 96)
+		pf.APTPeriodicUnattendedUpgrade = shared.SanitizeHealthField(pf.APTPeriodicUnattendedUpgrade, 32)
+		pf.APTDailyUpgradeTimerState = shared.SanitizeHealthField(pf.APTDailyUpgradeTimerState, 32)
+	}
 	if f.Accounts != nil {
 		if len(f.Accounts.Users) > 500 {
 			f.Accounts.Users = f.Accounts.Users[:500]

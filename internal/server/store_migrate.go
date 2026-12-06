@@ -351,6 +351,10 @@ ARM64 服务器将 amd64 换成 arm64。已是当前构建、Agent 不支持自�
 		`CREATE TABLE IF NOT EXISTS mui_health_baselines (server_id TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, accepted_at BIGINT NOT NULL, PRIMARY KEY(server_id, kind, value))`,
 		`CREATE INDEX IF NOT EXISTS mui_idx_health_baselines_server_kind ON mui_health_baselines(server_id, kind)`,
 	},
+	{
+		`CREATE TABLE IF NOT EXISTS mui_health_baseline_state (server_id TEXT NOT NULL, kind TEXT NOT NULL, initialized_at BIGINT NOT NULL, PRIMARY KEY(server_id, kind))`,
+		`INSERT INTO mui_health_baseline_state(server_id, kind, initialized_at) SELECT server_id, kind, MIN(accepted_at) FROM mui_health_baselines GROUP BY server_id, kind ON CONFLICT(server_id, kind) DO NOTHING`,
+	},
 }
 
 var dataMigrations = map[int64]func(*sql.Tx, string) error{

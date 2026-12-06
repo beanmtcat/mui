@@ -1,0 +1,376 @@
+package server
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"mui/internal/shared"
+)
+
+func TestHealthRulePatchSecurity(t *testing.T) {
+	// NA: old Agent without Patches field.
+	na := evalPatchSecurity(shared.HealthFacts{})
+	if na.Status != shared.HealthStatusNA || !strings.Contains(na.Summary, "需要升级 Agent") {
+		t.Fatalf("old agent should be NA, got %+v", na)
+	}
+
+	// Unknown: dpkg/apk locked.
+	locked := evalPatchSecurity(shared.HealthFacts{
+		OSFamily: "ubuntu",
+		Patches:  &shared.HealthPatchFacts{PackageManager: "apt", Locked: true, LockDetail: "/var/lib/dpkg/lock-frontend"},
+	})
+	if locked.Status != shared.HealthStatusUnknown || locked.Summary != "系统正在安装更新" {
+		t.Fatalf("locked should be unknown '系统正在安装更新', got %+v", locked)
+	}
+
+	// Unknown: simulation error.
+	simErr := evalPatchSecurity(shared.HealthFacts{
+		OSFamily: "debian",
+		Patches:  &shared.HealthPatchFacts{PackageManager: "apt"},
+		Errors:   map[string]string{"patch_sim": "apt-get timeout"},
+	})
+	if simErr.Status != shared.HealthStatusUnknown {
+		t.Fatalf("sim err should be unknown, got %+v", simErr)
+	}
+
+	// Pass: 0 security updates (non-security updates do not fail on Debian/Ubuntu).
+	pass := evalPatchSecurity(shared.HealthFacts{
+		OSFamily: "ubuntu",
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:  "apt",
+			Simulated:       true,
+			TotalUpdates:    2,
+			SecurityUpdates: 0,
+			Updates: []shared.HealthPackageUpdate{
+				{Name: "ca-certificates", Current: "20240203", Candidate: "20240203ubuntu0.24.04.1", Security: false},
+			},
+		},
+	})
+	if pass.Status != shared.HealthStatusPass {
+		t.Fatalf("0 security updates should pass, got %+v", pass)
+	}
+
+	// Fail medium: security updates without critical packages.
+	med := evalPatchSecurity(shared.HealthFacts{
+		OSFamily: "debian",
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:  "apt",
+			Simulated:       true,
+			TotalUpdates:    2,
+			SecurityUpdates: 2,
+			Updates: []shared.HealthPackageUpdate{
+				{Name: "tzdata", Current: "2026c", Candidate: "2026f", Security: true},
+				{Name: "zlib1g", Current: "1.2", Candidate: "1.3", Security: true},
+			},
+		},
+	})
+	if med.Status != shared.HealthStatusFail || med.Severity != shared.HealthSeverityMedium || len(med.Packages) != 2 {
+		t.Fatalf("non-critical security updates should fail medium, got %+v", med)
+	}
+
+	// Fail high: critical package present -> sorted first and marked Critical.
+	high := evalPatchSecurity(shared.HealthFacts{
+		OSFamily: "ubuntu",
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:  "apt",
+			Simulated:       true,
+			TotalUpdates:    3,
+			SecurityUpdates: 3,
+			Updates: []shared.HealthPackageUpdate{
+				{Name: "zlib1g", Current: "1.0", Candidate: "1.1", Security: true},
+				{Name: "libssl3t64", Current: "3.0.13-1", Candidate: "3.0.13-2", Security: true},
+				{Name: "openssh-server", Current: "1:9.6p1-1", Candidate: "1:9.6p1-2", Security: true},
+			},
+		},
+	})
+	if high.Status != shared.HealthStatusFail || high.Severity != shared.HealthSeverityHigh {
+		t.Fatalf("critical security updates should fail high, got %+v", high)
+	}
+	if len(high.Packages) != 3 || !high.Packages[0].Critical || !high.Packages[1].Critical || high.Packages[2].Critical {
+		t.Fatalf("critical packages should sort first: %+v", high.Packages)
+	}
+	if high.Remediation == nil || !strings.Contains(high.Remediation.Debian, "--only-upgrade") {
+		t.Fatalf("expected --only-upgrade remediation: %+v", high.Remediation)
+	}
+
+	// Alpine: all upgradable packages count as security updates; musl escalates to high.
+	alp := evalPatchSecurity(shared.HealthFacts{
+		OSFamily: "alpine",
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:  "apk",
+			Simulated:       true,
+			TotalUpdates:    2,
+			SecurityUpdates: 2,
+			Updates: []shared.HealthPackageUpdate{
+				{Name: "zlib", Current: "1.3.2-r1", Candidate: "1.4-r0", Security: true},
+				{Name: "musl", Current: "1.2.5-r24", Candidate: "1.2.6-r3", Security: true},
+			},
+		},
+	})
+	if alp.Status != shared.HealthStatusFail || alp.Severity != shared.HealthSeverityHigh || !alp.Packages[0].Critical || alp.Packages[0].Name != "musl" {
+		t.Fatalf("alpine musl should fail high and sort first: %+v", alp)
+	}
+}
+
+func TestHealthRulePatchReboot(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	ctx := healthEvalContext{Now: now}
+
+	// NA: old Agent.
+	if r := evalPatchReboot(shared.HealthFacts{}, ctx); r.Status != shared.HealthStatusNA {
+		t.Fatalf("old agent should be NA, got %+v", r)
+	}
+
+	// Unknown: not checked.
+	if r := evalPatchReboot(shared.HealthFacts{Patches: &shared.HealthPatchFacts{}}, ctx); r.Status != shared.HealthStatusUnknown {
+		t.Fatalf("unchecked reboot should be unknown, got %+v", r)
+	}
+
+	// Pass: Ubuntu matching kernel and no reboot-required file.
+	if r := evalPatchReboot(shared.HealthFacts{
+		OSFamily: "ubuntu",
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:        "apt",
+			RebootChecked:         true,
+			RunningKernel:         "6.8.0-51-generic",
+			LatestInstalledKernel: "6.8.0-51-generic",
+		},
+	}, ctx); r.Status != shared.HealthStatusPass {
+		t.Fatalf("matching kernel should pass, got %+v", r)
+	}
+
+	// Pass: Alpine matching running 6.6.58-0-virt vs installed 6.6.58-r0.
+	if r := evalPatchReboot(shared.HealthFacts{
+		OSFamily: "alpine",
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:        "apk",
+			RebootChecked:         true,
+			RunningKernel:         "6.6.58-0-virt",
+			LatestInstalledKernel: "6.6.58-r0",
+		},
+	}, ctx); r.Status != shared.HealthStatusPass {
+		t.Fatalf("alpine matching kernel should pass, got %+v", r)
+	}
+
+	// Fail medium: reboot-required file 5 days old.
+	t5 := now.Add(-5 * 24 * time.Hour)
+	med := evalPatchReboot(shared.HealthFacts{
+		OSFamily: "ubuntu",
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:     "apt",
+			RebootChecked:      true,
+			RebootRequiredFile: true,
+			RebootRequiredAt:   &t5,
+			RebootRequiredPkgs: []string{"linux-image-6.8.0-51-generic"},
+		},
+	}, ctx)
+	if med.Status != shared.HealthStatusFail || med.Severity != shared.HealthSeverityMedium || med.RebootDays == nil || *med.RebootDays != 5 {
+		t.Fatalf("5d reboot pending should fail medium with 5 days, got %+v", med)
+	}
+
+	// Fail high: Alpine kernel outdated for 19 days (> 14 days).
+	t19 := now.Add(-19 * 24 * time.Hour)
+	high := evalPatchReboot(shared.HealthFacts{
+		OSFamily: "alpine",
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:          "apk",
+			RebootChecked:           true,
+			RunningKernel:           "6.6.58-0-virt",
+			LatestInstalledKernel:   "6.6.63-r0",
+			LatestKernelInstalledAt: &t19,
+		},
+	}, ctx)
+	if high.Status != shared.HealthStatusFail || high.Severity != shared.HealthSeverityHigh || high.RebootDays == nil || *high.RebootDays != 19 {
+		t.Fatalf("19d alpine kernel pending should fail high, got %+v", high)
+	}
+}
+
+func TestHealthRulePatchEOL(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	ctx := healthEvalContext{Now: now}
+	hasPatches := &shared.HealthPatchFacts{PackageManager: "apt"}
+
+	// NA: old Agent.
+	if r := evalPatchEOL(shared.HealthFacts{OSID: "ubuntu", OSVersion: "24.04"}, ctx); r.Status != shared.HealthStatusNA {
+		t.Fatalf("old agent should be NA for patch.eol, got %+v", r)
+	}
+
+	// Unknown: unlisted OS version.
+	unk := evalPatchEOL(shared.HealthFacts{OSID: "rocky", OSVersion: "9.4", Patches: hasPatches}, ctx)
+	if unk.Status != shared.HealthStatusUnknown || !strings.Contains(unk.Summary, "未收录该系统版本") {
+		t.Fatalf("unlisted OS should be unknown, got %+v", unk)
+	}
+
+	// Pass: Ubuntu 24.04.5 (EOL 2029-05-31).
+	pass := evalPatchEOL(shared.HealthFacts{OSID: "ubuntu", OSVersion: "24.04.5", Patches: hasPatches}, ctx)
+	if pass.Status != shared.HealthStatusPass {
+		t.Fatalf("ubuntu 24.04 should pass on 2026-12-06, got %+v", pass)
+	}
+
+	// Fail high: Debian 11 (EOL 2026-08-31) and Alpine 3.21 (EOL 2026-11-01).
+	for _, tc := range []struct{ id, ver string }{
+		{"debian", "11"},
+		{"alpine", "3.19.9"},
+		{"alpine", "3.20.10"},
+		{"alpine", "3.21.10"},
+	} {
+		r := evalPatchEOL(shared.HealthFacts{OSID: tc.id, OSVersion: tc.ver, Patches: hasPatches}, ctx)
+		if r.Status != shared.HealthStatusFail || r.Severity != shared.HealthSeverityHigh {
+			t.Fatalf("%s %s should fail high as expired, got %+v", tc.id, tc.ver, r)
+		}
+	}
+
+	// Fail low: < 90 days before Alpine 3.22 EOL (2027-05-01 -> test on 2027-03-01 = 61 days left).
+	nearCtx := healthEvalContext{Now: time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)}
+	near := evalPatchEOL(shared.HealthFacts{OSID: "alpine", OSVersion: "3.22.8", Patches: &shared.HealthPatchFacts{PackageManager: "apk"}}, nearCtx)
+	if near.Status != shared.HealthStatusFail || near.Severity != shared.HealthSeverityLow {
+		t.Fatalf("alpine 3.22 with 61d left should fail low, got %+v", near)
+	}
+}
+
+func TestHealthRulePatchAuto(t *testing.T) {
+	// NA: old Agent.
+	if r := evalPatchAuto(shared.HealthFacts{}); r.Status != shared.HealthStatusNA {
+		t.Fatalf("old agent should be NA, got %+v", r)
+	}
+	// NA: Alpine.
+	if r := evalPatchAuto(shared.HealthFacts{OSFamily: "alpine", Patches: &shared.HealthPatchFacts{PackageManager: "apk"}}); r.Status != shared.HealthStatusNA {
+		t.Fatalf("alpine should be NA, got %+v", r)
+	}
+	// Unknown: error.
+	if r := evalPatchAuto(shared.HealthFacts{
+		OSFamily: "ubuntu",
+		Patches:  &shared.HealthPatchFacts{PackageManager: "apt"},
+		Errors:   map[string]string{"patch_auto": "apt-config failed"},
+	}); r.Status != shared.HealthStatusUnknown {
+		t.Fatalf("patch_auto error should be unknown, got %+v", r)
+	}
+	// Pass: all 3 satisfied.
+	if r := evalPatchAuto(shared.HealthFacts{
+		OSFamily: "ubuntu",
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:               "apt",
+			AutoUpdateChecked:            true,
+			UnattendedUpgradesInstalled:  true,
+			APTPeriodicUnattendedUpgrade: "1",
+			APTDailyUpgradeTimerState:    "enabled",
+		},
+	}); r.Status != shared.HealthStatusPass {
+		t.Fatalf("all 3 satisfied should pass, got %+v", r)
+	}
+	// Fail low: any one of the 3 unmet.
+	for _, pf := range []shared.HealthPatchFacts{
+		{PackageManager: "apt", AutoUpdateChecked: true, UnattendedUpgradesInstalled: false, APTPeriodicUnattendedUpgrade: "1", APTDailyUpgradeTimerState: "enabled"},
+		{PackageManager: "apt", AutoUpdateChecked: true, UnattendedUpgradesInstalled: true, APTPeriodicUnattendedUpgrade: "0", APTDailyUpgradeTimerState: "enabled"},
+		{PackageManager: "apt", AutoUpdateChecked: true, UnattendedUpgradesInstalled: true, APTPeriodicUnattendedUpgrade: "1", APTDailyUpgradeTimerState: "disabled"},
+	} {
+		r := evalPatchAuto(shared.HealthFacts{OSFamily: "debian", Patches: &pf})
+		if r.Status != shared.HealthStatusFail || r.Severity != shared.HealthSeverityLow {
+			t.Fatalf("unmet auto-update condition %+v should fail low, got %+v", pf, r)
+		}
+	}
+}
+
+func TestHealthRulePatchIndex(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	ctx := healthEvalContext{Now: now}
+
+	// NA: old Agent.
+	if r := evalPatchIndex(shared.HealthFacts{}, ctx); r.Status != shared.HealthStatusNA {
+		t.Fatalf("old agent should be NA, got %+v", r)
+	}
+	// Unknown: unknown pkg manager.
+	if r := evalPatchIndex(shared.HealthFacts{Patches: &shared.HealthPatchFacts{PackageManager: "unknown"}}, ctx); r.Status != shared.HealthStatusUnknown {
+		t.Fatalf("unknown pm should be unknown, got %+v", r)
+	}
+	// Fail info: never refreshed.
+	never := evalPatchIndex(shared.HealthFacts{Patches: &shared.HealthPatchFacts{PackageManager: "apt", IndexRefreshError: "DNS failed"}}, ctx)
+	if never.Status != shared.HealthStatusFail || never.Severity != shared.HealthSeverityInfo || !strings.Contains(never.Summary, "从未成功刷新") {
+		t.Fatalf("never refreshed should fail info with '从未成功刷新', got %+v", never)
+	}
+	// Fail info: > 7 days stale.
+	stale := now.Add(-9 * 24 * time.Hour)
+	old := evalPatchIndex(shared.HealthFacts{Patches: &shared.HealthPatchFacts{PackageManager: "apt", IndexRefreshedAt: &stale}}, ctx)
+	if old.Status != shared.HealthStatusFail || old.Severity != shared.HealthSeverityInfo {
+		t.Fatalf("9d stale index should fail info, got %+v", old)
+	}
+	// Pass: 1 day ago.
+	fresh := now.Add(-24 * time.Hour)
+	pass := evalPatchIndex(shared.HealthFacts{Patches: &shared.HealthPatchFacts{PackageManager: "apt", IndexRefreshedAt: &fresh}}, ctx)
+	if pass.Status != shared.HealthStatusPass {
+		t.Fatalf("1d index should pass, got %+v", pass)
+	}
+}
+
+func TestHealthRuleSSHKeys(t *testing.T) {
+	// NA: old Agent without SSH.Keys.
+	if r, _ := evalSSHKeys(shared.HealthFacts{SSH: &shared.HealthSSHFacts{Installed: true}}, healthEvalContext{}); r.Status != shared.HealthStatusNA || !strings.Contains(r.Summary, "需要升级 Agent") {
+		t.Fatalf("old agent should be NA, got %+v", r)
+	}
+	// Unknown: ssh_keys error.
+	if r, _ := evalSSHKeys(shared.HealthFacts{Errors: map[string]string{"ssh_keys": "passwd missing"}}, healthEvalContext{}); r.Status != shared.HealthStatusUnknown {
+		t.Fatalf("ssh_keys error should be unknown, got %+v", r)
+	}
+
+	edKey := shared.HealthAuthorizedKey{User: "root", Type: "ssh-ed25519", Fingerprint: "SHA256:GoodEd25519Key", Comment: "laptop"}
+	weakDSA := shared.HealthAuthorizedKey{User: "ops", Type: "ssh-dss", Fingerprint: "SHA256:WeakDSAKey", Comment: "old"}
+	weakRSA := shared.HealthAuthorizedKey{User: "ops", Type: "ssh-rsa", Fingerprint: "SHA256:WeakRSA1024", RSABits: 1024}
+	evilKey := shared.HealthAuthorizedKey{User: "root", Type: "ssh-ed25519", Fingerprint: "SHA256:BackdoorKey", Comment: "evil"}
+
+	// First scan establishes baseline (0 untrusted, passes if no weak keys).
+	r1, vals1 := evalSSHKeys(shared.HealthFacts{
+		SSH: &shared.HealthSSHFacts{Keys: &shared.HealthSSHKeysFacts{Checked: true, Keys: []shared.HealthAuthorizedKey{edKey}, HasAuthorizedKeysCommand: true}},
+	}, healthEvalContext{SSHKeyBaselineInitialized: false})
+	if r1.Status != shared.HealthStatusPass || len(vals1) != 1 || vals1[0] != "root:SHA256:GoodEd25519Key" {
+		t.Fatalf("first scan should pass and emit baseline values: r=%+v vals=%v", r1, vals1)
+	}
+	if !strings.Contains(r1.Summary, "另有 AuthorizedKeysCommand，未纳入审计") {
+		t.Fatalf("expected AuthorizedKeysCommand note in summary: %q", r1.Summary)
+	}
+
+	// Subsequent scan: untrusted key -> HIGH, summary names user and fingerprint, manual remediation only.
+	r2, _ := evalSSHKeys(shared.HealthFacts{
+		SSH: &shared.HealthSSHFacts{Keys: &shared.HealthSSHKeysFacts{Checked: true, Keys: []shared.HealthAuthorizedKey{edKey, evilKey}}},
+	}, healthEvalContext{
+		SSHKeyBaselineInitialized: true,
+		SSHKeyBaseline:            map[string]bool{"root:SHA256:GoodEd25519Key": true},
+	})
+	if r2.Status != shared.HealthStatusFail || r2.Severity != shared.HealthSeverityHigh || !r2.SSHWarning {
+		t.Fatalf("untrusted key should fail high with SSHWarning: %+v", r2)
+	}
+	if !strings.Contains(r2.Summary, "root") || !strings.Contains(r2.Summary, "SHA256:BackdoorKey") {
+		t.Fatalf("summary must include user and fingerprint: %q", r2.Summary)
+	}
+	if r2.Remediation == nil || !strings.Contains(r2.Remediation.Debian, "ssh-keygen -lf") || strings.Contains(r2.Remediation.Debian, "sed -i") {
+		t.Fatalf("remediation must use ssh-keygen -lf and never auto-delete: %+v", r2.Remediation)
+	}
+
+	// Weak keys only (in baseline) -> LOW.
+	r3, _ := evalSSHKeys(shared.HealthFacts{
+		SSH: &shared.HealthSSHFacts{Keys: &shared.HealthSSHKeysFacts{Checked: true, Keys: []shared.HealthAuthorizedKey{weakDSA, weakRSA}}},
+	}, healthEvalContext{
+		SSHKeyBaselineInitialized: true,
+		SSHKeyBaseline: map[string]bool{
+			"ops:SHA256:WeakDSAKey":  true,
+			"ops:SHA256:WeakRSA1024": true,
+		},
+	})
+	if r3.Status != shared.HealthStatusFail || r3.Severity != shared.HealthSeverityLow || len(r3.SSHKeys) != 2 {
+		t.Fatalf("weak keys only should fail low with 2 findings: %+v", r3)
+	}
+
+	// Both untrusted and weak -> HIGH, both listed.
+	r4, _ := evalSSHKeys(shared.HealthFacts{
+		SSH: &shared.HealthSSHFacts{Keys: &shared.HealthSSHKeysFacts{Checked: true, Keys: []shared.HealthAuthorizedKey{weakDSA, evilKey}}},
+	}, healthEvalContext{
+		SSHKeyBaselineInitialized: true,
+		SSHKeyBaseline:            map[string]bool{"ops:SHA256:WeakDSAKey": true},
+	})
+	if r4.Status != shared.HealthStatusFail || r4.Severity != shared.HealthSeverityHigh || len(r4.SSHKeys) != 2 {
+		t.Fatalf("combined untrusted + weak should fail high with both listed: %+v", r4)
+	}
+	if r4.SSHKeys[0].Issue != "untrusted" || r4.SSHKeys[1].Issue != "weak" {
+		t.Fatalf("expected untrusted sorted before weak: %+v", r4.SSHKeys)
+	}
+}

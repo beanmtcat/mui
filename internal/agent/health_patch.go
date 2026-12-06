@@ -1,0 +1,791 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"mui/internal/shared"
+)
+
+const (
+	healthScanUpdateTimeout    = 90 * time.Second
+	healthIndexRefreshInterval = 24 * time.Hour
+	healthMaxPackageUpdates    = 500
+	healthMaxRebootPkgs        = 50
+	healthMaxAPTMainConfBytes  = 64 * 1024
+	healthMaxRebootPkgsBytes   = 64 * 1024
+
+	dpkgFrontendLockPath = "/var/lib/dpkg/lock-frontend"
+	apkDBLockPath        = "/lib/apk/db/lock"
+)
+
+var (
+	// Matches `Inst <pkg> [<oldver>] (<newver> <origin1>[, <origin2>] [<arch>]) ...`
+	// Note that [oldver] is omitted for newly pulled dependency packages (such as
+	// new linux-image-* packages under dist-upgrade) and extra [...] clauses may
+	// follow the closing parenthesis on Debian/Ubuntu.
+	aptInstLineRe = regexp.MustCompile(`^Inst\s+(\S+)\s+(?:\[([^\]]+)\]\s+)?\(([^)]+)\)`)
+
+	// Matches both apk-tools 2 `(1/16) Upgrading pkg (old -> new)` and
+	// apk-tools 3 `( 1/14) Upgrading pkg (old -> new)`.
+	apkUpgradeLineRe = regexp.MustCompile(`^\(\s*\d+\s*/\s*\d+\)\s+Upgrading\s+(\S+)\s+\(([^\s)]+)\s*(?:->|→)\s*([^\s)]+)\)`)
+
+	// Matches `APT::Periodic::Unattended-Upgrade "1";` in apt-config dump output.
+	aptPeriodicUnattendedRe = regexp.MustCompile(`(?i)^APT::Periodic::Unattended-Upgrade\s+"([^"]*)"\s*;?\s*$`)
+
+	// Matches concrete Debian/Ubuntu kernel package names such as
+	// linux-image-6.1.0-28-amd64 or linux-image-unsigned-6.8.0-51-generic.
+	debianKernelPkgRe = regexp.MustCompile(`^linux-image-(?:unsigned-)?([0-9][^\s]+)$`)
+)
+
+func collectPatchFacts(ctx context.Context, env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) {
+	pf := &shared.HealthPatchFacts{}
+	facts.Patches = pf
+
+	switch {
+	case facts.OSFamily == "alpine":
+		collectAPKPatchFacts(ctx, env, pf, recordErr)
+	case facts.OSFamily == "debian" || facts.OSFamily == "ubuntu":
+		collectAPTPatchFacts(ctx, env, pf, recordErr)
+	default:
+		if _, err := env.LookPath("apt-get"); err == nil {
+			collectAPTPatchFacts(ctx, env, pf, recordErr)
+		} else if _, err := env.LookPath("apk"); err == nil {
+			collectAPKPatchFacts(ctx, env, pf, recordErr)
+		} else {
+			pf.PackageManager = "unknown"
+		}
+	}
+}
+
+func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthPatchFacts, recordErr func(string, error)) {
+	pf.PackageManager = "apt"
+
+	aptGetBin, err := env.LookPath("apt-get")
+	if err != nil {
+		recordErr("patch_sim", fmt.Errorf("未找到 apt-get 命令: %w", err))
+		collectAPTRebootFacts(ctx, env, pf)
+		collectAPTAutoUpdateFacts(ctx, env, pf, recordErr)
+		return
+	}
+
+	if locked, lerr := env.CheckPOSIXLock(dpkgFrontendLockPath); lerr == nil && locked {
+		pf.Locked = true
+		pf.LockDetail = dpkgFrontendLockPath
+	}
+
+	stateDir := env.StateDir()
+	aptListsDir := filepath.Join(stateDir, "apt-lists")
+	aptCacheDir := filepath.Join(stateDir, "apt-cache")
+	refreshStampPath := filepath.Join(stateDir, "apt-index-refreshed-at")
+
+	if last, ok := readIndexRefreshTime(env, refreshStampPath); ok {
+		pf.IndexRefreshedAt = &last
+	}
+
+	aptConfPath, prepErr := prepareIsolatedAPTConfig(env, stateDir, aptListsDir, aptCacheDir)
+	if prepErr != nil {
+		recordErr("patch_sim", fmt.Errorf("初始化独立 apt 目录失败: %w", prepErr))
+	} else if !pf.Locked {
+		commonArgs := []string{
+			"-o", "Dir::State::Lists=" + aptListsDir,
+			"-o", "Dir::Cache=" + aptCacheDir,
+			"-o", "Dir::Cache::pkgcache=",
+			"-o", "Dir::Cache::srcpkgcache=",
+		}
+		aptEnv := []string{
+			"APT_CONFIG=" + aptConfPath,
+			"DEBIAN_FRONTEND=noninteractive",
+		}
+
+		listsEmpty := !dirHasRegularIndexFiles(env, aptListsDir)
+		needRefresh := pf.IndexRefreshedAt == nil || listsEmpty || env.Now().Sub(*pf.IndexRefreshedAt) >= healthIndexRefreshInterval
+		if needRefresh {
+			pf.IndexRefreshAttempted = true
+			updateArgs := append(append([]string(nil), commonArgs...), "update")
+			if _, uerr := env.RunWithOptions(ctx, healthScanUpdateTimeout, aptEnv, aptGetBin, updateArgs...); uerr != nil {
+				pf.IndexRefreshError = shared.SanitizeHealthField(uerr.Error(), healthMaxErrorRunes)
+			} else {
+				now := env.Now().UTC()
+				pf.IndexRefreshedAt = &now
+				_ = env.WriteFile(refreshStampPath, []byte(now.Format(time.RFC3339)+"\n"), 0644)
+				listsEmpty = false
+			}
+		}
+
+		if pf.IndexRefreshedAt != nil && !listsEmpty {
+			simArgs := append(append([]string(nil), commonArgs...), "-s", "dist-upgrade")
+			simOut, serr := env.RunWithOptions(ctx, healthScanCommandTimeout, aptEnv, aptGetBin, simArgs...)
+			if serr != nil {
+				recordErr("patch_sim", serr)
+			} else {
+				updates := parseAPTSimulate(simOut)
+				applyParsedUpdates(pf, updates)
+			}
+		} else if pf.IndexRefreshError != "" {
+			recordErr("patch_sim", errors.New("软件源索引从未成功刷新: "+pf.IndexRefreshError))
+		} else {
+			recordErr("patch_sim", errors.New("软件源索引目录为空，无法模拟升级"))
+		}
+	}
+
+	collectAPTRebootFacts(ctx, env, pf)
+	collectAPTAutoUpdateFacts(ctx, env, pf, recordErr)
+}
+
+// prepareIsolatedAPTConfig creates private apt-lists/partial and
+// apt-cache/archives/partial directories plus a private APT_CONFIG pointing
+// Dir::Etc::main to a private file that clears APT::Update::Pre-Invoke,
+// Post-Invoke, and Post-Invoke-Success hooks while keeping /etc/apt/apt.conf.d
+// (and any existing /etc/apt/apt.conf proxy settings) active.
+func prepareIsolatedAPTConfig(env healthEnv, stateDir, aptListsDir, aptCacheDir string) (string, error) {
+	for _, dir := range []string{
+		stateDir,
+		aptListsDir,
+		filepath.Join(aptListsDir, "partial"),
+		aptCacheDir,
+		filepath.Join(aptCacheDir, "archives"),
+		filepath.Join(aptCacheDir, "archives", "partial"),
+	} {
+		// 0755 root-owned allows apt's _apt sandbox user to traverse to partial/
+		// while preventing unprivileged users from modifying helper state.
+		if err := env.MkdirAll(dir, 0755); err != nil {
+			return "", err
+		}
+	}
+
+	clearHooksPath := filepath.Join(stateDir, "apt-clear-hooks.conf")
+	var clearBuf strings.Builder
+	if existing, err := env.ReadRegularFileLimit("/etc/apt/apt.conf", healthMaxAPTMainConfBytes); err == nil && len(existing) > 0 {
+		clearBuf.Write(existing)
+		if existing[len(existing)-1] != '\n' {
+			clearBuf.WriteByte('\n')
+		}
+	}
+	clearBuf.WriteString("#clear APT::Update::Pre-Invoke;\n")
+	clearBuf.WriteString("#clear APT::Update::Post-Invoke;\n")
+	clearBuf.WriteString("#clear APT::Update::Post-Invoke-Success;\n")
+	if err := env.WriteFile(clearHooksPath, []byte(clearBuf.String()), 0644); err != nil {
+		return "", err
+	}
+
+	aptConfPath := filepath.Join(stateDir, "apt.conf")
+	aptConf := fmt.Sprintf("Dir::Etc::main %q;\n", clearHooksPath)
+	if err := env.WriteFile(aptConfPath, []byte(aptConf), 0644); err != nil {
+		return "", err
+	}
+	return aptConfPath, nil
+}
+
+func collectAPTRebootFacts(ctx context.Context, env healthEnv, pf *shared.HealthPatchFacts) {
+	pf.RebootChecked = true
+
+	if mt, ok := env.StatModTime("/var/run/reboot-required"); ok {
+		pf.RebootRequiredFile = true
+		t := mt.UTC()
+		pf.RebootRequiredAt = &t
+		if raw, err := env.ReadRegularFileLimit("/var/run/reboot-required.pkgs", healthMaxRebootPkgsBytes); err == nil {
+			pf.RebootRequiredPkgs = parseRebootRequiredPkgs(string(raw))
+		}
+	}
+
+	if rel, err := env.KernelRelease(); err == nil {
+		pf.RunningKernel = shared.SanitizeHealthField(rel, 96)
+	}
+
+	dpkgQueryBin, err := env.LookPath("dpkg-query")
+	if err != nil {
+		return
+	}
+	out, qerr := env.Run(ctx, dpkgQueryBin, "-W", "-f=${Status}\t${Package}\t${Version}\n", "linux-image-*")
+	if qerr != nil && !strings.Contains(strings.ToLower(out+" "+qerr.Error()), "no packages found") {
+		return
+	}
+	latest := parseDebianInstalledLatestKernel(out, pf.RunningKernel)
+	if latest != "" {
+		pf.LatestInstalledKernel = latest
+		if mt, ok := env.StatModTime("/boot/vmlinuz-" + latest); ok {
+			t := mt.UTC()
+			pf.LatestKernelInstalledAt = &t
+		}
+	}
+}
+
+func collectAPTAutoUpdateFacts(ctx context.Context, env healthEnv, pf *shared.HealthPatchFacts, recordErr func(string, error)) {
+	pf.AutoUpdateChecked = true
+
+	if dpkgQueryBin, err := env.LookPath("dpkg-query"); err == nil {
+		out, qerr := env.Run(ctx, dpkgQueryBin, "-W", "-f=${Status}\n", "unattended-upgrades")
+		if qerr == nil && strings.Contains(out, "install ok installed") {
+			pf.UnattendedUpgradesInstalled = true
+		}
+	} else {
+		recordErr("patch_auto", fmt.Errorf("未找到 dpkg-query 命令: %w", err))
+		return
+	}
+
+	if aptConfigBin, err := env.LookPath("apt-config"); err == nil {
+		out, cerr := env.Run(ctx, aptConfigBin, "dump", "APT::Periodic::Unattended-Upgrade")
+		if cerr != nil {
+			recordErr("patch_auto", cerr)
+			return
+		}
+		pf.APTPeriodicUnattendedUpgrade = parseAPTConfigUnattendedUpgrade(out)
+	} else {
+		recordErr("patch_auto", fmt.Errorf("未找到 apt-config 命令: %w", err))
+		return
+	}
+
+	if systemctlBin, err := env.LookPath("systemctl"); err == nil {
+		out, serr := env.Run(ctx, systemctlBin, "is-enabled", "apt-daily-upgrade.timer")
+		state := firstTrimmedLine(out)
+		if state != "" {
+			pf.APTDailyUpgradeTimerState = shared.SanitizeHealthField(strings.ToLower(state), 32)
+		} else if serr != nil {
+			if strings.Contains(serr.Error(), "超时") {
+				recordErr("patch_auto", serr)
+				return
+			}
+			pf.APTDailyUpgradeTimerState = "unknown"
+		}
+	} else {
+		pf.APTDailyUpgradeTimerState = "unavailable"
+	}
+}
+
+func collectAPKPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthPatchFacts, recordErr func(string, error)) {
+	pf.PackageManager = "apk"
+
+	apkBin, err := env.LookPath("apk")
+	if err != nil {
+		recordErr("patch_sim", fmt.Errorf("未找到 apk 命令: %w", err))
+		collectAPKRebootFacts(ctx, env, pf, "")
+		return
+	}
+
+	if locked, lerr := env.CheckProcLock(apkDBLockPath); lerr == nil && locked {
+		pf.Locked = true
+		pf.LockDetail = apkDBLockPath
+	}
+
+	stateDir := env.StateDir()
+	apkCacheDir := filepath.Join(stateDir, "apk-cache")
+	refreshStampPath := filepath.Join(stateDir, "apk-index-refreshed-at")
+
+	if last, ok := readIndexRefreshTime(env, refreshStampPath); ok {
+		pf.IndexRefreshedAt = &last
+	}
+
+	if err := env.MkdirAll(apkCacheDir, 0755); err != nil {
+		recordErr("patch_sim", fmt.Errorf("初始化独立 apk 缓存目录失败: %w", err))
+	} else if !pf.Locked {
+		cacheEmpty := !dirHasRegularIndexFiles(env, apkCacheDir)
+		needRefresh := pf.IndexRefreshedAt == nil || cacheEmpty || env.Now().Sub(*pf.IndexRefreshedAt) >= healthIndexRefreshInterval
+		if needRefresh {
+			pf.IndexRefreshAttempted = true
+			out, uerr := env.Run(ctx, apkBin, "--cache-dir", apkCacheDir, "update")
+			if uerr != nil {
+				if isAPKLockError(out, uerr) {
+					pf.Locked = true
+					pf.LockDetail = apkDBLockPath
+				} else {
+					pf.IndexRefreshError = shared.SanitizeHealthField(uerr.Error(), healthMaxErrorRunes)
+				}
+			} else {
+				now := env.Now().UTC()
+				pf.IndexRefreshedAt = &now
+				_ = env.WriteFile(refreshStampPath, []byte(now.Format(time.RFC3339)+"\n"), 0644)
+				cacheEmpty = false
+			}
+		}
+
+		if !pf.Locked {
+			if pf.IndexRefreshedAt != nil && !cacheEmpty {
+				simOut, serr := env.Run(ctx, apkBin, "--cache-dir", apkCacheDir, "upgrade", "--simulate")
+				if serr != nil {
+					if isAPKLockError(simOut, serr) {
+						pf.Locked = true
+						pf.LockDetail = apkDBLockPath
+					} else {
+						recordErr("patch_sim", serr)
+					}
+				} else {
+					updates := parseAPKUpgradeSimulate(simOut)
+					applyParsedUpdates(pf, updates)
+				}
+			} else if pf.IndexRefreshError != "" {
+				recordErr("patch_sim", errors.New("软件源索引从未成功刷新: "+pf.IndexRefreshError))
+			} else {
+				recordErr("patch_sim", errors.New("软件源索引缓存为空，无法模拟升级"))
+			}
+		}
+	}
+
+	collectAPKRebootFacts(ctx, env, pf, apkBin)
+}
+
+func collectAPKRebootFacts(ctx context.Context, env healthEnv, pf *shared.HealthPatchFacts, apkBin string) {
+	pf.RebootChecked = true
+
+	if rel, err := env.KernelRelease(); err == nil {
+		pf.RunningKernel = shared.SanitizeHealthField(rel, 96)
+	}
+	if apkBin == "" {
+		return
+	}
+
+	pkgNames := []string{"linux-virt", "linux-lts"}
+	if flavor := alpineKernelFlavor(pf.RunningKernel); flavor != "" {
+		cand := "linux-" + flavor
+		if !slices.Contains(pkgNames, cand) {
+			pkgNames = append([]string{cand}, pkgNames...)
+		}
+	}
+	args := append([]string{"list", "--installed"}, pkgNames...)
+	out, err := env.Run(ctx, apkBin, args...)
+	if err != nil {
+		return
+	}
+	latestPkg, latestVer := parseAlpineInstalledKernel(out, pf.RunningKernel)
+	if latestVer != "" {
+		pf.LatestInstalledKernel = latestVer
+		flavor := strings.TrimPrefix(latestPkg, "linux-")
+		if flavor != "" {
+			if mt, ok := env.StatModTime("/boot/vmlinuz-" + flavor); ok {
+				t := mt.UTC()
+				pf.LatestKernelInstalledAt = &t
+			}
+		}
+	}
+}
+
+func isAPKLockError(out string, err error) bool {
+	combined := strings.ToLower(out)
+	if err != nil {
+		combined += " " + strings.ToLower(err.Error())
+	}
+	return strings.Contains(combined, "unable to lock database") ||
+		strings.Contains(combined, "failed to open apk database")
+}
+
+func readIndexRefreshTime(env healthEnv, path string) (time.Time, bool) {
+	raw, err := env.ReadRegularFileLimit(path, 128)
+	if err != nil {
+		return time.Time{}, false
+	}
+	s := strings.TrimSpace(string(raw))
+	if s == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t.UTC(), true
+}
+
+func dirHasRegularIndexFiles(env healthEnv, dir string) bool {
+	names, err := env.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, n := range names {
+		if n != "" && n != "lock" && n != "partial" && !strings.HasPrefix(n, ".") {
+			return true
+		}
+	}
+	return false
+}
+
+func firstTrimmedLine(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+// parseAPTSimulate parses `apt-get -s dist-upgrade` output into package update records.
+func parseAPTSimulate(out string) []shared.HealthPackageUpdate {
+	var updates []shared.HealthPackageUpdate
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "Inst ") {
+			continue
+		}
+		m := aptInstLineRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		name := shared.SanitizeHealthField(m[1], 128)
+		current := shared.SanitizeHealthField(m[2], 96)
+		paren := strings.TrimSpace(m[3])
+		if name == "" || paren == "" {
+			continue
+		}
+		candidate, rest, _ := strings.Cut(paren, " ")
+		candidate = shared.SanitizeHealthField(candidate, 96)
+		if candidate == "" {
+			continue
+		}
+		updates = append(updates, shared.HealthPackageUpdate{
+			Name:      name,
+			Current:   current,
+			Candidate: candidate,
+			Security:  aptOriginsContainSecurity(rest),
+		})
+	}
+	return updates
+}
+
+// aptOriginsContainSecurity inspects the origin list inside an apt Inst line
+// such as "Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64]" or
+// "Debian-Security:12/oldstable-security [arm64]" and returns true if any
+// origin's archive name ends with "-security".
+func aptOriginsContainSecurity(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if idx := strings.LastIndex(s, "["); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	if s == "" {
+		return false
+	}
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		archive := part
+		if slash := strings.LastIndex(part, "/"); slash >= 0 {
+			archive = part[slash+1:]
+		}
+		archive = strings.TrimSpace(archive)
+		if fields := strings.Fields(archive); len(fields) > 0 {
+			archive = fields[0]
+		}
+		if strings.HasSuffix(strings.ToLower(archive), "-security") {
+			return true
+		}
+	}
+	return false
+}
+
+// parseAPKUpgradeSimulate parses `apk upgrade --simulate` output for both
+// apk-tools 2 and apk-tools 3. Alpine has no separate security channel, so
+// every upgradable package is marked Security: true.
+func parseAPKUpgradeSimulate(out string) []shared.HealthPackageUpdate {
+	var updates []shared.HealthPackageUpdate
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		m := apkUpgradeLineRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		name := shared.SanitizeHealthField(m[1], 128)
+		cur := shared.SanitizeHealthField(m[2], 96)
+		cand := shared.SanitizeHealthField(m[3], 96)
+		if name == "" || cand == "" {
+			continue
+		}
+		updates = append(updates, shared.HealthPackageUpdate{
+			Name:      name,
+			Current:   cur,
+			Candidate: cand,
+			Security:  true,
+		})
+	}
+	return updates
+}
+
+// applyParsedUpdates records totals and enforces the 500-package upload cap.
+// When more than 500 packages are upgradable, only counts and core security
+// candidate packages are uploaded; authoritative critical-package judgment
+// always runs on the panel.
+func applyParsedUpdates(pf *shared.HealthPatchFacts, updates []shared.HealthPackageUpdate) {
+	pf.Simulated = true
+	pf.TotalUpdates = len(updates)
+	secCount := 0
+	for _, u := range updates {
+		if u.Security {
+			secCount++
+		}
+	}
+	pf.SecurityUpdates = secCount
+	if len(updates) <= healthMaxPackageUpdates {
+		pf.Updates = updates
+		pf.UpdatesTruncated = false
+		return
+	}
+	pf.UpdatesTruncated = true
+	kept := make([]shared.HealthPackageUpdate, 0, 64)
+	for _, u := range updates {
+		if isPayloadCapPriorityPkg(u.Name) {
+			kept = append(kept, u)
+			if len(kept) >= healthMaxPackageUpdates {
+				break
+			}
+		}
+	}
+	pf.Updates = kept
+}
+
+// isPayloadCapPriorityPkg is used ONLY when >500 upgradable packages must be
+// trimmed to fit the 256 KiB upload cap, so critical-candidate packages are
+// retained while authoritative critical classification remains on the panel.
+func isPayloadCapPriorityPkg(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case strings.HasPrefix(n, "linux-"),
+		strings.HasPrefix(n, "openssh"),
+		n == "openssl",
+		strings.HasPrefix(n, "libssl"),
+		n == "libc6",
+		n == "musl",
+		n == "sudo",
+		n == "systemd",
+		strings.HasPrefix(n, "systemd-"),
+		n == "polkit",
+		n == "polkitd",
+		n == "policykit-1",
+		strings.HasPrefix(n, "libpolkit-"):
+		return true
+	}
+	return false
+}
+
+func parseRebootRequiredPkgs(content string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, line := range strings.Split(content, "\n") {
+		pkg := shared.SanitizeHealthField(line, 128)
+		if pkg == "" || seen[pkg] {
+			continue
+		}
+		seen[pkg] = true
+		out = append(out, pkg)
+		if len(out) >= healthMaxRebootPkgs {
+			break
+		}
+	}
+	return out
+}
+
+func parseAPTConfigUnattendedUpgrade(out string) string {
+	val := ""
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		m := aptPeriodicUnattendedRe.FindStringSubmatch(line)
+		if m != nil {
+			val = shared.SanitizeHealthField(m[1], 32)
+		}
+	}
+	return val
+}
+
+// parseDebianInstalledLatestKernel extracts installed versioned linux-image-*
+// releases from `dpkg-query -W -f=${Status}\t${Package}\t${Version}\n linux-image-*`
+// and picks the highest release (preferring the running kernel's flavor suffix
+// when multiple flavors are installed).
+func parseDebianInstalledLatestKernel(out, runningKernel string) string {
+	var all []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		if len(parts) < 2 {
+			continue
+		}
+		if strings.TrimSpace(parts[0]) != "install ok installed" {
+			continue
+		}
+		pkg := strings.TrimSpace(parts[1])
+		if strings.HasSuffix(pkg, "-dbg") {
+			continue
+		}
+		m := debianKernelPkgRe.FindStringSubmatch(pkg)
+		if m == nil {
+			continue
+		}
+		rel := shared.SanitizeHealthField(m[1], 96)
+		if rel != "" && !seen[rel] {
+			seen[rel] = true
+			all = append(all, rel)
+		}
+	}
+	if len(all) == 0 {
+		return ""
+	}
+	runningFlavor := kernelFlavorSuffix(runningKernel)
+	candidates := all
+	if runningFlavor != "" {
+		var sameFlavor []string
+		for _, rel := range all {
+			if kernelFlavorSuffix(rel) == runningFlavor {
+				sameFlavor = append(sameFlavor, rel)
+			}
+		}
+		if len(sameFlavor) > 0 {
+			candidates = sameFlavor
+		}
+	}
+	best := candidates[0]
+	for _, c := range candidates[1:] {
+		if compareNumericVersion(c, best) > 0 {
+			best = c
+		}
+	}
+	return best
+}
+
+func kernelFlavorSuffix(rel string) string {
+	// e.g. "6.8.0-49-generic" -> "generic", "6.1.0-27-cloud-amd64" -> "cloud-amd64"
+	parts := strings.SplitN(strings.TrimSpace(rel), "-", 3)
+	if len(parts) < 3 {
+		return ""
+	}
+	return parts[2]
+}
+
+func alpineKernelFlavor(runningKernel string) string {
+	// e.g. "6.6.58-0-virt" -> "virt", "6.6.65-0-lts" -> "lts"
+	parts := strings.Split(strings.TrimSpace(runningKernel), "-")
+	if len(parts) < 3 {
+		return ""
+	}
+	flavor := parts[len(parts)-1]
+	for _, r := range flavor {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')) {
+			return ""
+		}
+	}
+	return flavor
+}
+
+// parseAlpineInstalledKernel parses `apk list --installed linux-virt linux-lts`
+// output (identical format in apk 2 and apk 3) and returns the installed kernel
+// package name and version matching runningKernel's flavor when available.
+func parseAlpineInstalledKernel(out, runningKernel string) (pkgName, version string) {
+	wantPkg := ""
+	if flavor := alpineKernelFlavor(runningKernel); flavor != "" {
+		wantPkg = "linux-" + flavor
+	}
+	var fallbackPkg, fallbackVer string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		pkgVer := fields[0] // e.g. "linux-virt-6.6.58-r0"
+		name, ver := splitAlpineKernelPkgVer(pkgVer)
+		if name == "" || ver == "" {
+			continue
+		}
+		if wantPkg != "" && name == wantPkg {
+			return name, ver
+		}
+		if fallbackVer == "" || compareNumericVersion(ver, fallbackVer) > 0 {
+			fallbackPkg, fallbackVer = name, ver
+		}
+	}
+	return fallbackPkg, fallbackVer
+}
+
+func splitAlpineKernelPkgVer(pkgVer string) (name, ver string) {
+	// Format: linux-<flavor>-<version>-r<rel> (e.g. linux-virt-6.6.58-r0)
+	if !strings.HasPrefix(pkgVer, "linux-") {
+		return "", ""
+	}
+	rest := strings.TrimPrefix(pkgVer, "linux-")
+	idx := strings.IndexByte(rest, '-')
+	if idx <= 0 || idx+1 >= len(rest) {
+		return "", ""
+	}
+	flavor := rest[:idx]
+	ver = rest[idx+1:]
+	if len(ver) == 0 || ver[0] < '0' || ver[0] > '9' {
+		return "", ""
+	}
+	return "linux-" + flavor, shared.SanitizeHealthField(ver, 64)
+}
+
+// compareNumericVersion compares dot/dash-separated version strings numerically
+// where segments contain digits (suitable for kernel releases and pkg versions).
+func compareNumericVersion(a, b string) int {
+	toksA := splitVersionTokens(a)
+	toksB := splitVersionTokens(b)
+	n := len(toksA)
+	if len(toksB) > n {
+		n = len(toksB)
+	}
+	for i := 0; i < n; i++ {
+		var sa, sb string
+		if i < len(toksA) {
+			sa = toksA[i]
+		}
+		if i < len(toksB) {
+			sb = toksB[i]
+		}
+		if sa == sb {
+			continue
+		}
+		na, errA := strconv.Atoi(sa)
+		nb, errB := strconv.Atoi(sb)
+		if errA == nil && errB == nil {
+			if na != nb {
+				if na < nb {
+					return -1
+				}
+				return 1
+			}
+			continue
+		}
+		if sa < sb {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+func splitVersionTokens(v string) []string {
+	var out []string
+	var cur strings.Builder
+	curDigit := false
+	flush := func() {
+		if cur.Len() > 0 {
+			out = append(out, cur.String())
+			cur.Reset()
+		}
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if c == '.' || c == '-' || c == '_' || c == '+' || c == '~' {
+			flush()
+			continue
+		}
+		isDigit := c >= '0' && c <= '9'
+		if cur.Len() > 0 && isDigit != curDigit {
+			flush()
+		}
+		curDigit = isDigit
+		cur.WriteByte(c)
+	}
+	flush()
+	return out
+}

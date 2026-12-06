@@ -34,12 +34,14 @@ const (
 	HealthGradeUnscanned   = "unscanned"
 	HealthGradeUnsupported = "unsupported"
 
+	HealthCategoryPatch    = "patch"
 	HealthCategorySSH      = "ssh"
 	HealthCategoryAccount  = "account"
 	HealthCategoryExposure = "exposure"
 	HealthCategorySystem   = "system"
 
 	HealthBaselineLoginUser = "login_user"
+	HealthBaselineSSHKey    = "ssh_key"
 )
 
 var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]`)
@@ -98,11 +100,71 @@ type HealthSudoRule struct {
 	Line string `json:"line"`
 }
 
-// HealthSSHFacts holds effective sshd -T key/value pairs collected by the helper.
+// HealthAuthorizedKey is one sanitized public key entry from authorized_keys.
+// Raw key material, option values, and unparseable file lines must never leave the host.
+type HealthAuthorizedKey struct {
+	User        string   `json:"user"`
+	Type        string   `json:"type"`
+	Fingerprint string   `json:"fingerprint"`
+	RSABits     int      `json:"rsaBits,omitempty"`
+	Comment     string   `json:"comment,omitempty"`
+	Options     []string `json:"options,omitempty"`
+}
+
+// HealthSSHKeysFacts holds sanitized authorized_keys audit facts collected by the helper.
+type HealthSSHKeysFacts struct {
+	Checked                  bool                  `json:"checked"`
+	AuthorizedKeysFiles      []string              `json:"authorizedKeysFiles,omitempty"`
+	HasAuthorizedKeysCommand bool                  `json:"hasAuthorizedKeysCommand,omitempty"`
+	Keys                     []HealthAuthorizedKey `json:"keys,omitempty"`
+	Truncated                bool                  `json:"truncated,omitempty"`
+}
+
+// HealthSSHFacts holds effective sshd -T key/value pairs and authorized key
+// audit facts collected by the helper.
 type HealthSSHFacts struct {
-	Installed bool              `json:"installed"`
-	Global    map[string]string `json:"global,omitempty"`
-	Root      map[string]string `json:"root,omitempty"`
+	Installed bool                `json:"installed"`
+	Global    map[string]string   `json:"global,omitempty"`
+	Root      map[string]string   `json:"root,omitempty"`
+	Keys      *HealthSSHKeysFacts `json:"keys,omitempty"`
+}
+
+// HealthPackageUpdate describes one upgradable OS package reported by apt/apk simulation.
+type HealthPackageUpdate struct {
+	Name      string `json:"name"`
+	Current   string `json:"current,omitempty"`
+	Candidate string `json:"candidate"`
+	Security  bool   `json:"security,omitempty"`
+	Critical  bool   `json:"critical,omitempty"`
+}
+
+// HealthPatchFacts holds read-only OS patching, reboot, auto-update, and index
+// freshness facts collected by the helper.
+type HealthPatchFacts struct {
+	PackageManager        string                `json:"packageManager,omitempty"` // apt | apk | unknown
+	Locked                bool                  `json:"locked,omitempty"`
+	LockDetail            string                `json:"lockDetail,omitempty"`
+	IndexRefreshedAt      *time.Time            `json:"indexRefreshedAt,omitempty"`
+	IndexRefreshAttempted bool                  `json:"indexRefreshAttempted,omitempty"`
+	IndexRefreshError     string                `json:"indexRefreshError,omitempty"`
+	Simulated             bool                  `json:"simulated,omitempty"`
+	TotalUpdates          int                   `json:"totalUpdates,omitempty"`
+	SecurityUpdates       int                   `json:"securityUpdates,omitempty"`
+	UpdatesTruncated      bool                  `json:"updatesTruncated,omitempty"`
+	Updates               []HealthPackageUpdate `json:"updates,omitempty"`
+
+	RebootChecked           bool       `json:"rebootChecked,omitempty"`
+	RebootRequiredFile      bool       `json:"rebootRequiredFile,omitempty"`
+	RebootRequiredAt        *time.Time `json:"rebootRequiredAt,omitempty"`
+	RebootRequiredPkgs      []string   `json:"rebootRequiredPkgs,omitempty"`
+	RunningKernel           string     `json:"runningKernel,omitempty"`
+	LatestInstalledKernel   string     `json:"latestInstalledKernel,omitempty"`
+	LatestKernelInstalledAt *time.Time `json:"latestKernelInstalledAt,omitempty"`
+
+	AutoUpdateChecked            bool   `json:"autoUpdateChecked,omitempty"`
+	UnattendedUpgradesInstalled  bool   `json:"unattendedUpgradesInstalled,omitempty"`
+	APTPeriodicUnattendedUpgrade string `json:"aptPeriodicUnattendedUpgrade,omitempty"`
+	APTDailyUpgradeTimerState    string `json:"aptDailyUpgradeTimerState,omitempty"`
 }
 
 // HealthAccountFacts holds non-sensitive account facts from /etc/passwd,
@@ -161,6 +223,7 @@ type HealthFacts struct {
 	OSPretty   string               `json:"osPretty,omitempty"`
 	InitSystem string               `json:"initSystem,omitempty"` // systemd | openrc | other
 	SSH        *HealthSSHFacts      `json:"ssh,omitempty"`
+	Patches    *HealthPatchFacts    `json:"patches,omitempty"`
 	Accounts   *HealthAccountFacts  `json:"accounts,omitempty"`
 	Exposure   *HealthExposureFacts `json:"exposure,omitempty"`
 	System     *HealthSystemFacts   `json:"system,omitempty"`
@@ -196,20 +259,36 @@ type HealthRemediation struct {
 	Alpine string `json:"alpine,omitempty"`
 }
 
+// HealthSSHKeyFinding describes one flagged authorized public key shown in the UI.
+type HealthSSHKeyFinding struct {
+	User        string   `json:"user"`
+	Type        string   `json:"type"`
+	Fingerprint string   `json:"fingerprint"`
+	RSABits     int      `json:"rsaBits,omitempty"`
+	Comment     string   `json:"comment,omitempty"`
+	Options     []string `json:"options,omitempty"`
+	Issue       string   `json:"issue"` // untrusted | weak | untrusted_and_weak
+	Reason      string   `json:"reason,omitempty"`
+}
+
 // HealthCheckResult is one evaluated check shown in GET /api/servers/{id}/health.
 type HealthCheckResult struct {
-	ID            string             `json:"id"`
-	Category      string             `json:"category"`
-	Title         string             `json:"title"`
-	Status        string             `json:"status"`
-	Severity      string             `json:"severity"`
-	Summary       string             `json:"summary"`
-	Actual        string             `json:"actual,omitempty"`
-	Risk          string             `json:"risk,omitempty"`
-	Remediation   *HealthRemediation `json:"remediation,omitempty"`
-	SSHWarning    bool               `json:"sshWarning,omitempty"`
-	CanUpgrade    bool               `json:"canUpgrade,omitempty"`
-	FirstFailedAt *time.Time         `json:"firstFailedAt,omitempty"`
+	ID            string                `json:"id"`
+	Category      string                `json:"category"`
+	Title         string                `json:"title"`
+	Status        string                `json:"status"`
+	Severity      string                `json:"severity"`
+	Summary       string                `json:"summary"`
+	Actual        string                `json:"actual,omitempty"`
+	Risk          string                `json:"risk,omitempty"`
+	Remediation   *HealthRemediation    `json:"remediation,omitempty"`
+	SSHWarning    bool                  `json:"sshWarning,omitempty"`
+	CanUpgrade    bool                  `json:"canUpgrade,omitempty"`
+	Packages      []HealthPackageUpdate `json:"packages,omitempty"`
+	PackagesTotal int                   `json:"packagesTotal,omitempty"`
+	RebootDays    *int                  `json:"rebootDays,omitempty"`
+	SSHKeys       []HealthSSHKeyFinding `json:"sshKeys,omitempty"`
+	FirstFailedAt *time.Time            `json:"firstFailedAt,omitempty"`
 }
 
 // HealthScanRef describes an in-flight or most recently failed health.scan job.
