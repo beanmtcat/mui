@@ -216,10 +216,9 @@ export default function Servers() {
   return protect(
           <section className="panel">
             <div className="panelHead serverPanelHead">
-              <div>
-                <h2>服务器</h2>
-                <p>{isSoftwareView ? "汇总各服务器最近一次体检报告中的软件版本分布" : "管理服务器档案、Agent 与 UFW 状态"}</p>
-              </div>
+              <p className="serverPanelDesc">
+                {isSoftwareView ? "汇总各服务器最近一次体检报告中的软件版本分布" : "管理服务器档案、Agent 与 UFW 状态"}
+              </p>
               <div className="headerActions">
                 {!isSoftwareView && servers.length > 1 && (
                   <button type="button" className="ghost" onClick={() => setOrderModalOpen(true)}>卡片排序</button>
@@ -417,7 +416,12 @@ export default function Servers() {
               <table className="serverListTable">
                 <thead>
                   <tr>
-                    <th className="selectCell"><input type="checkbox" aria-label="选择全部服务器" checked={selection.all} onChange={selection.toggleAll} /></th>
+                    <th className="selectCell">
+                      <label className="selectAllLabel">
+                        <input type="checkbox" aria-label="选择全部服务器" checked={selection.all} onChange={selection.toggleAll} />
+                        <span className="selectAllText">全选</span>
+                      </label>
+                    </th>
                     <SortHeader sort={sort} id="name" label="服务器" />
                     <SortHeader sort={sort} id="country" label="国家 / 服务商 / 地区" />
                     <SortHeader sort={sort} id="address" label="公网地址" />

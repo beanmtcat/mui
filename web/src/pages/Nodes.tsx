@@ -102,7 +102,12 @@ export default function Nodes() {
               <table>
                 <thead>
                   <tr>
-                    <th className="selectCell"><input type="checkbox" aria-label="选择全部节点" checked={selection.all} onChange={selection.toggleAll} /></th>
+                    <th className="selectCell">
+                      <label className="selectAllLabel">
+                        <input type="checkbox" aria-label="选择全部节点" checked={selection.all} onChange={selection.toggleAll} />
+                        <span className="selectAllText">全选</span>
+                      </label>
+                    </th>
                     <SortHeader sort={sort} id="name" label="节点" />
                     <SortHeader sort={sort} id="server" label="服务器" />
                     <SortHeader sort={sort} id="port" label="协议 / 端口" />
