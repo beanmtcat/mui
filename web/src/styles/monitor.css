@@ -205,41 +205,22 @@
   gap: 6px;
 }
 
-/* Admin Panel Toolbar & Body */
+/* Admin Panel Toolbar & Body (shared underline tabs live in pages.css .panelTabBar/.panelTabs/.panelTabCount) */
 .monitorPage .monitorTabBar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  padding: 0 18px;
-  border-bottom: 1px solid var(--mon-hairline);
-}
-
-.monitorPage .monitorTabs {
-  margin-bottom: -1px;
-  box-shadow: none;
+  border-bottom-color: var(--mon-hairline);
 }
 
 .monitorPage .monitorTabs button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
   padding: 13px 14px;
-  font-size: 13.5px;
 }
 
-.monitorPage .monitorTabCount {
-  padding: 1px 6px;
-  border-radius: 999px;
+.monitorPage .panelTabCount {
   background: var(--mon-fill-tertiary);
   color: var(--mon-text-secondary);
-  font-size: 11.5px;
   font-weight: 650;
-  line-height: 1.35;
 }
 
-.monitorPage .monitorTabs button.active .monitorTabCount {
+.monitorPage .monitorTabs button.active .panelTabCount {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);
 }
@@ -338,13 +319,7 @@
     padding: 13px 14px;
   }
 
-  .monitorPage .monitorTabBar {
-    padding: 0 14px;
-  }
-
   .monitorPage .monitorTabs {
-    width: 100%;
-    margin-bottom: 0;
     box-shadow: inset 0 -1px 0 var(--mon-hairline);
   }
 

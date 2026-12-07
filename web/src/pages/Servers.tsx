@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   bytes,
@@ -69,6 +69,15 @@ export default function Servers() {
     const fallbackGrade = s.managementMode === "offline" || s.managementMode === "external" ? "unsupported" : "unscanned";
     return hs?.grade || fallbackGrade;
   }, [healthSummaries]);
+  const activeExtraFilterCount = [groupFilter, country, provider, region, city].filter(Boolean).length;
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState(() => activeExtraFilterCount > 0);
+  const prevExtraFilterCountRef = useRef(activeExtraFilterCount);
+  useEffect(() => {
+    if (prevExtraFilterCountRef.current === 0 && activeExtraFilterCount > 0) {
+      setMoreFiltersOpen(true);
+    }
+    prevExtraFilterCountRef.current = activeExtraFilterCount;
+  }, [activeExtraFilterCount]);
   const filtered = !!(q || groupFilter || country || provider || region || city || status || healthFilter);
   const groupedServers = useMemo(() => {
     const base = servers.filter((s) =>
@@ -206,30 +215,10 @@ export default function Servers() {
   const completedBatchFailed = trackedBatch?.completed?.failedItems || [];
   return protect(
           <section className="panel">
-            <div className="panelHead">
-              <div className="serverHeadLeft">
-                <div>
-                  <h2>{isSoftwareView ? "软件版本" : "服务器列表"}</h2>
-                  <p>{isSoftwareView ? "汇总各服务器最近一次体检报告中的软件版本分布" : "管理服务器档案、Agent 与 UFW 状态"}</p>
-                </div>
-                <div className="dashSegTabs serverViewTabs" role="group" aria-label="服务器页面视图">
-                  <button
-                    type="button"
-                    aria-pressed={!isSoftwareView}
-                    className={!isSoftwareView ? "active" : ""}
-                    onClick={() => setView("")}
-                  >
-                    服务器列表
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={isSoftwareView}
-                    className={isSoftwareView ? "active" : ""}
-                    onClick={() => setView("software")}
-                  >
-                    软件版本
-                  </button>
-                </div>
+            <div className="panelHead serverPanelHead">
+              <div>
+                <h2>服务器</h2>
+                <p>{isSoftwareView ? "汇总各服务器最近一次体检报告中的软件版本分布" : "管理服务器档案、Agent 与 UFW 状态"}</p>
               </div>
               <div className="headerActions">
                 {!isSoftwareView && servers.length > 1 && (
@@ -239,45 +228,108 @@ export default function Servers() {
                 <button className="primary" onClick={() => openServer()}>新建服务器</button>
               </div>
             </div>
+            <div className="panelTabBar">
+              <div className="settingsTabs panelTabs" role="tablist" aria-label="服务器页面视图">
+                <button
+                  type="button"
+                  role="tab"
+                  id="servers-tab-list"
+                  aria-selected={!isSoftwareView}
+                  aria-controls="servers-panel-list"
+                  className={!isSoftwareView ? "active" : ""}
+                  onClick={() => setView("")}
+                >
+                  <span>服务器列表</span>
+                  <span className="panelTabCount">{servers.length}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  id="servers-tab-software"
+                  aria-selected={isSoftwareView}
+                  aria-controls="servers-panel-software"
+                  className={isSoftwareView ? "active" : ""}
+                  onClick={() => setView("software")}
+                >
+                  <span>软件版本</span>
+                </button>
+              </div>
+            </div>
             {isSoftwareView ? (
-              <FleetSoftwareView
-                onOpenServerHealth={(serverId) => openModal({ kind: "serverIDS", serverId, tab: "health" })}
-              />
+              <div id="servers-panel-software" role="tabpanel" aria-labelledby="servers-tab-software">
+                <FleetSoftwareView
+                  onOpenServerHealth={(serverId) => openModal({ kind: "serverIDS", serverId, tab: "health" })}
+                />
+              </div>
             ) : (
-            <>
-            <div className="filters serverFilters">
-              <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索名称、分组、地址、服务商或备注" aria-label="搜索服务器" />
-              {(hasNamedGroups || !!groupFilter) && (
-                <select aria-label="按分组筛选服务器" value={groupFilter} onChange={(e) => setGroupFilter(e.target.value)}>
-                  <option value="">全部分组</option>
-                  {groupOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-                </select>
+            <div id="servers-panel-list" role="tabpanel" aria-labelledby="servers-tab-list">
+            <div className="serverFilterBar">
+              <div className="filters serverFilterPrimary">
+                <input
+                  type="search"
+                  className="serverFilterSearch"
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="搜索名称、地址、服务商或备注"
+                  aria-label="搜索服务器"
+                />
+                <div className="serverFilterControls">
+                  <select aria-label="按状态筛选服务器" value={status} onChange={(e) => setStatus(e.target.value)}>
+                    <option value="">全部状态</option>
+                    <option value="online">在线</option>
+                    <option value="offline">离线</option>
+                    <option value="pending">等待接入</option>
+                    <option value="revoked">已吊销</option>
+                  </select>
+                  <select aria-label="按体检等级筛选服务器" value={healthFilter} onChange={(e) => setHealthFilter(e.target.value)}>
+                    <option value="">全部体检等级</option>
+                    <option value="critical">危险</option>
+                    <option value="high">需处理</option>
+                    <option value="medium">注意</option>
+                    <option value="good">良好</option>
+                    <option value="incomplete">检查不完整</option>
+                    <option value="unscanned">未体检</option>
+                    <option value="unsupported">不支持</option>
+                  </select>
+                  <button
+                    type="button"
+                    className={"ghost serverMoreFiltersBtn" + (moreFiltersOpen || activeExtraFilterCount > 0 ? " isActive" : "")}
+                    aria-expanded={moreFiltersOpen}
+                    aria-controls="server-more-filters"
+                    onClick={() => setMoreFiltersOpen((open) => !open)}
+                  >
+                    {activeExtraFilterCount > 0 ? `更多筛选 · ${activeExtraFilterCount}` : "更多筛选"}
+                  </button>
+                </div>
+                {filtered && (
+                  <div className="serverFilterMeta">
+                    <button
+                      type="button"
+                      className="ghost serverFilterClearBtn"
+                      onClick={() => { setQ(""); setGroupFilter(""); setCountry(""); setProvider(""); setRegion(""); setCity(""); setStatus(""); setHealthFilter(""); }}
+                    >
+                      清空筛选
+                    </button>
+                    <span className="hint" role="status">{q && `已定位：${q} · `}显示 {visibleServers.length} / {servers.length} 台</span>
+                  </div>
+                )}
+              </div>
+              {moreFiltersOpen && (
+                <div id="server-more-filters" className="filters serverFilterExtra">
+                  {(hasNamedGroups || !!groupFilter) && (
+                    <select aria-label="按分组筛选服务器" value={groupFilter} onChange={(e) => setGroupFilter(e.target.value)}>
+                      <option value="">全部分组</option>
+                      {groupOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+                    </select>
+                  )}
+                  {filters.map(([label, field, value, set]) => (
+                    <select key={field} aria-label={`按${label}筛选服务器`} value={value} onChange={(e) => set(e.target.value)}>
+                      <option value="">全部{label}</option>
+                      {serverFilterValues(servers, field).map((item) => <option key={item} value={item}>{item}</option>)}
+                    </select>
+                  ))}
+                </div>
               )}
-              {filters.map(([label, field, value, set]) => (
-                <select key={field} aria-label={`按${label}筛选服务器`} value={value} onChange={(e) => set(e.target.value)}>
-                  <option value="">全部{label}</option>
-                  {serverFilterValues(servers, field).map((item) => <option key={item} value={item}>{item}</option>)}
-                </select>
-              ))}
-              <select aria-label="按状态筛选服务器" value={status} onChange={(e) => setStatus(e.target.value)}>
-                <option value="">全部状态</option>
-                <option value="online">在线</option>
-                <option value="offline">离线</option>
-                <option value="pending">等待接入</option>
-                <option value="revoked">已吊销</option>
-              </select>
-              <select aria-label="按体检等级筛选服务器" value={healthFilter} onChange={(e) => setHealthFilter(e.target.value)}>
-                <option value="">全部体检等级</option>
-                <option value="critical">危险</option>
-                <option value="high">需处理</option>
-                <option value="medium">注意</option>
-                <option value="good">良好</option>
-                <option value="incomplete">检查不完整</option>
-                <option value="unscanned">未体检</option>
-                <option value="unsupported">不支持</option>
-              </select>
-              {filtered && <button type="button" className="ghost" onClick={() => { setQ(""); setGroupFilter(""); setCountry(""); setProvider(""); setRegion(""); setCity(""); setStatus(""); setHealthFilter(""); }}>清空筛选</button>}
-              {filtered && <span className="hint" role="status">{q && `已定位：${q} · `}显示 {visibleServers.length} / {servers.length} 台</span>}
             </div>
             {healthBatch && (() => {
               const completed = healthBatch.done + healthBatch.failed + (healthBatch.skipped || 0);
@@ -701,7 +753,7 @@ if [ "$(id -u)" -eq 0 ]; then sh "$mui_uninstall"; else sudo sh "$mui_uninstall"
               </table>
               {!visibleServers.length && <Empty text={servers.length ? "没有符合筛选条件的服务器" : "还没有服务器，点击右上角添加"} />}
             </TableWrap>
-            </>
+            </div>
             )}
             {orderModalOpen && <ServerOrderModal onClose={() => setOrderModalOpen(false)} />}
           </section>,

@@ -443,6 +443,52 @@ th.num {
   color: var(--accent);
   border-bottom-color: var(--accent);
 }
+.panelTabBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--line);
+}
+.panelTabs {
+  margin-bottom: -1px;
+  box-shadow: none;
+}
+.panelTabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 14px;
+  font-size: 13.5px;
+}
+.panelTabCount {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.panelTabs button.active .panelTabCount {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+@media (max-width: 640px) {
+  .panelTabBar {
+    padding: 0 14px;
+  }
+  .panelTabs {
+    width: 100%;
+  }
+  .panelTabBar:has(> :nth-child(2)) .panelTabs {
+    margin-bottom: 0;
+    box-shadow: inset 0 -1px 0 var(--line);
+  }
+}
 .settingsTabPanel[hidden] {
   display: none;
 }

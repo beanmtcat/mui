@@ -1557,18 +1557,111 @@ td .menuList button {
 .healthVdBackoff {
   font-size: 11.5px;
 }
-.serverHeadLeft {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px 18px;
-  min-width: 0;
+.serverFilterBar {
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-subtle);
 }
-.serverViewTabs {
-  flex-shrink: 0;
+.serverFilterPrimary {
+  flex-wrap: nowrap;
+  gap: 10px;
+  padding: 10px 18px;
+  border-bottom: 0;
+  background: transparent;
+}
+.serverFilterPrimary .serverFilterSearch {
+  flex: 1 1 220px;
+  width: auto;
+  min-width: 220px;
+  max-width: 420px;
+}
+.serverFilterControls {
+  display: contents;
+}
+.serverFilterPrimary select,
+.serverFilterExtra select {
+  width: 132px;
+  min-width: 128px;
+  max-width: 100%;
+  flex: 0 0 auto;
+}
+.serverMoreFiltersBtn {
+  flex: 0 0 auto;
+}
+.serverMoreFiltersBtn.isActive {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.serverFilterMeta {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.serverFilterMeta .hint {
+  margin: 0;
+  white-space: nowrap;
+}
+.serverFilterExtra {
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 18px;
+  border-bottom: 0;
+  border-top: 1px dashed var(--line);
+  background: transparent;
+}
+@media (min-width: 1024px) and (max-width: 1180px) {
+  .serverFilterPrimary {
+    gap: 6px;
+    padding: 10px 14px;
+  }
+  .serverFilterPrimary .serverFilterSearch {
+    padding: 6px 9px;
+    font-size: 13px;
+  }
+  .serverFilterPrimary select {
+    width: 116px;
+    min-width: 116px;
+    padding: 6px 8px;
+    font-size: 13px;
+  }
+  .serverMoreFiltersBtn,
+  .serverFilterClearBtn {
+    padding: 6px 8px;
+    font-size: 13px;
+  }
+  .serverFilterMeta {
+    gap: 6px;
+  }
+  .serverFilterExtra {
+    gap: 8px;
+    padding: 10px 14px;
+  }
+  .serverFilterExtra select {
+    width: 128px;
+    min-width: 128px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 1023px) {
+  .serverFilterPrimary {
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    padding: 10px 16px;
+  }
+  .serverFilterPrimary .serverFilterSearch {
+    flex: 1 1 100%;
+    max-width: none;
+    min-width: 0;
+  }
+  .serverFilterExtra {
+    padding: 10px 16px;
+  }
 }
 .fleetSwWrap {
-  padding: 0 20px 20px;
+  padding: 0 18px 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1706,8 +1799,73 @@ td .menuList button {
   border-radius: 6px;
 }
 @media (max-width: 640px) {
+  .serverPanelHead {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 14px;
+  }
+  .serverPanelHead .headerActions {
+    width: 100%;
+    display: flex;
+    gap: 8px;
+  }
+  .serverPanelHead .headerActions > button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding-inline: 8px;
+    text-align: center;
+  }
+  .serverFilterPrimary {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 14px;
+  }
+  .serverFilterPrimary .serverFilterSearch {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+  .serverFilterControls {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    width: 100%;
+  }
+  .serverFilterControls select {
+    width: 100%;
+    min-width: 0;
+    padding: 6px 2px 6px 5px;
+    font-size: 12px;
+  }
+  .serverFilterControls .serverMoreFiltersBtn {
+    width: 100%;
+    min-width: 0;
+    padding: 6px 4px;
+    font-size: 12px;
+    text-align: center;
+  }
+  .serverFilterMeta {
+    margin-left: 0;
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .serverFilterExtra {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 10px 14px;
+  }
+  .serverFilterExtra select {
+    width: 100%;
+    min-width: 0;
+  }
   .fleetSwWrap {
-    padding: 0 12px 14px;
+    padding: 0 14px 14px;
   }
   .fleetSwRowMain {
     grid-template-columns: 1fr;

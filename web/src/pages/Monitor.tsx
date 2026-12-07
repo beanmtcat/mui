@@ -393,8 +393,8 @@ export default function Monitor() {
       )}
 
       <section className="panel monitorMainPanel">
-        <div className="monitorTabBar">
-          <div className="settingsTabs monitorTabs" role="tablist" aria-label="监控分类">
+        <div className="panelTabBar monitorTabBar">
+          <div className="settingsTabs panelTabs monitorTabs" role="tablist" aria-label="监控分类">
             {MONITOR_TABS.map((t) => (
               <button
                 key={t.id}
@@ -407,7 +407,7 @@ export default function Monitor() {
                 onClick={() => setSectionParam(t.id === "hosts" ? "" : t.id)}
               >
                 <span>{t.label}</span>
-                <span className="monitorTabCount monTabular">
+                <span className="panelTabCount monTabular">
                   {t.id === "hosts"
                     ? `${onlineCount}/${onlineManagedServers.length}`
                     : `${pingTasks.length}/32`}
