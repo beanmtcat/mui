@@ -523,3 +523,162 @@ func TestHealthRuleSSHKeysIncompleteAuditsAndDefaultPaths(t *testing.T) {
 	})
 }
 
+func TestPatchSecurityRemediationAvoidsDistUpgradeAndGuardsHighRisk(t *testing.T) {
+	// 1. >8 routine packages: must recommend apt-get upgrade, never apt-get dist-upgrade.
+	var routine []shared.HealthPackageUpdate
+	for _, name := range []string{"curl", "git", "jq", "libcurl4", "libexpat1", "libxml2", "tar", "tzdata", "zlib1g"} {
+		routine = append(routine, shared.HealthPackageUpdate{Name: name, Candidate: "2.0", Security: true})
+	}
+	resMany := evalPatchSecurity(shared.HealthFacts{
+		OSFamily: "debian",
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:  "apt",
+			Simulated:       true,
+			TotalUpdates:    len(routine),
+			SecurityUpdates: len(routine),
+			Updates:         routine,
+		},
+	})
+	if resMany.Remediation == nil {
+		t.Fatal("expected remediation")
+	}
+	if strings.Contains(resMany.Remediation.Debian, "apt-get dist-upgrade") {
+		t.Fatalf("must not recommend dist-upgrade: %q", resMany.Remediation.Debian)
+	}
+	if !strings.Contains(resMany.Remediation.Debian, "sudo apt-get update && sudo apt-get upgrade") {
+		t.Fatalf("expected conservative apt-get upgrade command, got: %q", resMany.Remediation.Debian)
+	}
+
+	// 2. High-risk kernel/SSH updates (<=8): dry-run (-s / --simulate) + VNC guidance + SSH warning.
+	resHighRisk := evalPatchSecurity(shared.HealthFacts{
+		OSFamily: "ubuntu",
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:  "apt",
+			Simulated:       true,
+			TotalUpdates:    2,
+			SecurityUpdates: 2,
+			Updates: []shared.HealthPackageUpdate{
+				{Name: "linux-image-6.8.0-52-generic", Candidate: "6.8.0-52", Security: true},
+				{Name: "openssh-server", Candidate: "1:9.6p1-3", Security: true},
+			},
+		},
+	})
+	if !resHighRisk.SSHWarning {
+		t.Fatal("openssh-server update should set SSHWarning")
+	}
+	if !strings.Contains(resHighRisk.Remediation.Debian, "apt-get -s install --only-upgrade") || !strings.Contains(resHighRisk.Remediation.Debian, "VNC") {
+		t.Fatalf("expected dry-run + VNC warning for high-risk packages, got: %q", resHighRisk.Remediation.Debian)
+	}
+	if !strings.Contains(resHighRisk.Remediation.Alpine, "apk upgrade --simulate") {
+		t.Fatalf("expected Alpine simulate command for high-risk packages, got: %q", resHighRisk.Remediation.Alpine)
+	}
+
+	// 3. >8 packages including kernel/grub/network: dry-run upgrade + explicit warning against dist-upgrade.
+	withKernel := append(append([]shared.HealthPackageUpdate{}, routine...), shared.HealthPackageUpdate{
+		Name: "linux-image-6.1.0-30-amd64", Candidate: "6.1.123-1", Security: true,
+	})
+	resManyRisk := evalPatchSecurity(shared.HealthFacts{
+		OSFamily: "debian",
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:  "apt",
+			Simulated:       true,
+			TotalUpdates:    len(withKernel),
+			SecurityUpdates: len(withKernel),
+			Updates:         withKernel,
+		},
+	})
+	if strings.Contains(resManyRisk.Remediation.Debian, "apt-get dist-upgrade") {
+		t.Fatalf("must not emit runnable dist-upgrade command: %q", resManyRisk.Remediation.Debian)
+	}
+	if !strings.Contains(resManyRisk.Remediation.Debian, "sudo apt-get update && sudo apt-get -s upgrade") {
+		t.Fatalf("expected dry-run upgrade command for many+high-risk packages, got: %q", resManyRisk.Remediation.Debian)
+	}
+
+	// 4. patch.reboot remediation includes VNC/snapshot and /boot guidance.
+	reboot := evalPatchReboot(shared.HealthFacts{
+		OSFamily: "ubuntu",
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:     "apt",
+			RebootChecked:      true,
+			RebootRequiredFile: true,
+		},
+	}, healthEvalContext{Now: time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)})
+	if reboot.Remediation == nil || !strings.Contains(reboot.Remediation.Debian, "VNC") || !strings.Contains(reboot.Remediation.Debian, "/boot") {
+		t.Fatalf("reboot remediation missing VNC /boot guidance: %+v", reboot.Remediation)
+	}
+}
+
+func TestBuildServerHealthReportRefreshesLegacyPatchRemediation(t *testing.T) {
+	p := newTestMui(t)
+	id, auth := p.enroll("legacy-patch-remediation")
+	p.newAgent(auth)
+	now := time.Now().UTC()
+
+	// Seed a legacy stored health report that still carried apt-get dist-upgrade.
+	legacyChecks := []shared.HealthCheckResult{
+		{
+			ID:            "patch.security",
+			Category:      shared.HealthCategoryPatch,
+			Title:         "待安装的安全更新",
+			Status:        shared.HealthStatusFail,
+			Severity:      shared.HealthSeverityHigh,
+			Summary:       "有 12 个待安装的安全更新（含关键包：linux-image-6.1.0-30-amd64）",
+			PackagesTotal: 12,
+			Packages: []shared.HealthPackageUpdate{
+				{Name: "linux-image-6.1.0-30-amd64", Candidate: "6.1.123-1", Security: true, Critical: true},
+				{Name: "openssh-server", Candidate: "1:9.2p1-2", Security: true, Critical: true},
+			},
+			Remediation: &shared.HealthRemediation{
+				Debian: "sudo apt-get update && sudo apt-get dist-upgrade",
+				Alpine: "apk update && apk upgrade",
+			},
+		},
+		{
+			ID:       "patch.reboot",
+			Category: shared.HealthCategoryPatch,
+			Title:    "已装补丁但未重启",
+			Status:   shared.HealthStatusFail,
+			Severity: shared.HealthSeverityMedium,
+			Summary:  "已安装新内核但尚未重启",
+			Remediation: &shared.HealthRemediation{
+				Debian: "sudo reboot   # 请在业务维护窗口执行重启",
+			},
+		},
+	}
+	if err := p.store.SaveHealthEvaluation(
+		id,
+		now,
+		"0.6.37",
+		shared.HealthFacts{OSFamily: "debian"},
+		legacyChecks,
+		nil,
+		nil,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := p.store.Server(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := p.app.buildServerHealthReport(srv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range rep.Checks {
+		if c.ID == "patch.security" {
+			if c.Remediation == nil || strings.Contains(c.Remediation.Debian, "apt-get dist-upgrade") {
+				t.Fatalf("legacy dist-upgrade was not replaced: %+v", c.Remediation)
+			}
+			if !strings.Contains(c.Remediation.Debian, "sudo apt-get update && sudo apt-get -s upgrade") || !c.SSHWarning {
+				t.Fatalf("expected refreshed dry-run remediation and SSHWarning: %+v", c)
+			}
+		}
+		if c.ID == "patch.reboot" {
+			if c.Remediation == nil || !strings.Contains(c.Remediation.Debian, "VNC") {
+				t.Fatalf("legacy reboot remediation was not refreshed: %+v", c.Remediation)
+			}
+		}
+	}
+}
+

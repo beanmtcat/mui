@@ -678,18 +678,37 @@ func (a *App) buildServerHealthReport(server shared.Server) (shared.ServerHealth
 		return shared.ServerHealthReport{}, err
 	}
 	// Backfill structured NewLoginUsers on legacy stored results so pre-Phase-C
-	// reports still expose per-row baseline confirmation buttons before rescan.
+	// reports still expose per-row baseline confirmation buttons before rescan,
+	// and refresh patch.security / patch.reboot remediations so older reports
+	// never keep showing unsafe dist-upgrade commands before the next scan.
 	if rep != nil {
 		for i := range checks {
-			if checks[i].ID == "acct.new_login_user" && checks[i].Status == shared.HealthStatusFail && len(checks[i].NewLoginUsers) == 0 {
-				if baseline, berr := a.Store.LoadHealthBaselines(id, shared.HealthBaselineLoginUser); berr == nil {
-					for _, u := range extractLoginUserFindings(rep.Facts) {
-						if !baseline[u.Name] {
-							checks[i].NewLoginUsers = append(checks[i].NewLoginUsers, u)
+			switch checks[i].ID {
+			case "acct.new_login_user":
+				if checks[i].Status == shared.HealthStatusFail && len(checks[i].NewLoginUsers) == 0 {
+					if baseline, berr := a.Store.LoadHealthBaselines(id, shared.HealthBaselineLoginUser); berr == nil {
+						for _, u := range extractLoginUserFindings(rep.Facts) {
+							if !baseline[u.Name] {
+								checks[i].NewLoginUsers = append(checks[i].NewLoginUsers, u)
+							}
 						}
 					}
 				}
-				break
+			case "patch.security":
+				if checks[i].Status == shared.HealthStatusFail {
+					total := checks[i].PackagesTotal
+					if total < len(checks[i].Packages) {
+						total = len(checks[i].Packages)
+					}
+					checks[i].Remediation = buildPatchSecurityRemediation(checks[i].Packages, total)
+					if hasSSHUpgradePackage(checks[i].Packages) {
+						checks[i].SSHWarning = true
+					}
+				}
+			case "patch.reboot":
+				if checks[i].Status == shared.HealthStatusFail {
+					checks[i].Remediation = buildPatchRebootRemediation()
+				}
 			}
 		}
 	}

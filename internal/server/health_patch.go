@@ -201,10 +201,75 @@ func evalPatchSecurity(facts shared.HealthFacts) shared.HealthCheckResult {
 		res.Actual = fmt.Sprintf("共 %d 个来自安全源的可升级包（全部可升级包 %d 个）", totalSec, pf.TotalUpdates)
 	}
 	res.Remediation = buildPatchSecurityRemediation(secPkgs, totalSec)
+	if hasSSHUpgradePackage(secPkgs) {
+		res.SSHWarning = true
+	}
 	return res
 }
 
+func isSSHUpgradePackage(pkgName string) bool {
+	n := strings.ToLower(strings.TrimSpace(pkgName))
+	return n == "openssh-server" || n == "openssh" || strings.HasPrefix(n, "openssh-server-")
+}
+
+func hasSSHUpgradePackage(pkgs []shared.HealthPackageUpdate) bool {
+	for _, p := range pkgs {
+		if isSSHUpgradePackage(p.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+// isHighRiskUpgradePackage identifies packages whose upgrade can break boot,
+// networking, or remote SSH access on a VPS after reboot.
+func isHighRiskUpgradePackage(pkgName string) bool {
+	n := strings.ToLower(strings.TrimSpace(pkgName))
+	if n == "" {
+		return false
+	}
+	if isSSHUpgradePackage(n) {
+		return true
+	}
+	for _, prefix := range []string{
+		"linux-image-",
+		"linux-headers-",
+		"linux-generic",
+		"linux-cloud",
+		"linux-lts",
+		"linux-virt",
+		"linux-edge",
+		"initramfs-tools",
+		"dracut",
+		"grub",
+		"shim",
+		"netplan",
+		"ifupdown",
+		"cloud-init",
+		"network-manager",
+		"isc-dhcp-",
+		"dhcpcd",
+	} {
+		if strings.HasPrefix(n, prefix) {
+			return true
+		}
+	}
+	return n == "linux-base" || n == "linux-firmware" || n == "linux-image" || n == "systemd-networkd"
+}
+
+func hasHighRiskUpgradePackage(pkgs []shared.HealthPackageUpdate) bool {
+	for _, p := range pkgs {
+		if isHighRiskUpgradePackage(p.Name) {
+			return true
+		}
+	}
+	return false
+}
+
 func buildPatchSecurityRemediation(secPkgs []shared.HealthPackageUpdate, totalSec int) *shared.HealthRemediation {
+	if totalSec < len(secPkgs) {
+		totalSec = len(secPkgs)
+	}
 	var safeNames []string
 	if totalSec <= 8 && len(secPkgs) == totalSec {
 		for _, p := range secPkgs {
@@ -213,16 +278,36 @@ func buildPatchSecurityRemediation(secPkgs []shared.HealthPackageUpdate, totalSe
 			}
 		}
 	}
-	debCmd := "sudo apt-get update && sudo apt-get dist-upgrade   # 如仅升级单个包可执行：sudo apt-get install --only-upgrade <包名>"
-	alpCmd := "apk update && apk upgrade   # 如仅升级单个包可执行：apk upgrade <包名>"
+	highRisk := hasHighRiskUpgradePackage(secPkgs) || totalSec > len(secPkgs)
 	if len(safeNames) > 0 && len(safeNames) == totalSec {
 		joined := strings.Join(safeNames, " ")
-		debCmd = "sudo apt-get update && sudo apt-get install --only-upgrade " + joined
-		alpCmd = "apk update && apk upgrade " + joined
+		if highRisk {
+			return &shared.HealthRemediation{
+				Debian: "sudo apt-get update && sudo apt-get -s install --only-upgrade " + joined + "   # 含内核/引导/网络/SSH 等高风险包：先演练确认不会卸载关键包、且有服务商 VNC 或快照后，去掉 -s 执行升级",
+				Alpine: "apk update && apk upgrade --simulate " + joined + "   # 含内核/引导/网络/SSH 等高风险包：先演练确认变更、且有服务商 VNC 或快照后，去掉 --simulate 执行升级",
+			}
+		}
+		return &shared.HealthRemediation{
+			Debian: "sudo apt-get update && sudo apt-get install --only-upgrade " + joined,
+			Alpine: "apk update && apk upgrade " + joined,
+		}
+	}
+	if highRisk {
+		return &shared.HealthRemediation{
+			Debian: "sudo apt-get update && sudo apt-get -s upgrade   # 先演练确认不会卸载关键包，确认安全再执行 sudo apt-get upgrade（避免盲目执行 dist-upgrade）；涉及内核/网络/引导更新前请确认有服务商 VNC 或快照",
+			Alpine: "apk update && apk upgrade --simulate   # 先演练预览变更，确认无异常且有服务商 VNC 或快照后再执行 apk upgrade",
+		}
 	}
 	return &shared.HealthRemediation{
-		Debian: debCmd,
-		Alpine: alpCmd,
+		Debian: "sudo apt-get update && sudo apt-get upgrade   # 如需先预览可执行 sudo apt-get -s upgrade；仅升级单个包用 sudo apt-get install --only-upgrade <包名>",
+		Alpine: "apk update && apk upgrade   # 如需先预览可执行 apk upgrade --simulate；仅升级单个包用 apk upgrade <包名>",
+	}
+}
+
+func buildPatchRebootRemediation() *shared.HealthRemediation {
+	return &shared.HealthRemediation{
+		Debian: "sudo reboot   # 请在业务维护窗口执行；重启前确认服务商有 VNC 控制台或快照，若刚更新内核请先检查 /boot 空间与引导配置",
+		Alpine: "reboot   # 请在业务维护窗口执行；重启前确认服务商有 VNC 控制台或快照",
 	}
 }
 
@@ -319,10 +404,7 @@ func evalPatchReboot(facts shared.HealthFacts, ctx healthEvalContext) shared.Hea
 	}
 	res.Actual = strings.Join(reasons, "；")
 	res.Risk = "新安装的内核或核心共享库补丁只有在重启后才会生效，未重启前系统仍在运行旧版本代码。"
-	res.Remediation = &shared.HealthRemediation{
-		Debian: "sudo reboot   # 请在业务维护窗口执行重启",
-		Alpine: "reboot   # 请在业务维护窗口执行重启",
-	}
+	res.Remediation = buildPatchRebootRemediation()
 	return res
 }
 
