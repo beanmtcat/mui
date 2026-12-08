@@ -17,7 +17,7 @@ func resetManagementRuntime(s *shared.Server, before shared.Server) {
 		s.ManagementMigrationFrom = "offline"
 	}
 	s.OfflineExportedAt, s.OfflineExportedRevision = nil, 0
-	s.LastSeen, s.AppliedRevision, s.Status = nil, 0, "pending"
+	s.LastSeen, s.AppliedRevision, s.ReapplyPending, s.Status = nil, 0, false, "pending"
 	s.AgentVersion, s.AgentBuild, s.CoreVersion, s.CoreBuild = "", "", "", ""
 	s.AgentSelfUpdate, s.CoreSelfUpdate, s.AgentProxySupport = false, false, false
 	s.OutboundBindingSupport, s.NodeDomainBlock, s.NodeSOCKSOutbound = false, false, false

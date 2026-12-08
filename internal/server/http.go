@@ -330,6 +330,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /api/agent/release", a.require(a.agentRelease))
 	mux.HandleFunc("GET /api/core/release", a.require(a.coreRelease))
 	mux.HandleFunc("POST /api/servers/{id}/revoke", a.require(a.revokeAgent))
+	mux.HandleFunc("POST /api/servers/{id}/apply", a.require(a.reapplyServer))
 	mux.HandleFunc("POST /api/servers/{id}/ufw/init", a.require(a.ufwInit))
 	mux.HandleFunc("GET /api/servers/{id}/traffic", a.require(a.serverTraffic))
 	mux.HandleFunc("GET /api/nodes", a.require(a.nodes))

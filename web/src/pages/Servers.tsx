@@ -482,6 +482,18 @@ export default function Servers() {
                               故障
                             </span>
                           )}
+                          {s.reapplyPending && s.managementMode !== "offline" && s.managementMode !== "external" && s.status !== "revoked" && (
+                            <span
+                              className="pill warn"
+                              title={!manualFirewall(s) && s.firewallConflict
+                                ? "重新接入后配置尚未恢复：请先处理防火墙冲突或切换为手动管理防火墙"
+                                : !manualFirewall(s) && s.ufwStatus !== "active"
+                                ? "重新接入后配置尚未恢复：请先初始化 UFW（完成后会自动下发全部节点与转发配置）"
+                                : "重新接入后配置待恢复：等待 Agent 上报后自动下发，也可在菜单中点击「重新下发配置」"}
+                            >
+                              待恢复配置
+                            </span>
+                          )}
                           {(s.idsSummary?.suspiciousPortCount || 0) > 0 && (
                             <button
                               type="button"
@@ -526,7 +538,7 @@ export default function Servers() {
                             upgradingAgentIDs.has(s.id) ? "Agent 升级中，等待新版上报" :
                               s.agentSelfUpdate && agentReleases[s.arch] ? s.agentBuild === agentReleases[s.arch] ? "Agent 已是当前构建" : "Agent 有可用升级" :
                                 !s.agentSelfUpdate && s.agentVersion ? "需先人工升级 Agent 一次" : "",
-                            updatingAgentIDs.has(s.id) && "节点配置更新中，等待 Agent 应用",
+                            updatingAgentIDs.has(s.id) && "配置更新中，等待 Agent 应用",
                             s.agentVersion && (s.releaseKeyPinned ? "升级需发布签名" : "升级未启用签名校验"),
                             `类型：${rolesText(s.roles)}`,
                             `sing-box 安装：${s.coreBuild ? s.coreVersion || "版本待上报" : "未安装"}`,
@@ -691,6 +703,21 @@ export default function Servers() {
                             }
                           >
                             首次接入 / 手动修复
+                          </button>
+                          <button
+                            disabled={s.status !== "online" || (!manualFirewall(s) && (s.ufwStatus !== "active" || !!s.firewallConflict))}
+                            title={s.status === "revoked"
+                              ? "凭据已吊销，请先重新接入"
+                              : s.status !== "online"
+                              ? "服务器不在线，上线后可重新下发配置"
+                              : !manualFirewall(s) && !!s.firewallConflict
+                              ? "检测到防火墙冲突，请先处理冲突或切换为手动管理防火墙"
+                              : !manualFirewall(s) && s.ufwStatus !== "active"
+                              ? "UFW 尚未启用；请先初始化 UFW（完成后会自动下发配置）"
+                              : "重新向 Agent 下发该服务器的全部节点、转发与防火墙配置"}
+                            onClick={() => void act(() => mutation("/api/servers/" + s.id + "/apply", "POST"), "已排队重新下发配置")}
+                          >
+                            重新下发配置
                           </button>
                           <button
                             disabled={manualFirewall(s) || s.ufwStatus === "active" || s.status !== "online"}

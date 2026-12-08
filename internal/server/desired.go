@@ -289,6 +289,9 @@ func (a *App) queueApplyLocked(serverID, kind string) error {
 			return err
 		}
 		server.Revision++
+		if server.ReapplyPending && (shared.ManualFirewall(server.FirewallMode) || (server.UFWStatus == "active" && server.FirewallConflict == "")) {
+			server.ReapplyPending = false
+		}
 		if err = a.Store.PutServer(server); err != nil {
 			return err
 		}

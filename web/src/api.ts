@@ -117,6 +117,7 @@ export type Server = {
   hostMonitor?: boolean;
   releaseKeyPinned?: boolean;
   appliedRevision: number;
+  reapplyPending?: boolean;
   coreVersion: string;
   coreBuild: string;
   coreSelfUpdate: boolean;

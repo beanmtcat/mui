@@ -414,7 +414,7 @@ export function useAppState() {
     .filter((o) => o.kind === "agent.upgrade" && ["queued", "running", "activating"].includes(o.status))
     .map((o) => o.serverId)), [operations]);
   const updatingAgentIDs = useMemo(() => new Set(operations
-    .filter((o) => o.kind === "nodes.apply" && ["queued", "running"].includes(o.status))
+    .filter((o) => ["nodes.apply", "forwards.apply", "firewall.apply", "subscriptions.apply"].includes(o.kind) && ["queued", "running"].includes(o.status))
     .map((o) => o.serverId)), [operations]);
   const forwardServerIDs = useMemo(() => new Set(forwards.map((f) => f.serverId)), [forwards]);
   const liveSubs = useMemo(() => subs.filter((sub) => sub.enabled && (!sub.expiresAt || new Date(sub.expiresAt).getTime() > Date.now())), [subs]);

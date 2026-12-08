@@ -22,6 +22,14 @@ export function getServerWarnings(s: Server): string[] {
     out.push("节点流量采样不可用，请检查 Agent 和 sing-box");
   if ((s.idsSummary?.suspiciousPortCount || 0) > 0)
     out.push(`发现 ${s.idsSummary!.suspiciousPortCount} 个可疑监听端口，请在主机安全中核查`);
+  if (s.reapplyPending && s.managementMode !== "offline" && s.managementMode !== "external" && s.status !== "revoked") {
+    if (!manualFirewall(s) && s.firewallConflict)
+      out.push("重新接入后配置尚未下发；请先处理防火墙冲突或切换为手动管理防火墙");
+    else if (!manualFirewall(s) && s.ufwStatus !== "active")
+      out.push("重新接入后配置尚未下发；请先初始化 UFW（完成后会自动恢复配置）或切换为手动管理防火墙");
+    else
+      out.push("重新接入后配置待恢复，等待 Agent 上报并自动下发（也可点击「重新下发配置」）");
+  }
   return out;
 }
 

@@ -351,8 +351,23 @@ func (a *App) agentEnroll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	hasConfig, err := a.serverHasManagedConfig(in.ServerID, server)
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
 	token := Token()
 	server.Status, server.LastSeen = "pending", nil
+	if hasConfig {
+		server.ReapplyPending = true
+		server.AppliedRevision = 0
+		server.UFWStatus = "unknown"
+		server.StatsStatus = ""
+		server.FirewallConflict = ""
+		server.UFWRules = nil
+		server.CoreBuild = ""
+		server.CoreVersion = ""
+	}
 	result, err := a.Store.DB.Exec(`UPDATE mui_servers SET data=$1,agent_hash=$2,agent_signs=0,enroll_hash='',enroll_expires=0 WHERE id=$3 AND enroll_hash=$4 AND enroll_expires>=$5`, Marshal(server), Hash(token), in.ServerID, expected, time.Now().Unix())
 	if err != nil {
 		errorJSON(w, 500, err.Error())
@@ -362,6 +377,12 @@ func (a *App) agentEnroll(w http.ResponseWriter, r *http.Request) {
 	if affected != 1 {
 		errorJSON(w, 401, "接入令牌已使用")
 		return
+	}
+	if hasConfig {
+		if err := a.markServerConfigPendingAfterEnroll(in.ServerID, server); err != nil {
+			errorJSON(w, 500, err.Error())
+			return
+		}
 	}
 	publicKey, err := a.Store.EnsurePanelSigningKey()
 	if err != nil {
@@ -831,6 +852,7 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	applyQueued := false
 	if in.JobID != "" {
 		// op was loaded and validated before any write above.
 		if op.Kind == "agent.upgrade" && in.JobStatus == "success" {
@@ -871,6 +893,9 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 			if len(nodes) > 0 || len(rules) > 0 || len(forwards) > 0 {
 				if err := a.queueApplyLocked(id, "nodes.apply"); err != nil {
 					log.Printf("ufw.init follow-up apply for %s: %v", id, err)
+				} else {
+					server.ReapplyPending = false
+					applyQueued = true
 				}
 			}
 		}
@@ -880,6 +905,7 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 			server.AgentProxyPreviousInternal = false
 			server.AgentProxyPreviousSourceMode = ""
 			server.AgentProxySwitchPending = false
+			server.ReapplyPending = false
 			if err = a.Store.PutServer(server); err != nil {
 				errorJSON(w, 500, err.Error())
 				return
@@ -1005,6 +1031,7 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 				errorJSON(w, 500, err.Error())
 				return
 			}
+			applyQueued = true
 		}
 	}
 	if becameMultiUser || schemeChanged || becameShadowTLSDial {
@@ -1027,6 +1054,7 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 				errorJSON(w, 500, err.Error())
 				return
 			}
+			applyQueued = true
 		}
 	}
 	if becameForward || becameForwardTCPUDP || becameClientIPs || becameRouteUFW || becameRelayHealth {
@@ -1040,6 +1068,7 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 				errorJSON(w, 500, err.Error())
 				return
 			}
+			applyQueued = true
 		} else if becameRouteUFW {
 			nodes, e := a.Store.Nodes(id)
 			if e != nil {
@@ -1051,6 +1080,7 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 					errorJSON(w, 500, err.Error())
 					return
 				}
+				applyQueued = true
 			}
 		}
 	}
@@ -1068,12 +1098,20 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 				errorJSON(w, 500, err.Error())
 				return
 			}
+			applyQueued = true
 		}
 	}
 	if becameManualFirewall {
 		// Even an empty manual server needs a signed local state so the
 		// helper knows which firewall mode applies before any nodes exist.
 		if err = a.queueApplyLocked(id, "nodes.apply"); err != nil {
+			errorJSON(w, 500, err.Error())
+			return
+		}
+		applyQueued = true
+	}
+	if server.ReapplyPending && !applyQueued {
+		if _, err = a.maybeAutoReapplyLocked(id, &server, in); err != nil {
 			errorJSON(w, 500, err.Error())
 			return
 		}

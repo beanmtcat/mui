@@ -84,6 +84,7 @@ type Server struct {
 	PublicVisible                bool                 `json:"publicVisible,omitempty"`
 	PublicName                   string               `json:"publicName,omitempty"`
 	AppliedRevision              int64                `json:"appliedRevision"`
+	ReapplyPending               bool                 `json:"reapplyPending,omitempty"`
 	CoreVersion                  string               `json:"coreVersion"`
 	CoreBuild                    string               `json:"coreBuild"`
 	CoreSelfUpdate               bool                 `json:"coreSelfUpdate"`
