@@ -65,6 +65,9 @@ if args[:2] == ['buildx','bake']:
     if failure == 'bake': raise SystemExit(28)
     raise SystemExit(0)
 if args and args[0] == 'inspect':
+    if os.environ.get('PUBLISH_MOCK_INSPECT_FAIL') == '1':
+        sys.stderr.write('Error: No such object: mui-service\n')
+        raise SystemExit(1)
     state_path = pathlib.Path(os.environ['PUBLISH_MOCK_CONTAINER_ENV'])
     env_map = json.loads(state_path.read_text()) if state_path.exists() else {}
     if 'PUBLISH_MOCK_INSPECT_AGENT_VERSION' in os.environ:
@@ -107,6 +110,9 @@ if args and args[0] == 'compose':
         self.command("mv", r'''
 import os, subprocess, sys
 args = sys.argv[1:]
+if os.environ.get('PUBLISH_MOCK_ROLLBACK_FAIL') == '1' and any('.env.rollback.' in a for a in args):
+    sys.stderr.write('mv: simulated disk full during rollback\n')
+    raise SystemExit(1)
 if args and args[0] == '-fT':
     args = args[1:]
     if args[0] == '--': args = args[1:]
@@ -785,17 +791,165 @@ assert pathlib.Path(args[3]).read_text() == 'private-fixture-key'
         self.assertEqual(list((self.remote / "deploy").glob(".env.bak.*")), [])
         self.assertFalse(any(call and call[0] == "inspect" for call in self.calls()))
 
-    def test_post_deploy_container_env_mismatch_fails_with_manual_fix_command(self):
+    def test_post_deploy_container_env_mismatch_rolls_back_env(self):
         self.agent_fixture(version="0.6.40")
-        previous = self.init_with_agent_env("0.6.39")
+        original = (
+            "# Keep header\n"
+            "MUI_SECRET=must-stay-secret\n"
+            "MUI_DB_PASSWORD=another-secret\n"
+            "MUI_AGENT_RELEASE_VERSION=\"0.6.39\" # pinned\n"
+            "MUI_TRIVY_TOKEN=" + ("a" * 64) + "\n"
+        )
+        self.production.write_text(original)
+        previous = self.initialize()
+        before_env = (self.remote / "deploy/.env").read_bytes()
         self.clear_logs()
         self.env["PUBLISH_MOCK_INSPECT_AGENT_VERSION"] = "0.6.39"
         result = self.run_publish("--service", "backend", "--with-agent", ok=False)
         self.assertIn("与目标版本 0.6.40 不一致", result.stderr)
-        self.assertIn("docker compose --project-name mui --env-file", result.stderr)
-        self.assertIn("up -d --no-deps --no-build mui-service", result.stderr)
+        self.assertIn("已回滚 .env；请排查 Compose 为什么没有重建 mui-service 后重新运行 publish.sh", result.stderr)
+        self.assertNotIn("up -d --no-deps --no-build mui-service", result.stderr)
+        self.assertEqual((result.stdout + result.stderr).count("已回滚"), 1)
         self.assertNotIn("发布成功", result.stdout)
         self.assertEqual((self.remote / "current").resolve(), previous)
+        remote_env = self.remote / "deploy/.env"
+        self.assertEqual(remote_env.read_bytes(), before_env)
+        self.assertEqual(stat.S_IMODE(remote_env.stat().st_mode), 0o600)
+
+    def test_rollback_on_build_failure_restores_exact_original_line_and_mode(self):
+        self.agent_fixture(version="0.6.40")
+        original = (
+            "# UTF-8 中文注释\n"
+            "MUI_SECRET=must-stay-secret\n"
+            "MUI_DB_PASSWORD=another-secret\n"
+            "  MUI_AGENT_RELEASE_VERSION=\"0.6.39\" # keep \\n quote & comment\n"
+            "MUI_TRIVY_TOKEN=" + ("c" * 64) + "\n"
+            "MUI_TAIL=keep-me\n"
+        )
+        self.production.write_text(original)
+        previous = self.initialize()
+        before_env = (self.remote / "deploy/.env").read_bytes()
+        self.clear_logs()
+        self.env["PUBLISH_MOCK_FAIL"] = "build"
+        self.env["PUBLISH_MOCK_INSPECT_AGENT_VERSION"] = "0.6.39"
+        result = self.run_publish("--service", "backend", "--with-agent", ok=False)
+        remote_env = self.remote / "deploy/.env"
+        self.assertEqual(remote_env.read_bytes(), before_env)
+        self.assertEqual(stat.S_IMODE(remote_env.stat().st_mode), 0o600)
+        self.assertIn("已回滚 .env 中 MUI_AGENT_RELEASE_VERSION（容器当前为「0.6.39」）", result.stderr)
+        backups = list((self.remote / "deploy").glob(".env.bak.*"))
+        self.assertEqual(len(backups), 1)
+        self.assertIn(str(backups[0]), result.stderr)
+        self.assertEqual((self.remote / "current").resolve(), previous)
+
+    def test_up_failure_keeps_new_env_when_container_already_runs_new_version(self):
+        self.agent_fixture(version="0.6.40")
+        previous = self.init_with_agent_env("0.6.39")
+        self.clear_logs()
+        self.env["PUBLISH_MOCK_FAIL"] = "up"
+        self.env["PUBLISH_MOCK_INSPECT_AGENT_VERSION"] = "0.6.40"
+        result = self.run_publish("--service", "backend", "--with-agent", ok=False)
+        self.assertIn("容器已使用 MUI_AGENT_RELEASE_VERSION=0.6.40，保留 .env 新值", result.stderr)
+        self.assertNotIn("已回滚", result.stdout + result.stderr)
+        self.assertIn("MUI_AGENT_RELEASE_VERSION=0.6.40\n", (self.remote / "deploy/.env").read_text())
+        self.assertEqual((self.remote / "current").resolve(), previous)
+
+    def test_up_failure_rolls_back_env_when_container_still_runs_old_version(self):
+        self.agent_fixture(version="0.6.40")
+        previous = self.init_with_agent_env("0.6.39")
+        before_env = (self.remote / "deploy/.env").read_bytes()
+        self.clear_logs()
+        self.env["PUBLISH_MOCK_FAIL"] = "up"
+        self.env["PUBLISH_MOCK_INSPECT_AGENT_VERSION"] = "0.6.39"
+        result = self.run_publish("--service", "backend", "--with-agent", ok=False)
+        self.assertIn("已回滚 .env 中 MUI_AGENT_RELEASE_VERSION（容器当前为「0.6.39」）", result.stderr)
+        self.assertNotIn("保留 .env 新值", result.stdout + result.stderr)
+        self.assertEqual((self.remote / "deploy/.env").read_bytes(), before_env)
+        self.assertEqual(stat.S_IMODE((self.remote / "deploy/.env").stat().st_mode), 0o600)
+        self.assertEqual((self.remote / "current").resolve(), previous)
+
+    def test_rollback_when_container_does_not_exist(self):
+        self.agent_fixture(version="0.6.40")
+        self.init_with_agent_env("0.6.39")
+        before_env = (self.remote / "deploy/.env").read_bytes()
+        self.clear_logs()
+        self.env["PUBLISH_MOCK_FAIL"] = "build"
+        self.env["PUBLISH_MOCK_INSPECT_FAIL"] = "1"
+        result = self.run_publish("--service", "backend", "--with-agent", ok=False)
+        self.assertIn("已回滚 .env 中 MUI_AGENT_RELEASE_VERSION（容器当前为「」）", result.stderr)
+        self.assertNotIn("No such object", result.stderr)
+        self.assertEqual((self.remote / "deploy/.env").read_bytes(), before_env)
+        self.assertEqual(stat.S_IMODE((self.remote / "deploy/.env").stat().st_mode), 0o600)
+
+    def test_success_path_keeps_new_env_with_no_rollback_output(self):
+        self.agent_fixture(version="0.6.40")
+        self.init_with_agent_env("0.6.39")
+        self.clear_logs()
+        result = self.run_publish("--service", "backend", "--with-agent")
+        self.assertIn("面板 Agent 发布版本：0.6.40（已生效）", result.stdout)
+        self.assertIn("MUI_AGENT_RELEASE_VERSION=0.6.40\n", (self.remote / "deploy/.env").read_text())
+        combined = result.stdout + result.stderr
+        self.assertNotIn("已回滚", combined)
+        self.assertNotIn("保留 .env 新值", combined)
+
+    def test_rollback_preserves_auto_generated_trivy_token_in_same_run(self):
+        self.agent_fixture(version="0.6.40")
+        self.production.write_text(
+            "MUI_SECRET=must-stay-secret\n"
+            "MUI_DB_PASSWORD=another-secret\n"
+            "MUI_AGENT_RELEASE_VERSION=\"0.6.39\" # init\n"
+        )
+        self.env["PUBLISH_MOCK_FAIL"] = "build"
+        self.env["PUBLISH_MOCK_INSPECT_FAIL"] = "1"
+        result = self.run_publish("--init-env", str(self.production), "--service", "backend", "--with-agent", ok=False)
+        self.assertIn("已回滚", result.stderr)
+        remote_env = self.remote / "deploy/.env"
+        remote_text = remote_env.read_text()
+        self.assertIn("MUI_AGENT_RELEASE_VERSION=\"0.6.39\" # init\n", remote_text)
+        token_match = re.search(r"^MUI_TRIVY_TOKEN=([0-9a-f]{64})$", remote_text, re.M)
+        self.assertIsNotNone(token_match, remote_text)
+        self.assertNotIn(token_match.group(1), result.stdout + result.stderr)
+        self.assertEqual(stat.S_IMODE(remote_env.stat().st_mode), 0o600)
+
+    def test_rollback_runs_exactly_once_when_err_and_exit_both_fire(self):
+        self.agent_fixture(version="0.6.40")
+        self.init_with_agent_env("0.6.39")
+        self.clear_logs()
+        self.env["PUBLISH_MOCK_FAIL"] = "build"
+        self.env["PUBLISH_MOCK_INSPECT_AGENT_VERSION"] = "0.6.39"
+        result = self.run_publish("--service", "backend", "--with-agent", ok=False)
+        err_pos = result.stderr.find("发布未完成，current 未切换")
+        rb_pos = result.stderr.find("已回滚")
+        self.assertNotEqual(err_pos, -1, result.stderr)
+        self.assertNotEqual(rb_pos, -1, result.stderr)
+        self.assertLess(err_pos, rb_pos, result.stderr)
+        self.assertEqual((result.stdout + result.stderr).count("已回滚"), 1, result.stderr)
+
+    def test_rollback_write_failure_prints_manual_recovery_without_infinite_loop(self):
+        self.agent_fixture(version="0.6.40")
+        self.init_with_agent_env("0.6.39")
+        self.clear_logs()
+        self.env["PUBLISH_MOCK_FAIL"] = "build"
+        self.env["PUBLISH_MOCK_INSPECT_AGENT_VERSION"] = "0.6.39"
+        self.env["PUBLISH_MOCK_ROLLBACK_FAIL"] = "1"
+        result = subprocess.run(
+            ["bash", str(self.script), "--config", str(self.config), "--service", "backend", "--with-agent"],
+            cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=15,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        combined = result.stdout + result.stderr
+        self.assertNotIn("must-stay-secret", combined)
+        self.assertNotIn("another-secret", combined)
+        self.assertNotIn("已回滚", combined)
+        self.assertIn("自动回滚", result.stderr)
+        self.assertIn("失败", result.stderr)
+        backups = list((self.remote / "deploy").glob(".env.bak.*"))
+        self.assertEqual(len(backups), 1)
+        self.assertIn(f"install -m 600 {backups[0]} {self.remote}/deploy/.env", result.stderr)
+        self.assertIn("docker compose --project-name mui --env-file", result.stderr)
+        self.assertIn("up -d --no-deps --no-build mui-service", result.stderr)
+        # Leftover rollback temp files must be cleaned up.
+        self.assertEqual(list((self.remote / "deploy").glob(".env.rollback.*")), [])
 
     def test_agent_publish_output_never_leaks_env_secrets(self):
         self.agent_fixture(version="0.6.40")

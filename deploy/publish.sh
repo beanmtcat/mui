@@ -376,7 +376,61 @@ on_error() {
   echo '若容器已更新，请检查其状态后重试；数据库迁移不会自动回退。' >&2
 }
 trap on_error ERR
+compose_files_remote=("$@")
+read_container_agent_version() {
+  local raw
+  raw=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' mui-service 2>/dev/null) || return 1
+  printf '%s\n' "$raw" | awk -F= '$1 == "MUI_AGENT_RELEASE_VERSION" { val = substr($0, index($0, "=") + 1) } END { print val }'
+}
 agent_release_env_active=0
+agent_env_restore_pending=0
+agent_env_orig_line=
+agent_env_bak_path=
+agent_env_verify_mismatch=0
+agent_env_on_exit() {
+  local status=$1
+  trap - EXIT ERR HUP INT TERM
+  set +e
+  if [[ "$status" -eq 0 || "${agent_env_restore_pending:-0}" != 1 ]]; then
+    return 0
+  fi
+  agent_env_restore_pending=0
+  local actual_ver rb_tmp compose_fix f
+  actual_ver=$(read_container_agent_version || true)
+  if [[ "$actual_ver" == "$agent_version" ]]; then
+    printf '容器已使用 MUI_AGENT_RELEASE_VERSION=%s，保留 .env 新值\n' "$agent_version" >&2
+    return 0
+  fi
+  rb_tmp=
+  if rb_tmp=$(mktemp "$root/deploy/.env.rollback.XXXXXXXX") \
+    && MUI_AGENT_ENV_ORIG_LINE="$agent_env_orig_line" awk '
+      /^[[:space:]]*MUI_AGENT_RELEASE_VERSION=/ {
+        print ENVIRON["MUI_AGENT_ENV_ORIG_LINE"]
+        next
+      }
+      { print }
+    ' "$root/deploy/.env" > "$rb_tmp" \
+    && install -m 600 "$rb_tmp" "$rb_tmp.next" \
+    && mv -f -- "$rb_tmp.next" "$root/deploy/.env"; then
+    rm -f -- "$rb_tmp"
+    if [[ "${agent_env_verify_mismatch:-0}" == 1 ]]; then
+      printf '已回滚 .env；请排查 Compose 为什么没有重建 mui-service 后重新运行 publish.sh（容器当前为「%s」，本次备份：%s）\n' "$actual_ver" "$agent_env_bak_path" >&2
+    else
+      printf '已回滚 .env 中 MUI_AGENT_RELEASE_VERSION（容器当前为「%s」）；本次备份：%s\n' "$actual_ver" "$agent_env_bak_path" >&2
+    fi
+  else
+    if [[ -n "$rb_tmp" ]]; then
+      rm -f -- "$rb_tmp" "$rb_tmp.next" 2>/dev/null || true
+    fi
+    compose_fix="docker compose --project-name $project --env-file $root/deploy/.env"
+    for f in "${compose_files_remote[@]}"; do compose_fix+=" -f $release/deploy/$f"; done
+    compose_fix+=" up -d --no-deps --no-build mui-service"
+    printf '错误：自动回滚 %s/deploy/.env 中的 MUI_AGENT_RELEASE_VERSION 失败！请立即人工恢复：\n' "$root" >&2
+    printf '  install -m 600 %s %s/deploy/.env\n' "$agent_env_bak_path" "$root" >&2
+    printf '  %s\n' "$compose_fix" >&2
+  fi
+  return 0
+}
 if [[ "$with_agent" == 1 ]]; then
   for arch in amd64 arm64; do
     [[ -d "$release/bin/$arch" ]] || continue
@@ -390,6 +444,7 @@ if [[ "$with_agent" == 1 ]]; then
   # so Docker Compose sees the new environment value and recreates mui-service.
   if grep -Eq '^[[:space:]]*MUI_AGENT_RELEASE_VERSION=' "$root/deploy/.env"; then
     agent_release_env_active=1
+    agent_env_orig_line=$(awk '/^[[:space:]]*MUI_AGENT_RELEASE_VERSION=/ { line = $0 } END { print line }' "$root/deploy/.env")
     bak_ts=$(date -u +%Y%m%dT%H%M%SZ)
     bak_path="$root/deploy/.env.bak.$bak_ts"
     bak_seq=1
@@ -398,6 +453,7 @@ if [[ "$with_agent" == 1 ]]; then
       ((bak_seq+=1))
     done
     install -m 600 "$root/deploy/.env" "$bak_path"
+    agent_env_bak_path="$bak_path"
     env_baks=()
     while IFS= read -r bak_item; do
       [[ -n "$bak_item" ]] && env_baks+=("$bak_item")
@@ -418,6 +474,9 @@ if [[ "$with_agent" == 1 ]]; then
     ' "$root/deploy/.env" > "$tmp_env"
     install -m 600 "$tmp_env" "$tmp_env.next"
     mv -f -- "$tmp_env.next" "$root/deploy/.env"
+    agent_env_restore_pending=1
+    trap 'agent_env_on_exit $?' EXIT
+    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
     rm -f -- "$tmp_env"
   else
     printf '警告：远程未启用 GitHub Release 分发，跳过版本更新\n' >&2
@@ -535,16 +594,14 @@ if [[ "$use_status" == 1 ]]; then
 fi
 if [[ "$with_agent" == 1 && "$agent_release_env_active" == 1 ]]; then
   # Filter strictly for MUI_AGENT_RELEASE_VERSION; never print any other container env vars.
-  actual_agent_ver=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' mui-service | awk -F= '$1 == "MUI_AGENT_RELEASE_VERSION" { val = substr($0, index($0, "=") + 1) } END { print val }')
+  actual_agent_ver=$(read_container_agent_version || true)
   if [[ "$actual_agent_ver" != "$agent_version" ]]; then
-    compose_fix="docker compose --project-name $project --env-file $root/deploy/.env"
-    for f in "$@"; do compose_fix+=" -f $release/deploy/$f"; done
-    compose_fix+=" up -d --no-deps --no-build mui-service"
     printf '错误：mui-service 容器内生效的 MUI_AGENT_RELEASE_VERSION 为「%s」，与目标版本 %s 不一致。\n' "$actual_agent_ver" "$agent_version" >&2
-    printf '请人工执行以下命令重建容器使环境变量生效（docker restart 不会重新读取 .env）：\n  %s\n' "$compose_fix" >&2
+    agent_env_verify_mismatch=1
     exit 1
   fi
   printf '面板 Agent 发布版本：%s（已生效）\n' "$actual_agent_ver"
+  agent_env_restore_pending=0
 fi
 "${compose[@]}" ps "${all_services[@]}"
 previous_name=
