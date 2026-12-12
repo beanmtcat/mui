@@ -221,6 +221,14 @@
 | `image.scan_failed` | 镜像未能扫描 | 扫描失败或不支持扫描 | **提示** |
 
 只有「有修复版本」的漏洞计入等级，避免一堆暂时无法处理的漏洞让整机长期显示「需处理」。
+
+**已知限制**
+
+- **外部层地址（foreign layer）风险**：OCI/Docker 镜像清单里的 foreign layer 可以携带外部 `urls`。当镜像仓库缺少对应 blob 时，Trivy 底层使用的 `go-containerregistry` 可能转而请求这些外部 URL。攻击者理论上可以构造一个托管在白名单公开仓库上的特制镜像，借被入侵的 Agent 上报给面板，从而诱使面板发起盲 GET 请求（但攻击者无法看到响应内容）。本期接受该风险，理由：面板已对镜像仓库实施严格白名单限制，且 Docker Hub 凭据仅会发送给 registry 主机本身，不会随 foreign layer 发往外部地址。若后续需要进一步收紧，可在调用 Trivy 之前由面板先拉取 manifest 并拒绝包含 `urls` 字段的层；代价是每个镜像多消耗一次 manifest 请求，会占用 Docker Hub 的拉取配额。
+- **宿主机网络容器的对外开放判定**：`image.vuln`、`app.patch_behind` 与 `app.eol` 统一通过 `containerPubliclyExposed` 判定容器是否对公网开放。除已发布非回环端口外，对 `network_mode: host` 容器会核对 Agent 采集的非回环监听归属（`HealthExposureFacts.Listeners` 与 `HealthAppsFacts.Listeners` 中的 `Owner == "container"`）：因现有 Agent 仅记录进程归属为容器、不携带具体容器 ID，存在任意归属为容器的非回环监听、或监听端口采集失败/被截断时均保守判为对外开放，并在 `Actual` 中注明原因（不误套「Docker 发布端口绕过 UFW」的提示）。
+- **网段固定与出网 NAT**：`deploy/compose.yaml` 为隔离网桥 `mui-trivy` 固定了子网 `${MUI_TRIVY_SUBNET:-172.19.0.0/16}`（需避免与宿主机已有网段或 `docker_default` 冲突）。若宿主机 `/etc/docker/daemon.json` 配置了 `"iptables": false`，需由管理员自行在 `/etc/ufw/before.rules` 的 `*nat` 段为该网段添加出网 `MASQUERADE` 规则，否则 `mui-trivy` 将无法联网更新漏洞库；`deploy/publish.sh` 在部署 `mui-trivy` 后会执行非阻塞的出网自检并给出告警。
+- **过期重扫期间沿用旧结果与未入队状态**：超过 24 小时缓存的 `done` 记录重新入队时，会将上一次的扫描结果与完成时间快照到 `prev_*` 列；只要旧结果在 7 天以内，重扫期间继续沿用旧结果参与判定与展示（不闪烁为「扫描中」/ `unknown`，并标注「正在重新扫描（显示 `<时间>` 的结果）」），超过 7 天则照常显示「扫描中」；新扫描完成（`done` 或 `failed`）后统一清空 `prev_*` 列（失败时如实展示失败，不再回退旧结果）。非入队主流程中若数据库无记录，统一展示为 `notQueued`（「尚未加入扫描队列，下次体检时扫描」），不触发前端轮询且 `image.vuln` 返回 `unknown`（「部分镜像尚未扫描」，计入三分之一「检查不完整」规则）；前端对同一份报告的连续 10 秒轮询上限为 20 分钟，超时后停止自动刷新并提示手动刷新。
+
 ---
 
 ## 3. 等级与展示规则
