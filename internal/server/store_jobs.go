@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,10 +32,29 @@ func (s *Store) PutOperation(v shared.Operation, state shared.DesiredState) erro
 	return err
 }
 
+// PutOperationSealedTx inserts a pre-encrypted operation row inside tx.
+func (s *Store) PutOperationSealedTx(tx *sql.Tx, v shared.Operation, sealed string) error {
+	_, err := tx.Exec(`INSERT INTO mui_operations(id,server_id,data,state) VALUES($1,$2,$3,$4)`, v.ID, v.ServerID, Marshal(v), sealed)
+	return err
+}
+
 // SupersedeQueuedApply keeps the newest desired configuration authoritative.
 // A running job is left alone; its stale revision cannot mark nodes active.
 func (s *Store) SupersedeQueuedApply(serverID string) error {
-	rows, err := s.DB.Query(`SELECT id,data FROM mui_operations WHERE server_id=$1 AND claimed_at=0`, serverID)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.SupersedeQueuedApplyTx(tx, serverID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SupersedeQueuedApplyTx supersedes unclaimed queued *.apply jobs for serverID inside tx.
+func (s *Store) SupersedeQueuedApplyTx(tx *sql.Tx, serverID string) error {
+	rows, err := tx.Query(`SELECT id,data FROM mui_operations WHERE server_id=$1 AND claimed_at=0`, serverID)
 	if err != nil {
 		return err
 	}
@@ -66,7 +86,7 @@ func (s *Store) SupersedeQueuedApply(serverID string) error {
 	for _, item := range items {
 		item.op.Status = "superseded"
 		item.op.UpdatedAt = time.Now()
-		if _, err = s.DB.Exec(`UPDATE mui_operations SET data=$1,state='',claimed_at=-1 WHERE id=$2 AND claimed_at=0`, Marshal(item.op), item.id); err != nil {
+		if _, err = tx.Exec(`UPDATE mui_operations SET data=$1,state='',claimed_at=-1 WHERE id=$2 AND claimed_at=0`, Marshal(item.op), item.id); err != nil {
 			return err
 		}
 	}

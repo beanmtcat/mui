@@ -562,8 +562,10 @@ export default function Servers() {
                           const hs = healthSummaries[s.id];
                           const fallbackGrade = s.managementMode === "offline" || s.managementMode === "external" ? "unsupported" : "unscanned";
                           const grade = hs?.grade || fallbackGrade;
-                          const meta = HEALTH_GRADE_META[grade] || HEALTH_GRADE_META.unscanned;
-                          const staleDays = healthStaleDays(hs?.scannedAt);
+                          const meta = hs?.staleAfterReenroll
+                            ? { label: "重接入待体检", cls: "pill warn" }
+                            : (HEALTH_GRADE_META[grade] || HEALTH_GRADE_META.unscanned);
+                          const staleDays = hs?.staleAfterReenroll ? 0 : healthStaleDays(hs?.scannedAt);
                           return (
                             <div className="serverHealthCell">
                               <button

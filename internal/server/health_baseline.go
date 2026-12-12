@@ -116,9 +116,10 @@ func (a *App) serverHealthBaselineAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Kind   string   `json:"kind"`
-		Values []string `json:"values"`
-		All    bool     `json:"all"`
+		Kind          string   `json:"kind"`
+		Values        []string `json:"values"`
+		All           bool     `json:"all"`
+		ReportVersion string   `json:"reportVersion"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -130,6 +131,12 @@ func (a *App) serverHealthBaselineAdd(w http.ResponseWriter, r *http.Request) {
 	}
 
 	unlock := a.lockServer(id)
+	server, err = a.Store.Server(id)
+	if err != nil {
+		unlock()
+		errorJSON(w, 404, "服务器不存在")
+		return
+	}
 	initialized, err := a.Store.LoadHealthBaselineState(id, kind)
 	if err != nil {
 		unlock()
@@ -152,6 +159,18 @@ func (a *App) serverHealthBaselineAdd(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 400, "尚无体检报告，无法加入基线")
 		return
 	}
+	if isHealthReportStaleAfterReenroll(server, rep.EnrollGeneration) {
+		unlock()
+		errorJSON(w, http.StatusConflict, "服务器已重新接入，当前展示为重接入前的历史体检报告，请先执行一次新的体检")
+		return
+	}
+	currentVersion := computeHealthReportVersion(rep.ScannedAt, rep.Facts)
+	reqVersion := strings.TrimSpace(in.ReportVersion)
+	if reqVersion != "" && reqVersion != currentVersion {
+		unlock()
+		errorJSON(w, http.StatusConflict, "体检报告已更新，请刷新页面并重新核对后再加入基线")
+		return
+	}
 	existing, err := a.Store.LoadHealthBaselines(id, kind)
 	if err != nil {
 		unlock()
@@ -165,38 +184,30 @@ func (a *App) serverHealthBaselineAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(in.Values) == 0 {
+		unlock()
+		if in.All {
+			errorJSON(w, 400, "批量加入基线必须提供当前确认窗口中的项目列表，请刷新页面后重试")
+		} else {
+			errorJSON(w, 400, "请至少选择一个要加入基线的项目")
+		}
+		return
+	}
 	var toAdd []string
-	if in.All {
-		for val := range outOfBaseline {
+	seen := map[string]bool{}
+	for _, raw := range in.Values {
+		val := strings.TrimSpace(raw)
+		if val == "" || !outOfBaseline[val] {
+			unlock()
+			errorJSON(w, 400, "只能加入最近一次体检报告中存在且当前在基线外的项目")
+			return
+		}
+		if !seen[val] {
+			seen[val] = true
 			toAdd = append(toAdd, val)
 		}
-		slices.Sort(toAdd)
-		if len(toAdd) == 0 {
-			unlock()
-			errorJSON(w, 400, "当前报告中没有待加入基线的项目")
-			return
-		}
-	} else {
-		if len(in.Values) == 0 {
-			unlock()
-			errorJSON(w, 400, "请至少选择一个要加入基线的项目")
-			return
-		}
-		seen := map[string]bool{}
-		for _, raw := range in.Values {
-			val := strings.TrimSpace(raw)
-			if val == "" || !outOfBaseline[val] {
-				unlock()
-				errorJSON(w, 400, "只能加入最近一次体检报告中存在且当前在基线外的项目")
-				return
-			}
-			if !seen[val] {
-				seen[val] = true
-				toAdd = append(toAdd, val)
-			}
-		}
-		slices.Sort(toAdd)
 	}
+	slices.Sort(toAdd)
 
 	now := a.healthClockNow()
 	if err := a.Store.AddHealthBaselines(id, kind, toAdd, now); err != nil {

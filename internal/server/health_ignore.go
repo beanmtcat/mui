@@ -238,6 +238,23 @@ func (a *App) serverHealthIgnoreAdd(w http.ResponseWriter, r *http.Request) {
 	}
 
 	unlock := a.lockServer(id)
+	server, err = a.Store.Server(id)
+	if err != nil {
+		unlock()
+		errorJSON(w, 404, "服务器不存在")
+		return
+	}
+	rep, err := a.Store.LoadHealthReport(id)
+	if err != nil {
+		unlock()
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	if rep != nil && isHealthReportStaleAfterReenroll(server, rep.EnrollGeneration) {
+		unlock()
+		errorJSON(w, http.StatusConflict, "服务器已重新接入，当前为重接入前的历史体检报告，请重新体检后再操作")
+		return
+	}
 	checks, err := a.Store.LoadHealthResults(id)
 	if err != nil {
 		unlock()

@@ -343,6 +343,7 @@ export type ServerHealthSummary = {
   scannedAt?: string;
   agentVersion?: string;
   incompleteReason?: string;
+  staleAfterReenroll?: boolean;
   activeScan?: HealthScanRef;
 };
 export type HealthSoftwareVersion = {
@@ -398,6 +399,8 @@ export type ServerHealthReport = {
   incompleteReason?: string;
   scannedAt?: string;
   agentVersion?: string;
+  reportVersion?: string;
+  staleAfterReenroll?: boolean;
   versionDataStale?: boolean;
   versionDataUpdatedAt?: string;
   checks: HealthCheckResult[];

@@ -1,37 +1,30 @@
 package server
 
 import (
+	"database/sql"
 	"net/http"
 	"slices"
 
 	"mui/internal/shared"
 )
 
-func (a *App) serverHasManagedConfig(id string, server shared.Server) (bool, error) {
+func (a *App) loadServerManagedConfig(id string, server shared.Server) ([]shared.Node, []shared.ForwardRule, []shared.FirewallRule, error) {
 	nodes, err := a.Store.Nodes(id)
 	if err != nil {
-		return false, err
-	}
-	if len(nodes) > 0 {
-		return true, nil
+		return nil, nil, nil, err
 	}
 	forwards, err := a.Store.Forwards(id)
 	if err != nil {
-		return false, err
+		return nil, nil, nil, err
 	}
-	if len(forwards) > 0 {
-		return true, nil
-	}
+	var rules []shared.FirewallRule
 	if !shared.ManualFirewall(server.FirewallMode) {
-		rules, err := a.Store.Rules(id)
+		rules, err = a.Store.Rules(id)
 		if err != nil {
-			return false, err
-		}
-		if len(rules) > 0 {
-			return true, nil
+			return nil, nil, nil, err
 		}
 	}
-	return false, nil
+	return nodes, forwards, rules, nil
 }
 
 func serverApplyKind(server shared.Server, nodes []shared.Node, forwards []shared.ForwardRule, rules []shared.FirewallRule) string {
@@ -54,19 +47,15 @@ func serverFirewallReadyForApply(server shared.Server) bool {
 	return server.UFWStatus == "active" && server.FirewallConflict == ""
 }
 
-// markServerConfigPendingAfterEnroll resets stale host deployment state after
-// a server re-enrolls (for example after an OS reinstall). Active nodes,
-// forwards, and firewall rules return to "pending" until the freshly enrolled
-// Agent confirms a full apply. Caller must hold a.lockServer(id).
-func (a *App) markServerConfigPendingAfterEnroll(id string, server shared.Server) error {
-	if err := a.Store.SupersedeQueuedApply(id); err != nil {
+// markServerConfigPendingAfterEnrollTx resets stale host deployment state inside
+// the enrollment transaction after a server re-enrolls (for example after an OS
+// reinstall). Active nodes, forwards, and firewall rules return to "pending"
+// without reading or modifying node secret columns. Caller must hold a.lockServer(id).
+func (a *App) markServerConfigPendingAfterEnrollTx(tx *sql.Tx, id string, server shared.Server, nodes []shared.Node, forwards []shared.ForwardRule, rules []shared.FirewallRule) error {
+	if err := a.Store.SupersedeQueuedApplyTx(tx, id); err != nil {
 		return err
 	}
-	if _, err := a.Store.DB.Exec(`DELETE FROM mui_server_applied WHERE server_id=$1`, id); err != nil {
-		return err
-	}
-	nodes, err := a.Store.Nodes(id)
-	if err != nil {
+	if _, err := tx.Exec(`DELETE FROM mui_server_applied WHERE server_id=$1`, id); err != nil {
 		return err
 	}
 	for _, n := range nodes {
@@ -74,35 +63,26 @@ func (a *App) markServerConfigPendingAfterEnroll(id string, server shared.Server
 			continue
 		}
 		n.Status, n.Error = "pending", ""
-		password, _ := a.Store.NodeSecret(n.ID)
-		if err := a.Store.PutNode(n, password); err != nil {
+		if err := a.Store.UpdateNodeDataTx(tx, n); err != nil {
 			return err
 		}
-	}
-	forwards, err := a.Store.Forwards(id)
-	if err != nil {
-		return err
 	}
 	for _, f := range forwards {
 		if f.Deleting || !f.Enabled || f.Status == "pending" {
 			continue
 		}
 		f.Status, f.Error = "pending", ""
-		if err := a.Store.PutForward(f); err != nil {
+		if _, err := tx.Exec(`UPDATE mui_forwards SET data=$1 WHERE id=$2`, Marshal(f), f.ID); err != nil {
 			return err
 		}
 	}
 	if !shared.ManualFirewall(server.FirewallMode) {
-		rules, err := a.Store.Rules(id)
-		if err != nil {
-			return err
-		}
 		for _, rule := range rules {
 			if rule.Deleting || rule.Status == "pending" {
 				continue
 			}
 			rule.Status = "pending"
-			if _, err := a.Store.DB.Exec(`UPDATE mui_firewall_rules SET data=$1 WHERE id=$2`, Marshal(rule), rule.ID); err != nil {
+			if _, err := tx.Exec(`UPDATE mui_firewall_rules SET data=$1 WHERE id=$2`, Marshal(rule), rule.ID); err != nil {
 				return err
 			}
 		}
@@ -223,36 +203,35 @@ func (a *App) reapplyServer(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 409, "当前 Agent 版本不支持端口转发，请先升级 Agent")
 		return
 	}
-	for _, n := range nodes {
-		if !n.Deleting && n.Enabled && n.Status == "error" {
-			n.Status, n.Error = "pending", ""
-			password, _ := a.Store.NodeSecret(n.ID)
-			if err := a.Store.PutNode(n, password); err != nil {
-				errorJSON(w, 500, err.Error())
-				return
-			}
-		}
-	}
-	for _, f := range forwards {
-		if !f.Deleting && f.Enabled && f.Status == "error" {
-			f.Status, f.Error = "pending", ""
-			if err := a.Store.PutForward(f); err != nil {
-				errorJSON(w, 500, err.Error())
-				return
-			}
-		}
-	}
-	for _, rule := range rules {
-		if !rule.Deleting && rule.Status == "error" {
-			rule.Status = "pending"
-			if _, err := a.Store.DB.Exec(`UPDATE mui_firewall_rules SET data=$1 WHERE id=$2`, Marshal(rule), rule.ID); err != nil {
-				errorJSON(w, 500, err.Error())
-				return
-			}
-		}
-	}
 	kind := serverApplyKind(server, nodes, forwards, rules)
-	if err := a.queueApplyLocked(id, kind); err != nil {
+	err = a.queueApplyLockedWithTx(id, kind, func(tx *sql.Tx) error {
+		for _, n := range nodes {
+			if !n.Deleting && n.Enabled && n.Status == "error" {
+				n.Status, n.Error = "pending", ""
+				if err := a.Store.UpdateNodeDataTx(tx, n); err != nil {
+					return err
+				}
+			}
+		}
+		for _, f := range forwards {
+			if !f.Deleting && f.Enabled && f.Status == "error" {
+				f.Status, f.Error = "pending", ""
+				if _, err := tx.Exec(`UPDATE mui_forwards SET data=$1 WHERE id=$2`, Marshal(f), f.ID); err != nil {
+					return err
+				}
+			}
+		}
+		for _, rule := range rules {
+			if !rule.Deleting && rule.Status == "error" {
+				rule.Status = "pending"
+				if _, err := tx.Exec(`UPDATE mui_firewall_rules SET data=$1 WHERE id=$2`, Marshal(rule), rule.ID); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		errorJSON(w, 500, err.Error())
 		return
 	}

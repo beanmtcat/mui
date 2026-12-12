@@ -210,6 +210,20 @@ func (s *Store) PutNode(v shared.Node, password string) error {
 	return err
 }
 
+// UpdateNodeData updates only a node's JSON metadata column without reading or
+// modifying its encrypted secret columns.
+func (s *Store) UpdateNodeData(v shared.Node) error {
+	_, err := s.DB.Exec(`UPDATE mui_nodes SET data=$1 WHERE id=$2`, Marshal(v), v.ID)
+	return err
+}
+
+// UpdateNodeDataTx updates only a node's JSON metadata column inside an active
+// transaction without reading or modifying its encrypted secret columns.
+func (s *Store) UpdateNodeDataTx(tx *sql.Tx, v shared.Node) error {
+	_, err := tx.Exec(`UPDATE mui_nodes SET data=$1 WHERE id=$2`, Marshal(v), v.ID)
+	return err
+}
+
 func (s *Store) PutNodeWithShadowTLS(v shared.Node, password, shadowTLSPassword string) error {
 	secret, err := s.Encrypt(password)
 	if err != nil {

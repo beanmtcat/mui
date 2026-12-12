@@ -379,6 +379,26 @@ func dockerIncompleteAuditReason(df *shared.HealthDockerFacts, checkMounts bool)
 	return strings.Join(reasons, "；")
 }
 
+func dockerIncompletePortsAuditReason(df *shared.HealthDockerFacts) string {
+	if df == nil {
+		return ""
+	}
+	var reasons []string
+	if base := dockerIncompleteAuditReason(df, false); base != "" {
+		reasons = append(reasons, base)
+	}
+	portsTrunc := 0
+	for _, c := range df.Containers {
+		if c.PortsTruncated {
+			portsTrunc++
+		}
+	}
+	if portsTrunc > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d 个容器发布端口列表被截断", portsTrunc))
+	}
+	return strings.Join(reasons, "；")
+}
+
 func evalDockerPrivileged(facts shared.HealthFacts) shared.HealthCheckResult {
 	res := shared.HealthCheckResult{
 		ID:       "docker.privileged",

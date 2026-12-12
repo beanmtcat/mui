@@ -827,7 +827,7 @@ func buildFleetSoftwareSummary(
 		}
 		totalSupported++
 		rep, ok := reports[srv.ID]
-		if !ok {
+		if !ok || isHealthReportStaleAfterReenroll(srv, rep.EnrollGeneration) {
 			continue
 		}
 		scannedServers++

@@ -163,7 +163,14 @@ func evalPatchSecurity(facts shared.HealthFacts) shared.HealthCheckResult {
 		totalSec = pf.SecurityUpdates
 	}
 
+	refreshFailed := !pf.IndexRefreshDisabled && pf.IndexRefreshError != ""
 	if totalSec == 0 {
+		if refreshFailed {
+			res.Status = shared.HealthStatusUnknown
+			res.Summary = "本次软件源索引刷新失败，无法确认是否存在新的安全更新"
+			res.Actual = fmt.Sprintf("基于历史索引模拟得到安全更新 0 个；本次刷新失败：%s", pf.IndexRefreshError)
+			return res
+		}
 		res.Status = shared.HealthStatusPass
 		if isAlpine {
 			res.Summary = "所有已安装软件包均为最新"
@@ -200,10 +207,10 @@ func evalPatchSecurity(facts shared.HealthFacts) shared.HealthCheckResult {
 	} else {
 		res.Actual = fmt.Sprintf("共 %d 个来自安全源的可升级包（全部可升级包 %d 个）", totalSec, pf.TotalUpdates)
 	}
-	res.Remediation = buildPatchSecurityRemediation(secPkgs, totalSec)
-	if hasSSHUpgradePackage(secPkgs) {
-		res.SSHWarning = true
+	if refreshFailed {
+		res.Actual += "；注意：本次软件源索引刷新失败（" + pf.IndexRefreshError + "），当前仅基于历史索引，可能仍有未检出的最新安全更新"
 	}
+	res.Remediation, res.SSHWarning = buildPatchSecurityRemediation(secPkgs, totalSec, pf.Updates, pf.TotalUpdates, pf.UpdatesTruncated)
 	return res
 }
 
@@ -266,7 +273,13 @@ func hasHighRiskUpgradePackage(pkgs []shared.HealthPackageUpdate) bool {
 	return false
 }
 
-func buildPatchSecurityRemediation(secPkgs []shared.HealthPackageUpdate, totalSec int) *shared.HealthRemediation {
+func buildPatchSecurityRemediation(
+	secPkgs []shared.HealthPackageUpdate,
+	totalSec int,
+	allUpdates []shared.HealthPackageUpdate,
+	totalUpdates int,
+	updatesTruncated bool,
+) (*shared.HealthRemediation, bool) {
 	if totalSec < len(secPkgs) {
 		totalSec = len(secPkgs)
 	}
@@ -278,30 +291,39 @@ func buildPatchSecurityRemediation(secPkgs []shared.HealthPackageUpdate, totalSe
 			}
 		}
 	}
-	highRisk := hasHighRiskUpgradePackage(secPkgs) || totalSec > len(secPkgs)
 	if len(safeNames) > 0 && len(safeNames) == totalSec {
+		// Targeted single-command upgrade only touches the explicitly listed security packages.
 		joined := strings.Join(safeNames, " ")
+		highRisk := hasHighRiskUpgradePackage(secPkgs)
+		sshWarn := hasSSHUpgradePackage(secPkgs)
 		if highRisk {
 			return &shared.HealthRemediation{
 				Debian: "sudo apt-get update && sudo apt-get -s install --only-upgrade " + joined + "   # 含内核/引导/网络/SSH 等高风险包：先演练确认不会卸载关键包、且有服务商 VNC 或快照后，去掉 -s 执行升级",
 				Alpine: "apk update && apk upgrade --simulate " + joined + "   # 含内核/引导/网络/SSH 等高风险包：先演练确认变更、且有服务商 VNC 或快照后，去掉 --simulate 执行升级",
-			}
+			}, sshWarn
 		}
 		return &shared.HealthRemediation{
 			Debian: "sudo apt-get update && sudo apt-get install --only-upgrade " + joined,
 			Alpine: "apk update && apk upgrade " + joined,
-		}
+		}, sshWarn
 	}
+
+	// Whole-system upgrade touches ALL upgradable packages (including non-security
+	// candidates), so default to dry-run (-s / --simulate) and inspect the full
+	// candidate set for high-risk and SSH warnings.
+	sshWarn := hasSSHUpgradePackage(allUpdates) || hasSSHUpgradePackage(secPkgs)
+	incompleteSet := updatesTruncated || totalUpdates > len(allUpdates) || len(allUpdates) == 0 || totalSec > len(secPkgs)
+	highRisk := hasHighRiskUpgradePackage(allUpdates) || hasHighRiskUpgradePackage(secPkgs) || incompleteSet
 	if highRisk {
 		return &shared.HealthRemediation{
-			Debian: "sudo apt-get update && sudo apt-get -s upgrade   # 先演练确认不会卸载关键包，确认安全再执行 sudo apt-get upgrade（避免盲目执行 dist-upgrade）；涉及内核/网络/引导更新前请确认有服务商 VNC 或快照",
-			Alpine: "apk update && apk upgrade --simulate   # 先演练预览变更，确认无异常且有服务商 VNC 或快照后再执行 apk upgrade",
-		}
+			Debian: "sudo apt-get update && sudo apt-get -s upgrade   # 整机升级涉及内核/引导/网络/SSH 或候选用包明细不完整：先演练确认不会卸载关键包、且有服务商 VNC 或快照后，再执行 sudo apt-get upgrade（避免盲目执行 dist-upgrade）",
+			Alpine: "apk update && apk upgrade --simulate   # 整机升级涉及高风险包或候选用包明细不完整：先演练预览变更、且有服务商 VNC 或快照后，再执行 apk upgrade",
+		}, sshWarn
 	}
 	return &shared.HealthRemediation{
-		Debian: "sudo apt-get update && sudo apt-get upgrade   # 如需先预览可执行 sudo apt-get -s upgrade；仅升级单个包用 sudo apt-get install --only-upgrade <包名>",
-		Alpine: "apk update && apk upgrade   # 如需先预览可执行 apk upgrade --simulate；仅升级单个包用 apk upgrade <包名>",
-	}
+		Debian: "sudo apt-get update && sudo apt-get -s upgrade   # 整机升级默认先演练确认全部待升级包（不会卸载关键包），核对无误后再执行 sudo apt-get upgrade（避免盲目执行 dist-upgrade）；仅升级单个包用 sudo apt-get install --only-upgrade <包名>",
+		Alpine: "apk update && apk upgrade --simulate   # 整机升级默认先演练预览变更，核对无误后再执行 apk upgrade；仅升级单个包用 apk upgrade <包名>",
+	}, sshWarn
 }
 
 func buildPatchRebootRemediation() *shared.HealthRemediation {
@@ -739,6 +761,22 @@ func evalPatchIndex(facts shared.HealthFacts, ctx healthEvalContext) shared.Heal
 	}
 	res.Actual = appendDisabledNote(actual)
 
+	if !pf.IndexRefreshDisabled && pf.IndexRefreshError != "" {
+		res.Status = shared.HealthStatusFail
+		if age > 7*24*time.Hour {
+			days := int(age / (24 * time.Hour))
+			res.Summary = fmt.Sprintf("本次软件源索引刷新失败，且缓存已超过 7 天（%d 天前）", days)
+		} else {
+			res.Summary = "本次软件源索引刷新失败（仅使用历史缓存）"
+		}
+		res.Risk = "本次刷新软件源索引失败，继续使用历史缓存模拟升级可能遗漏最新发布的系统安全补丁。"
+		res.Remediation = &shared.HealthRemediation{
+			Debian: "检查软件源配置与网络连接，确认 sudo apt-get update 可正常完成后在面板重新点击「立即体检」。",
+			Alpine: "检查 /etc/apk/repositories 与网络连接，确认 apk update 可正常完成后在面板重新点击「立即体检」。",
+		}
+		return res
+	}
+
 	if age > 7*24*time.Hour {
 		days := int(age / (24 * time.Hour))
 		res.Status = shared.HealthStatusFail
@@ -918,6 +956,8 @@ func evalSSHKeys(facts shared.HealthFacts, ctx healthEvalContext) (shared.Health
 		totalKeys = len(kf.Keys)
 	}
 	incomplete := sshKeysAuditIncomplete(kf)
+	sshConfigUnknown := kf.UsedDefaultPaths && (facts.Errors["ssh"] != "" || facts.Errors["ssh_root"] != "")
+	passwdTruncated := facts.Accounts != nil && facts.Accounts.PasswdTruncated
 
 	cmdNote := ""
 	if kf.HasAuthorizedKeysCommand {
@@ -1052,10 +1092,39 @@ func evalSSHKeys(facts shared.HealthFacts, ctx healthEvalContext) (shared.Health
 				Alpine: "ssh-keygen -lf /root/.ssh/authorized_keys   # 其他用户请检查对应家目录的 .ssh/authorized_keys；核对指纹后用 vi 手动删除对应公钥行，切勿使用自动删除脚本",
 			}
 		}
-		if incomplete {
+		if incomplete || sshConfigUnknown || passwdTruncated {
+			if sshConfigUnknown {
+				res.Actual += "；sshd -T 读取失败，无法确认自定义 AuthorizedKeysFile，暂不更新基线"
+			}
+			if passwdTruncated {
+				res.Actual += "；/etc/passwd 超过读取上限，暂不更新基线"
+			}
 			return res, nil
 		}
 		return res, baselineValues
+	}
+
+	if sshConfigUnknown {
+		res.Status = shared.HealthStatusUnknown
+		res.SSHWarning = false
+		if !ctx.SSHKeyBaselineInitialized {
+			res.Summary = "sshd -T 不可用，仅按默认路径审计，暂未建立授权公钥基线" + cmdNote
+		} else {
+			res.Summary = "sshd -T 不可用，仅按默认路径审计，无法确认自定义 AuthorizedKeysFile 覆盖完整" + cmdNote
+		}
+		res.Actual = buildActual()
+		return res, nil
+	}
+	if passwdTruncated {
+		res.Status = shared.HealthStatusUnknown
+		res.SSHWarning = false
+		if !ctx.SSHKeyBaselineInitialized {
+			res.Summary = "/etc/passwd 超过读取上限，未能完整审计授权公钥，暂未建立基线" + cmdNote
+		} else {
+			res.Summary = "/etc/passwd 超过读取上限，未能完整审计全部用户的授权公钥" + cmdNote
+		}
+		res.Actual = buildActual() + "；/etc/passwd 超过读取上限"
+		return res, nil
 	}
 
 	res.Status = shared.HealthStatusPass

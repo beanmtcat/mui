@@ -85,6 +85,7 @@ type Server struct {
 	PublicName                   string               `json:"publicName,omitempty"`
 	AppliedRevision              int64                `json:"appliedRevision"`
 	ReapplyPending               bool                 `json:"reapplyPending,omitempty"`
+	EnrollGeneration             int64                `json:"enrollGeneration,omitempty"`
 	CoreVersion                  string               `json:"coreVersion"`
 	CoreBuild                    string               `json:"coreBuild"`
 	CoreSelfUpdate               bool                 `json:"coreSelfUpdate"`

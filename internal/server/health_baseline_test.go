@@ -100,10 +100,12 @@ func TestHealthBaselineConfirmationAndPruning(t *testing.T) {
 		}
 	}
 
-	// Confirm ALL new login users (all=true) -> acct.new_login_user immediately passes!
+	// Confirm ALL new login users (all=true with explicit values + reportVersion) -> acct.new_login_user immediately passes!
 	code, body = healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/baseline", map[string]any{
-		"kind": "login_user",
-		"all":  true,
+		"kind":          "login_user",
+		"all":           true,
+		"values":        []string{"deploy", "ops"},
+		"reportVersion": rep.ReportVersion,
 	})
 	if code != 200 {
 		t.Fatalf("add all login_user baseline: %d %s", code, body)

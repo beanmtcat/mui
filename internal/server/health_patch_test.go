@@ -545,8 +545,8 @@ func TestPatchSecurityRemediationAvoidsDistUpgradeAndGuardsHighRisk(t *testing.T
 	if strings.Contains(resMany.Remediation.Debian, "apt-get dist-upgrade") {
 		t.Fatalf("must not recommend dist-upgrade: %q", resMany.Remediation.Debian)
 	}
-	if !strings.Contains(resMany.Remediation.Debian, "sudo apt-get update && sudo apt-get upgrade") {
-		t.Fatalf("expected conservative apt-get upgrade command, got: %q", resMany.Remediation.Debian)
+	if !strings.Contains(resMany.Remediation.Debian, "sudo apt-get update && sudo apt-get -s upgrade") {
+		t.Fatalf("expected dry-run whole-system apt-get -s upgrade command, got: %q", resMany.Remediation.Debian)
 	}
 
 	// 2. High-risk kernel/SSH updates (<=8): dry-run (-s / --simulate) + VNC guidance + SSH warning.
@@ -653,6 +653,7 @@ func TestBuildServerHealthReportRefreshesLegacyPatchRemediation(t *testing.T) {
 		legacyChecks,
 		nil,
 		nil,
+		0,
 	); err != nil {
 		t.Fatal(err)
 	}

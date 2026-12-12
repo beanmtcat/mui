@@ -368,11 +368,13 @@ ARM64 服务器将 amd64 换成 arm64。已是当前构建、Agent 不支持自�
 	{
 		`CREATE TABLE IF NOT EXISTS mui_version_data (product TEXT PRIMARY KEY, fetched_at BIGINT NOT NULL DEFAULT 0, data TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', error_at BIGINT NOT NULL DEFAULT 0)`,
 	},
+	{},
 }
 
 var dataMigrations = map[int64]func(*sql.Tx, string) error{
 	23: migrateSurgeTemplateNameKeys,
 	29: migrateStatusAssetsTable,
+	38: migrateHealthReportEnrollGeneration,
 }
 
 func columnExists(tx *sql.Tx, driver, table, column string) (bool, error) {
@@ -458,6 +460,18 @@ func statusAssetsTableDDL(driver string) string {
 
 func migrateStatusAssetsTable(tx *sql.Tx, driver string) error {
 	_, err := tx.Exec(statusAssetsTableDDL(driver))
+	return err
+}
+
+func migrateHealthReportEnrollGeneration(tx *sql.Tx, driver string) error {
+	exists, err := columnExists(tx, driver, "mui_health_reports", "enroll_generation")
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	_, err = tx.Exec(`ALTER TABLE mui_health_reports ADD COLUMN enroll_generation BIGINT NOT NULL DEFAULT 0`)
 	return err
 }
 

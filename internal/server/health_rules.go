@@ -137,6 +137,7 @@ var healthCheckOrder = []string{
 	"acct.sudo_nopasswd",
 	"net.firewall",
 	"net.risky_service",
+	"net.docker_bypass",
 	"app.singbox",
 	"app.eol",
 	"app.patch_behind",
@@ -176,6 +177,7 @@ func evaluateHealthChecks(facts shared.HealthFacts, ctx healthEvalContext) ([]sh
 		evalAcctSudoNoPasswd(facts),
 		evalNetFirewall(facts, ctx),
 		evalNetRiskyService(facts, ctx),
+		evalNetDockerBypass(facts, ctx),
 		evalAppSingBox(facts, ctx),
 		evalAppEOL(facts, ctx),
 		evalAppPatchBehind(facts, ctx),
@@ -191,15 +193,38 @@ func evaluateHealthChecks(facts shared.HealthFacts, ctx healthEvalContext) ([]sh
 	return results, loginUsers, sshKeyValues
 }
 
+// isCriticalHealthCheckID identifies core security checks whose inability to
+// complete (status=unknown) must prevent an overall "good" rating even when
+// fewer than 1/3 of all checks are unknown.
+func isCriticalHealthCheckID(id string) bool {
+	switch id {
+	case "patch.security",
+		"ssh.empty_password",
+		"ssh.root_password",
+		"ssh.keys",
+		"acct.uid0",
+		"acct.empty_password",
+		"acct.new_login_user",
+		"net.firewall",
+		"net.risky_service":
+		return true
+	default:
+		return false
+	}
+}
+
 // computeHealthGrade derives overall server grade and severity/status counters
 // per design doc Section 3:
 //   - Highest failing severity (critical > high > medium) determines grade.
 //   - Low and info failures do not degrade overall grade.
-//   - When > 1/3 of applicable checks are unknown and no critical/high/medium
-//     failure is present, the server is marked "incomplete" instead of "good".
+//   - When > 1/3 of applicable checks are unknown, or any critical security
+//     check is unknown, and no critical/high/medium failure is present, the
+//     server is marked "incomplete" instead of "good".
 func computeHealthGrade(checks []shared.HealthCheckResult) (grade string, counts shared.HealthCounts, incompleteReason string) {
 	counts.Total = len(checks)
 	sshNotStartedUnknown := 0
+	var unknownCriticalTitles []string
+	allCriticalUnknownSSHNotStarted := true
 	for _, c := range checks {
 		if c.Ignored {
 			counts.Ignored++
@@ -210,8 +235,19 @@ func computeHealthGrade(checks []shared.HealthCheckResult) (grade string, counts
 			counts.Pass++
 		case shared.HealthStatusUnknown:
 			counts.Unknown++
-			if isSSHNotStartedUnknownCheck(c) {
+			sshNotStarted := isSSHNotStartedUnknownCheck(c)
+			if sshNotStarted {
 				sshNotStartedUnknown++
+			}
+			if isCriticalHealthCheckID(c.ID) {
+				title := strings.TrimSpace(c.Title)
+				if title == "" {
+					title = c.ID
+				}
+				unknownCriticalTitles = append(unknownCriticalTitles, title)
+				if !sshNotStarted {
+					allCriticalUnknownSSHNotStarted = false
+				}
 			}
 		case shared.HealthStatusNA:
 			counts.NA++
@@ -240,12 +276,24 @@ func computeHealthGrade(checks []shared.HealthCheckResult) (grade string, counts
 		grade = shared.HealthGradeMedium
 	default:
 		applicable := counts.Total - counts.NA - counts.Ignored
-		if counts.Total == 0 || (applicable == 0 && counts.Ignored == 0) || (applicable > 0 && counts.Unknown*3 > applicable) {
+		tooManyUnknown := counts.Total == 0 || (applicable == 0 && counts.Ignored == 0) || (applicable > 0 && counts.Unknown*3 > applicable)
+		criticalUnknown := len(unknownCriticalTitles) > 0
+		if tooManyUnknown || criticalUnknown {
 			grade = shared.HealthGradeIncomplete
-			if applicable > 0 && sshNotStartedUnknown > 0 && (counts.Unknown-sshNotStartedUnknown)*3 <= applicable {
+			if tooManyUnknown {
+				if applicable > 0 && sshNotStartedUnknown > 0 && (counts.Unknown-sshNotStartedUnknown)*3 <= applicable && (!criticalUnknown || allCriticalUnknownSSHNotStarted) {
+					incompleteReason = sshNotStartedReason
+				} else {
+					incompleteReason = fmt.Sprintf("共有 %d / %d 项检查未能获取有效结果（超过三分之一），请检查宿主机日志或重试体检", counts.Unknown, applicable)
+				}
+			} else if allCriticalUnknownSSHNotStarted && sshNotStartedUnknown > 0 {
 				incompleteReason = sshNotStartedReason
 			} else {
-				incompleteReason = fmt.Sprintf("共有 %d / %d 项检查未能获取有效结果（超过三分之一），请检查宿主机日志或重试体检", counts.Unknown, applicable)
+				preview := unknownCriticalTitles
+				if len(preview) > 3 {
+					preview = append(preview[:3], fmt.Sprintf("等 %d 项", len(unknownCriticalTitles)))
+				}
+				incompleteReason = fmt.Sprintf("关键安全检查未能获取有效结果（%s），请检查宿主机日志或重试体检", strings.Join(preview, "、"))
 			}
 		} else {
 			grade = shared.HealthGradeGood
@@ -548,11 +596,20 @@ func evalAcctUID0(facts shared.HealthFacts) shared.HealthCheckResult {
 		res.Status = shared.HealthStatusFail
 		res.Summary = fmt.Sprintf("发现 %d 个除 root 外的 UID 0 超级权限账户：%s", len(extra), strings.Join(extra, "、"))
 		res.Actual = strings.Join(extra, ", ")
+		if facts.Accounts.PasswdTruncated {
+			res.Actual += fmt.Sprintf("（注意：/etc/passwd 超过读取上限，仅检查了前 %d 条账户）", len(facts.Accounts.Users))
+		}
 		res.Risk = "UID 为 0 的账户拥有与 root 等同的完全系统权限，非 root 的 UID 0 账户通常是后门或严重配置错误。"
 		res.Remediation = &shared.HealthRemediation{
 			Debian: "sudo usermod -L <用户名> && sudo userdel <用户名>   # 核实确认非业务所需后移除",
 			Alpine: "passwd -l <用户名> && deluser <用户名>   # 核实确认非业务所需后移除",
 		}
+		return res
+	}
+	if facts.Accounts.PasswdTruncated {
+		res.Status = shared.HealthStatusUnknown
+		res.Summary = "/etc/passwd 账户数量超过上限，未能完整检查 UID 0 账户"
+		res.Actual = fmt.Sprintf("已检查前 %d 条账户未发现异常，但 /etc/passwd 已被截断，无法确认剩余账户是否存在 UID 0 后门", len(facts.Accounts.Users))
 		return res
 	}
 	res.Status = shared.HealthStatusPass
@@ -651,6 +708,12 @@ func evalAcctNewLoginUser(facts shared.HealthFacts, ctx healthEvalContext) (shar
 	}
 
 	if !ctx.BaselineInitialized {
+		if facts.Accounts.PasswdTruncated {
+			res.Status = shared.HealthStatusUnknown
+			res.Summary = "/etc/passwd 账户数量超过上限，未完整采集，暂未建立可登录账户基线"
+			res.Actual = fmt.Sprintf("已采集前 %d 条账户（其中可登录账户 %d 个），因清单被截断暂不初始化基线", len(facts.Accounts.Users), len(loginUsers))
+			return res, nil
+		}
 		res.Status = shared.HealthStatusPass
 		res.Summary = fmt.Sprintf("首次体检已建立可登录账户基线（共 %d 个）", len(loginUsers))
 		if len(loginDetails) > 0 {
@@ -675,13 +738,25 @@ func evalAcctNewLoginUser(facts shared.HealthFacts, ctx healthEvalContext) (shar
 		res.Status = shared.HealthStatusFail
 		res.Summary = fmt.Sprintf("发现 %d 个不在基线内的可登录账户：%s", len(added), strings.Join(added, "、"))
 		res.Actual = "新增账户：" + strings.Join(addedDetail, ", ")
+		if facts.Accounts.PasswdTruncated {
+			res.Actual += fmt.Sprintf("（注意：/etc/passwd 已被截断，仅检查了前 %d 条账户，未清理基线）", len(facts.Accounts.Users))
+		}
 		res.NewLoginUsers = addedFindings
 		res.Risk = "攻击者入侵后常创建新的可交互登录账户作为持久化后门；若并非管理员主动添加，应立即核查并禁用。"
 		res.Remediation = &shared.HealthRemediation{
 			Debian: "sudo usermod -s /usr/sbin/nologin <用户名> && sudo usermod -L <用户名>   # 确认非法后用 sudo userdel -r <用户名> 删除",
 			Alpine: "chsh -s /sbin/nologin <用户名> && passwd -l <用户名>   # 确认非法后用 deluser <用户名> 删除",
 		}
+		if facts.Accounts.PasswdTruncated {
+			return res, nil
+		}
 		return res, loginUsers
+	}
+	if facts.Accounts.PasswdTruncated {
+		res.Status = shared.HealthStatusUnknown
+		res.Summary = "/etc/passwd 账户数量超过上限，未能完整审计可登录账户"
+		res.Actual = fmt.Sprintf("已采集前 %d 条账户未发现基线外新增账户，但 /etc/passwd 已被截断，无法确认剩余账户（未清理基线）", len(facts.Accounts.Users))
+		return res, nil
 	}
 	res.Status = shared.HealthStatusPass
 	res.Summary = fmt.Sprintf("可登录账户均在基线内（共 %d 个）", len(loginUsers))
@@ -739,11 +814,20 @@ func evalAcctSudoNoPasswd(facts shared.HealthFacts) shared.HealthCheckResult {
 		res.Status = shared.HealthStatusFail
 		res.Summary = fmt.Sprintf("发现 %d 条免密 sudo（NOPASSWD）规则（仅提示，不影响整机等级）", len(rules))
 		res.Actual = strings.Join(items, "；")
+		if facts.Accounts.SudoNoPasswdTruncated {
+			res.Actual += "（列表已截断，可能还有更多规则）"
+		}
 		res.Risk = "免密 sudo 会降低普通用户提权至 root 的门槛；一旦对应账户被攻破即可直接执行特权命令，建议仅保留必要命令白名单。"
 		res.Remediation = &shared.HealthRemediation{
 			Debian: "sudo visudo   # 或检查 sudo ls -la /etc/sudoers.d/，核对并收敛不必要的 NOPASSWD 规则",
 			Alpine: "visudo   # 或检查 ls -la /etc/sudoers.d/，核对并收敛不必要的 NOPASSWD 规则",
 		}
+		return res
+	}
+	if facts.Accounts.SudoNoPasswdTruncated {
+		res.Status = shared.HealthStatusUnknown
+		res.Summary = "免密 sudo 规则列表已被截断，未能完整审计"
+		res.Actual = "sudoers 规则采集超过上限"
 		return res
 	}
 	res.Status = shared.HealthStatusPass
@@ -836,6 +920,101 @@ func effectiveRiskyServicePorts(ctx healthEvalContext) map[int]riskyServiceSpec 
 	return riskyServicePorts
 }
 
+type riskyExposureFinding struct {
+	Port          int
+	ContainerPort int
+	Address       string
+	Process       string
+	ContainerName string
+	Spec          riskyServiceSpec
+	ViaDocker     bool
+	Reason        string
+}
+
+func isWildcardBindAddr(addr string) bool {
+	s := strings.TrimSpace(strings.Trim(addr, "[]"))
+	return s == "" || s == "*" || s == "0.0.0.0" || s == "::"
+}
+
+func formatDockerEndpoint(hostIP string, hostPort, containerPort int, proto string) string {
+	ip := strings.TrimSpace(hostIP)
+	if ip == "" {
+		ip = "0.0.0.0"
+	}
+	if strings.Contains(ip, ":") && !strings.HasPrefix(ip, "[") {
+		ip = "[" + ip + "]"
+	}
+	if proto == "" {
+		proto = "tcp"
+	}
+	if containerPort > 0 && containerPort != hostPort {
+		return fmt.Sprintf("%s:%d->%d/%s", ip, hostPort, containerPort, proto)
+	}
+	return fmt.Sprintf("%s:%d/%s", ip, hostPort, proto)
+}
+
+func collectDockerRiskyFindings(facts shared.HealthFacts, portMap map[int]riskyServiceSpec) ([]riskyExposureFinding, map[int]bool) {
+	if facts.Docker == nil || !facts.Docker.DockerPresent {
+		return nil, nil
+	}
+	var out []riskyExposureFinding
+	seen := map[string]bool{}
+	dockerHostPorts := map[int]bool{}
+	for _, c := range facts.Docker.Containers {
+		name := c.Name
+		if name == "" {
+			name = c.ID
+		}
+		for _, p := range c.Ports {
+			if p.HostPort <= 0 || isLoopbackListenAddr(p.HostIP) {
+				continue
+			}
+			proto := strings.ToLower(strings.TrimSpace(p.Proto))
+			if proto != "" && proto != "tcp" {
+				continue
+			}
+			specHost, okHost := portMap[p.HostPort]
+			specCont, okCont := portMap[p.ContainerPort]
+			if !okHost && !okCont {
+				continue
+			}
+			spec := specHost
+			matchedPort := p.HostPort
+			if !okHost || (okCont && healthSeverityRank(specCont.Severity) > healthSeverityRank(specHost.Severity)) {
+				spec = specCont
+				matchedPort = p.ContainerPort
+			}
+			addr := strings.TrimSpace(p.HostIP)
+			if addr == "" {
+				addr = "0.0.0.0"
+			}
+			key := fmt.Sprintf("%s|%s|%d|%d", name, addr, p.HostPort, p.ContainerPort)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			dockerHostPorts[p.HostPort] = true
+			reason := "Docker 发布的非回环端口直接写 iptables 会绕过 UFW（可能对外开放）"
+			if isWildcardBindAddr(addr) {
+				reason = "Docker 绑定通配地址并直接写 iptables 绕过 UFW（可能对外开放）"
+			}
+			if matchedPort == p.ContainerPort && p.HostPort != p.ContainerPort {
+				reason = fmt.Sprintf("宿主机端口 %d 映射到容器高危端口 %d，", p.HostPort, p.ContainerPort) + reason
+			}
+			out = append(out, riskyExposureFinding{
+				Port:          p.HostPort,
+				ContainerPort: p.ContainerPort,
+				Address:       addr,
+				ContainerName: name,
+				Spec:          spec,
+				ViaDocker:     true,
+				Reason:        reason,
+			})
+		}
+	}
+	return out, dockerHostPorts
+}
+
 // 11. net.risky_service
 func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared.HealthCheckResult {
 	res := shared.HealthCheckResult{
@@ -844,98 +1023,214 @@ func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared
 		Title:    "公网可访问的高危服务",
 		Severity: shared.HealthSeverityHigh,
 	}
-	if errMsg := facts.Errors["listeners"]; errMsg != "" {
-		res.Status = shared.HealthStatusUnknown
-		res.Summary = "无法获取监听端口列表"
-		res.Actual = errMsg
-		return res
-	}
-	if facts.Exposure == nil || !facts.Exposure.ListenersChecked {
-		res.Status = shared.HealthStatusUnknown
-		res.Summary = "缺少监听端口采集数据"
-		return res
-	}
 
 	portMap := effectiveRiskyServicePorts(ctx)
-	var riskyListeners []shared.IDSListenPort
-	for _, lp := range facts.Exposure.Listeners {
-		if _, ok := portMap[lp.Port]; ok {
-			riskyListeners = append(riskyListeners, lp)
+	dockerExposed, dockerHostPorts := collectDockerRiskyFindings(facts, portMap)
+
+	var coverageLimits []string
+	if facts.Docker != nil && facts.Docker.DockerPresent {
+		if facts.Errors["docker"] != "" {
+			coverageLimits = append(coverageLimits, "Docker 接口读取失败："+facts.Errors["docker"])
+		}
+		if dockerIncomplete := dockerIncompletePortsAuditReason(facts.Docker); dockerIncomplete != "" {
+			coverageLimits = append(coverageLimits, "Docker 容器覆盖不完整："+dockerIncomplete)
 		}
 	}
-	if len(riskyListeners) == 0 {
+
+	hostListenersAvail := facts.Errors["listeners"] == "" && facts.Exposure != nil && facts.Exposure.ListenersChecked
+	var hostRisky []shared.IDSListenPort
+	var hostExposed []riskyExposureFinding
+	var hostUnknownSummary, hostUnknownActual string
+
+	if !hostListenersAvail {
+		if errMsg := facts.Errors["listeners"]; errMsg != "" {
+			hostUnknownSummary = "无法获取监听端口列表"
+			hostUnknownActual = errMsg
+			coverageLimits = append(coverageLimits, "宿主机监听端口读取失败："+errMsg)
+		} else {
+			hostUnknownSummary = "缺少监听端口采集数据"
+			coverageLimits = append(coverageLimits, "缺少宿主机监听端口采集数据")
+		}
+	} else {
+		if facts.Exposure.ListenersTruncated {
+			coverageLimits = append(coverageLimits, fmt.Sprintf("宿主机监听端口列表已截断（仅采集前 %d 个）", len(facts.Exposure.Listeners)))
+		}
+		for _, lp := range facts.Exposure.Listeners {
+			if _, ok := portMap[lp.Port]; !ok {
+				continue
+			}
+			// Avoid duplicating docker-proxy entries already represented with richer
+			// container metadata (and UFW bypass semantics) from Docker inspect.
+			if dockerHostPorts[lp.Port] && strings.EqualFold(strings.TrimSpace(lp.Process), "docker-proxy") {
+				continue
+			}
+			hostRisky = append(hostRisky, lp)
+		}
+	}
+
+	if len(hostRisky) > 0 {
+		if errMsg := facts.Errors["ufw"]; errMsg != "" {
+			hostUnknownSummary = fmt.Sprintf("检测到 %d 个高危服务监听非回环地址，但无法读取 UFW 确认是否放行公网", len(hostRisky))
+			hostUnknownActual = formatRiskyListeners(hostRisky, portMap) + "；UFW 错误：" + errMsg
+			coverageLimits = append(coverageLimits, "UFW 状态读取失败："+errMsg)
+		} else {
+			manualFW := shared.ManualFirewall(ctx.Server.FirewallMode)
+			ufwActive := facts.Exposure.UFWInstalled && facts.Exposure.UFWStatus == "active"
+			if !ufwActive {
+				if manualFW {
+					hostUnknownSummary = fmt.Sprintf("检测到 %d 个高危服务监听非回环地址，手动防火墙模式下无法确认是否对公网放行", len(hostRisky))
+					hostUnknownActual = formatRiskyListeners(hostRisky, portMap)
+					coverageLimits = append(coverageLimits, "手动防火墙模式下无法确认宿主机高危监听是否放行公网")
+				} else {
+					for _, lp := range hostRisky {
+						hostExposed = append(hostExposed, riskyExposureFinding{
+							Port:    lp.Port,
+							Address: lp.Address,
+							Process: lp.Process,
+							Spec:    portMap[lp.Port],
+							Reason:  "已确认公网可达：UFW 未启用，任意来源均可访问",
+						})
+					}
+				}
+			} else {
+				defIn := strings.ToLower(strings.TrimSpace(facts.Exposure.UFWDefaultIncoming))
+				if defIn == "" {
+					hostUnknownSummary = "检测到高危服务监听非回环地址，但未能解析 UFW 默认入站策略"
+					hostUnknownActual = formatRiskyListeners(hostRisky, portMap)
+					coverageLimits = append(coverageLimits, "未能解析 UFW 默认入站策略")
+				} else {
+					for _, lp := range hostRisky {
+						allows, matchedRules := ufwAnalyzeAnySource(lp, defIn, facts.Exposure.UFWRules)
+						if allows {
+							reason := "已确认对任意来源放行（UFW：" + strings.Join(matchedRules, "、") + "）"
+							hostExposed = append(hostExposed, riskyExposureFinding{
+								Port:    lp.Port,
+								Address: lp.Address,
+								Process: lp.Process,
+								Spec:    portMap[lp.Port],
+								Reason:  reason,
+							})
+						}
+					}
+					if facts.Exposure.UFWRulesTruncated && len(hostExposed) < len(hostRisky) {
+						coverageLimits = append(coverageLimits, fmt.Sprintf("UFW 规则超过采集上限（仅保留前 %d 条），未命中规则的端口无法确认完整规则顺序", len(facts.Exposure.UFWRules)))
+					}
+				}
+			}
+		}
+	}
+
+	allExposed := make([]riskyExposureFinding, 0, len(hostExposed)+len(dockerExposed))
+	allExposed = append(allExposed, hostExposed...)
+	allExposed = append(allExposed, dockerExposed...)
+
+	if len(allExposed) > 0 {
+		return buildRiskyServiceFail(allExposed, coverageLimits)
+	}
+
+	if hostUnknownSummary != "" {
+		res.Status = shared.HealthStatusUnknown
+		res.Summary = hostUnknownSummary
+		res.Actual = hostUnknownActual
+		return res
+	}
+	if len(coverageLimits) > 0 {
+		res.Status = shared.HealthStatusUnknown
+		res.Summary = "监听端口或容器覆盖不完整，无法确认是否存在公网可访问的高危服务"
+		res.Actual = strings.Join(coverageLimits, "；")
+		return res
+	}
+
+	if len(hostRisky) > 0 {
 		res.Status = shared.HealthStatusPass
-		res.Summary = "未发现高危数据库/管理服务监听非回环地址"
-		res.Actual = fmt.Sprintf("共检查 %d 个非回环 TCP 监听端口，无高危服务端口", len(facts.Exposure.Listeners))
+		res.Summary = "高危服务端口未对任意公网来源放行"
+		res.Actual = formatRiskyListeners(hostRisky, portMap) + "（UFW 未对 Anywhere 放行）"
 		return res
-	}
-
-	// Risky ports are listening on non-loopback addresses; check firewall exposure.
-	if errMsg := facts.Errors["ufw"]; errMsg != "" {
-		res.Status = shared.HealthStatusUnknown
-		res.Summary = fmt.Sprintf("检测到 %d 个高危服务监听非回环地址，但无法读取 UFW 确认是否放行公网", len(riskyListeners))
-		res.Actual = formatRiskyListeners(riskyListeners, portMap) + "；UFW 错误：" + errMsg
-		return res
-	}
-
-	manualFW := shared.ManualFirewall(ctx.Server.FirewallMode)
-	ufwActive := facts.Exposure.UFWInstalled && facts.Exposure.UFWStatus == "active"
-
-	if !ufwActive {
-		if manualFW {
-			res.Status = shared.HealthStatusUnknown
-			res.Summary = fmt.Sprintf("检测到 %d 个高危服务监听非回环地址，手动防火墙模式下无法确认是否对公网放行", len(riskyListeners))
-			res.Actual = formatRiskyListeners(riskyListeners, portMap)
-			return res
-		}
-		// Panel-managed UFW is inactive/unavailable: every non-loopback risky port is open to any source.
-		return buildRiskyServiceFail(riskyListeners, "UFW 未启用，任意来源均可访问", portMap)
-	}
-
-	defIn := strings.ToLower(strings.TrimSpace(facts.Exposure.UFWDefaultIncoming))
-	if defIn == "" {
-		res.Status = shared.HealthStatusUnknown
-		res.Summary = "检测到高危服务监听非回环地址，但未能解析 UFW 默认入站策略"
-		res.Actual = formatRiskyListeners(riskyListeners, portMap)
-		return res
-	}
-
-	var exposed []shared.IDSListenPort
-	for _, lp := range riskyListeners {
-		if ufwAllowsAnySource(lp, defIn, facts.Exposure.UFWRules) {
-			exposed = append(exposed, lp)
-		}
-	}
-	if len(exposed) > 0 {
-		return buildRiskyServiceFail(exposed, "UFW 允许任意来源访问", portMap)
 	}
 
 	res.Status = shared.HealthStatusPass
-	res.Summary = "高危服务端口未对任意公网来源放行"
-	res.Actual = formatRiskyListeners(riskyListeners, portMap) + "（UFW 未对 Anywhere 放行）"
+	res.Summary = "未发现高危数据库/管理服务监听非回环地址"
+	res.Actual = fmt.Sprintf("共检查 %d 个非回环 TCP 监听端口，无高危服务端口", len(facts.Exposure.Listeners))
+	if facts.Docker != nil && facts.Docker.DockerPresent {
+		res.Actual += fmt.Sprintf("；共检查 %d 个运行中 Docker 容器，无非回环高危端口映射", len(facts.Docker.Containers))
+	}
 	return res
 }
 
-func buildRiskyServiceFail(exposed []shared.IDSListenPort, fwReason string, portMap map[int]riskyServiceSpec) shared.HealthCheckResult {
+func buildRiskyServiceFail(exposed []riskyExposureFinding, coverageLimits []string) shared.HealthCheckResult {
 	severity := shared.HealthSeverityHigh
 	hasDocker2375 := false
+	hasHost := false
+	hasDocker := false
+	firstDockerName := ""
 	names := make([]string, 0, len(exposed))
-	for _, lp := range exposed {
-		spec := portMap[lp.Port]
-		if spec.Severity == shared.HealthSeverityCritical {
+	details := make([]string, 0, len(exposed))
+	for _, f := range exposed {
+		if f.Spec.Severity == shared.HealthSeverityCritical {
 			severity = shared.HealthSeverityCritical
 		}
-		if lp.Port == 2375 {
+		if f.Port == 2375 || f.ContainerPort == 2375 {
 			hasDocker2375 = true
 		}
-		names = append(names, fmt.Sprintf("%s (%d)", spec.Name, lp.Port))
+		if f.ViaDocker {
+			hasDocker = true
+			if firstDockerName == "" {
+				firstDockerName = f.ContainerName
+			}
+			ep := formatDockerEndpoint(f.Address, f.Port, f.ContainerPort, "tcp")
+			if f.ContainerPort > 0 && f.ContainerPort != f.Port {
+				names = append(names, fmt.Sprintf("%s (%d->%d, 容器 %s)", f.Spec.Name, f.Port, f.ContainerPort, f.ContainerName))
+			} else {
+				names = append(names, fmt.Sprintf("%s (%d, 容器 %s)", f.Spec.Name, f.Port, f.ContainerName))
+			}
+			details = append(details, fmt.Sprintf("容器 %s %s %s（%s）", f.ContainerName, f.Spec.Name, ep, f.Reason))
+		} else {
+			hasHost = true
+			names = append(names, fmt.Sprintf("%s (%d)", f.Spec.Name, f.Port))
+			item := fmt.Sprintf("%s tcp/%d (%s", f.Spec.Name, f.Port, f.Address)
+			if f.Process != "" {
+				item += ", " + f.Process
+			}
+			item += "，" + f.Reason + ")"
+			details = append(details, item)
+		}
 	}
-	summary := fmt.Sprintf("发现 %d 个公网可访问的高危服务：%s", len(exposed), strings.Join(names, "、"))
+
+	summaryPrefix := "发现"
+	switch {
+	case hasHost && hasDocker:
+		summaryPrefix = "发现宿主机及 Docker 容器共"
+	case hasDocker:
+		summaryPrefix = "发现可能对外开放的高危 Docker 映射共"
+	default:
+		summaryPrefix = "发现公网可访问的高危服务共"
+	}
+	summary := fmt.Sprintf("%s %d 项：%s", summaryPrefix, len(exposed), strings.Join(names, "、"))
+	actual := strings.Join(details, "；")
+	if len(coverageLimits) > 0 {
+		actual += "；覆盖限制：" + strings.Join(coverageLimits, "；")
+	}
+
 	risk := "数据库、缓存或集群控制面端口直接暴露在公网极易遭到未授权访问、数据窃取或勒索。"
+	if hasDocker {
+		risk += " Docker 发布的非回环端口会直接写入 iptables NAT/FORWARD 链并绕过 UFW 规则。"
+	}
 	if hasDocker2375 {
 		risk = "未加密的 Docker API（2375）暴露在公网等同于向互联网开放免密 root 权限，极易在数分钟内被控并植入恶意容器。"
 	}
-	firstPort := exposed[0].Port
+
+	var debParts, alpParts []string
+	if hasHost {
+		debParts = append(debParts, "sudo ufw status numbered && sudo ss -ltnp   # 按规则顺序核查靠前的 ALLOW 规则；由面板管理的规则请在面板「防火墙 / 节点 / 转发」调整来源限制，宿主机手工规则应删除或前置替换靠前的 ALLOW 规则（切勿只追加 ufw deny 到末尾），并将服务改为仅监听 127.0.0.1")
+		alpParts = append(alpParts, "ufw status numbered && ss -ltnp   # 按规则顺序核查靠前的 ALLOW 规则；由面板管理的规则请在面板「防火墙 / 节点 / 转发」调整来源限制，宿主机手工规则应删除或前置替换靠前的 ALLOW 规则（切勿只追加 ufw deny 到末尾），并将服务改为仅监听 127.0.0.1")
+	}
+	if hasDocker {
+		dCmd := fmt.Sprintf("docker ps --format 'table {{.Names}}\\t{{.Ports}}' && docker inspect --format '{{json .NetworkSettings.Ports}}' %s", safeDockerNameArg(firstDockerName))
+		dNote := "   # Docker 发布端口会绕过 UFW；请修改容器端口映射仅绑定 127.0.0.1:<宿主机端口>:<容器端口>，或通过 DOCKER-USER 链 / 云安全组限制访问来源"
+		debParts = append(debParts, dCmd+dNote)
+		alpParts = append(alpParts, dCmd+dNote)
+	}
+
 	return shared.HealthCheckResult{
 		ID:       "net.risky_service",
 		Category: shared.HealthCategoryExposure,
@@ -943,13 +1238,113 @@ func buildRiskyServiceFail(exposed []shared.IDSListenPort, fwReason string, port
 		Status:   shared.HealthStatusFail,
 		Severity: severity,
 		Summary:  summary,
-		Actual:   formatRiskyListeners(exposed, portMap) + "；" + fwReason,
+		Actual:   actual,
 		Risk:     risk,
 		Remediation: &shared.HealthRemediation{
-			Debian: fmt.Sprintf("sudo ufw deny %d/tcp   # 并修改服务配置仅监听 127.0.0.1（或仅对内网 CIDR 放行）", firstPort),
-			Alpine: fmt.Sprintf("ufw deny %d/tcp   # 并修改服务配置仅监听 127.0.0.1（或仅对内网 CIDR 放行）", firstPort),
+			Debian: strings.Join(debParts, "\n"),
+			Alpine: strings.Join(alpParts, "\n"),
 		},
 	}
+}
+
+// 11b. net.docker_bypass
+func evalNetDockerBypass(facts shared.HealthFacts, ctx healthEvalContext) shared.HealthCheckResult {
+	res := shared.HealthCheckResult{
+		ID:       "net.docker_bypass",
+		Category: shared.HealthCategoryExposure,
+		Title:    "Docker 绕过 UFW",
+		Severity: shared.HealthSeverityMedium,
+	}
+	if !dockerBasePrecheck(facts, &res) {
+		return res
+	}
+
+	type bypassEntry struct {
+		container string
+		endpoint  string
+		wildcard  bool
+	}
+	var entries []bypassEntry
+	containersWithBypass := map[string]bool{}
+	var firstContainer string
+	for _, c := range facts.Docker.Containers {
+		name := c.Name
+		if name == "" {
+			name = c.ID
+		}
+		for _, p := range c.Ports {
+			if p.HostPort <= 0 || isLoopbackListenAddr(p.HostIP) {
+				continue
+			}
+			ep := formatDockerEndpoint(p.HostIP, p.HostPort, p.ContainerPort, strings.ToLower(strings.TrimSpace(p.Proto)))
+			entries = append(entries, bypassEntry{
+				container: name,
+				endpoint:  ep,
+				wildcard:  isWildcardBindAddr(p.HostIP),
+			})
+			containersWithBypass[name] = true
+			if firstContainer == "" {
+				firstContainer = name
+			}
+		}
+	}
+
+	incompleteReason := dockerIncompletePortsAuditReason(facts.Docker)
+	if facts.Errors["docker"] != "" {
+		if incompleteReason != "" {
+			incompleteReason = "Docker 接口错误：" + facts.Errors["docker"] + "；" + incompleteReason
+		} else {
+			incompleteReason = "Docker 接口错误：" + facts.Errors["docker"]
+		}
+	}
+
+	if len(entries) > 0 {
+		res.Status = shared.HealthStatusFail
+		res.Severity = shared.HealthSeverityMedium
+		res.Summary = fmt.Sprintf("发现 %d 个 Docker 容器将 %d 个端口发布在非回环地址，Docker 直接写 iptables 会绕过 UFW", len(containersWithBypass), len(entries))
+		var parts []string
+		limit := len(entries)
+		if limit > 8 {
+			limit = 8
+		}
+		for _, e := range entries[:limit] {
+			tag := "非回环绑定，可能对外开放"
+			if e.wildcard {
+				tag = "通配绑定，可能对外开放"
+			}
+			parts = append(parts, fmt.Sprintf("%s (%s，%s)", e.container, e.endpoint, tag))
+		}
+		if len(entries) > limit {
+			parts = append(parts, fmt.Sprintf("等共 %d 条映射", len(entries)))
+		}
+		actual := strings.Join(parts, "；")
+		if incompleteReason != "" {
+			actual += "；覆盖限制：" + incompleteReason
+		}
+		res.Actual = actual
+		res.Risk = "Docker 发布端口时会直接向宿主机 iptables NAT/FORWARD 链插入放行规则，UFW 的默认拒绝策略和入站规则对这些容器端口不起作用，容易导致内部服务意外暴露到公网。"
+		cmd := fmt.Sprintf("docker ps --format 'table {{.Names}}\\t{{.Ports}}' && docker inspect --format '{{json .NetworkSettings.Ports}}' %s", safeDockerNameArg(firstContainer))
+		res.Remediation = &shared.HealthRemediation{
+			Debian: cmd + "   # 不需公网直连的容器端口应改为仅绑定 127.0.0.1:<宿主机端口>:<容器端口>，或使用 DOCKER-USER 链 / 云安全组限制来源",
+			Alpine: cmd + "   # 不需公网直连的容器端口应改为仅绑定 127.0.0.1:<宿主机端口>:<容器端口>，或使用 DOCKER-USER 链 / 云安全组限制来源",
+		}
+		return res
+	}
+
+	if incompleteReason != "" {
+		res.Status = shared.HealthStatusUnknown
+		res.Summary = "Docker 容器或端口采集不完整，无法确认是否存在绕过 UFW 的发布端口"
+		res.Actual = incompleteReason
+		return res
+	}
+
+	res.Status = shared.HealthStatusPass
+	if len(facts.Docker.Containers) == 0 {
+		res.Summary = "当前无运行中的 Docker 容器"
+	} else {
+		res.Summary = fmt.Sprintf("已检查 %d 个运行中 Docker 容器，未发现发布在非回环地址的端口", len(facts.Docker.Containers))
+	}
+	return res
 }
 
 func formatRiskyListeners(list []shared.IDSListenPort, portMap map[int]riskyServiceSpec) string {
@@ -969,14 +1364,24 @@ func formatRiskyListeners(list []shared.IDSListenPort, portMap map[int]riskyServ
 // ufwAllowsAnySource evaluates UFW rules top-to-bottom for an incoming TCP packet
 // to listener lp from an arbitrary internet source ("Anywhere").
 func ufwAllowsAnySource(lp shared.IDSListenPort, defaultIncoming string, rules []shared.HealthUFWRule) bool {
+	allows, _ := ufwAnalyzeAnySource(lp, defaultIncoming, rules)
+	return allows
+}
+
+func ufwAnalyzeAnySource(lp shared.IDSListenPort, defaultIncoming string, rules []shared.HealthUFWRule) (bool, []string) {
 	checkV4, checkV6 := listenerAddressFamilies(lp.Address)
-	if checkV4 && ufwFamilyAllowsAny(lp.Port, false, defaultIncoming, rules) {
-		return true
+	var matched []string
+	if checkV4 {
+		if ok, desc := ufwFamilyAnalyzeAny(lp.Port, false, defaultIncoming, rules); ok {
+			matched = append(matched, desc)
+		}
 	}
-	if checkV6 && ufwFamilyAllowsAny(lp.Port, true, defaultIncoming, rules) {
-		return true
+	if checkV6 {
+		if ok, desc := ufwFamilyAnalyzeAny(lp.Port, true, defaultIncoming, rules); ok {
+			matched = append(matched, desc)
+		}
 	}
-	return false
+	return len(matched) > 0, matched
 }
 
 func listenerAddressFamilies(addr string) (v4, v6 bool) {
@@ -997,7 +1402,12 @@ func listenerAddressFamilies(addr string) (v4, v6 bool) {
 }
 
 func ufwFamilyAllowsAny(port int, v6 bool, defaultIncoming string, rules []shared.HealthUFWRule) bool {
-	for _, r := range rules {
+	ok, _ := ufwFamilyAnalyzeAny(port, v6, defaultIncoming, rules)
+	return ok
+}
+
+func ufwFamilyAnalyzeAny(port int, v6 bool, defaultIncoming string, rules []shared.HealthUFWRule) (bool, string) {
+	for idx, r := range rules {
 		if r.V6 != v6 {
 			continue
 		}
@@ -1015,12 +1425,26 @@ func ufwFamilyAllowsAny(port int, v6 bool, defaultIncoming string, rules []share
 		}
 		switch r.Action {
 		case "ALLOW", "LIMIT":
-			return true
+			to := strings.TrimSpace(r.To)
+			if to == "" {
+				to = strconv.Itoa(port) + "/tcp"
+			}
+			from := strings.TrimSpace(r.From)
+			if from == "" {
+				from = "Anywhere"
+			}
+			return true, fmt.Sprintf("#%d %s %s IN %s", idx+1, to, r.Action, from)
 		case "DENY", "REJECT":
-			return false
+			return false, ""
 		}
 	}
-	return defaultIncoming == "allow"
+	if defaultIncoming == "allow" {
+		if v6 {
+			return true, "默认入站策略 allow (IPv6)"
+		}
+		return true, "默认入站策略 allow (IPv4)"
+	}
+	return false, ""
 }
 
 func ufwFromIsAnywhere(from string) bool {

@@ -623,9 +623,9 @@ func TestSSHNotStartedPrivilegeSeparationHint(t *testing.T) {
 			}
 		}
 
-		grade, _, _ := computeHealthGrade(results)
-		if grade != shared.HealthGradeGood {
-			t.Fatalf("only 1/13 unknown should keep grade=good, got %q", grade)
+		grade, _, reason := computeHealthGrade(results)
+		if grade != shared.HealthGradeIncomplete || reason != sshNotStartedReason {
+			t.Fatalf("unknown critical check ssh.root_password should degrade grade to incomplete (%q), got grade=%q reason=%q", sshNotStartedReason, grade, reason)
 		}
 	})
 

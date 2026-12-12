@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -16,6 +17,11 @@ func (a *App) desired(serverID string) (shared.DesiredState, error) {
 	if err != nil {
 		return shared.DesiredState{}, err
 	}
+	return a.desiredForServer(server)
+}
+
+func (a *App) desiredForServer(server shared.Server) (shared.DesiredState, error) {
+	serverID := server.ID
 	nodes, err := a.Store.Nodes(serverID)
 	if err != nil {
 		return shared.DesiredState{}, err
@@ -257,6 +263,10 @@ func (a *App) queueApply(serverID, kind string) error {
 }
 
 func (a *App) queueApplyLocked(serverID, kind string) error {
+	return a.queueApplyLockedWithTx(serverID, kind, nil)
+}
+
+func (a *App) queueApplyLockedWithTx(serverID, kind string, extra func(tx *sql.Tx) error) error {
 	server, err := a.Store.Server(serverID)
 	if err != nil {
 		return err
@@ -272,11 +282,24 @@ func (a *App) queueApplyLocked(serverID, kind string) error {
 		if !apply {
 			return errors.New("离线服务器不执行在线任务，请导出配置并在目标机应用")
 		}
-		if err := a.Store.SupersedeQueuedApply(serverID); err != nil {
+		server.Revision++
+		tx, err := a.Store.DB.Begin()
+		if err != nil {
 			return err
 		}
-		server.Revision++
-		return a.Store.PutServer(server)
+		defer tx.Rollback()
+		if err := a.Store.SupersedeQueuedApplyTx(tx, serverID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE mui_servers SET data=$1 WHERE id=$2`, Marshal(server), serverID); err != nil {
+			return err
+		}
+		if extra != nil {
+			if err := extra(tx); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
 	}
 	if kind == "forwards.apply" && !server.ForwardSupport {
 		// This agent cannot act on forwards, and nothing else changed. The rule
@@ -284,28 +307,48 @@ func (a *App) queueApplyLocked(serverID, kind string) error {
 		// apply. Everything else on the server keeps flowing as usual.
 		return nil
 	}
+	nextServer := server
 	if apply {
-		if err := a.Store.SupersedeQueuedApply(serverID); err != nil {
-			return err
-		}
-		server.Revision++
-		if server.ReapplyPending && (shared.ManualFirewall(server.FirewallMode) || (server.UFWStatus == "active" && server.FirewallConflict == "")) {
-			server.ReapplyPending = false
-		}
-		if err = a.Store.PutServer(server); err != nil {
-			return err
+		nextServer.Revision++
+		if nextServer.ReapplyPending && (shared.ManualFirewall(nextServer.FirewallMode) || (nextServer.UFWStatus == "active" && nextServer.FirewallConflict == "")) {
+			nextServer.ReapplyPending = false
 		}
 	}
-	state, err := a.desired(serverID)
+	state, err := a.desiredForServer(nextServer)
 	if err != nil {
 		return err
 	}
 	now := time.Now()
-	op := shared.Operation{ID: ID(), ServerID: serverID, Kind: kind, Status: "queued", Revision: server.Revision, CreatedAt: now, UpdatedAt: now}
+	op := shared.Operation{ID: ID(), ServerID: serverID, Kind: kind, Status: "queued", Revision: nextServer.Revision, CreatedAt: now, UpdatedAt: now}
 	if apply {
-		op.Deployed = a.deployment(server, state)
+		op.Deployed = a.deployment(nextServer, state)
 	}
-	return a.Store.PutOperation(op, state)
+	sealed, err := a.Store.Encrypt(Marshal(state))
+	if err != nil {
+		return err
+	}
+	tx, err := a.Store.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if apply {
+		if err := a.Store.SupersedeQueuedApplyTx(tx, serverID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE mui_servers SET data=$1 WHERE id=$2`, Marshal(nextServer), serverID); err != nil {
+			return err
+		}
+	}
+	if extra != nil {
+		if err := extra(tx); err != nil {
+			return err
+		}
+	}
+	if err := a.Store.PutOperationSealedTx(tx, op, sealed); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // nodeFingerprint covers everything a client configuration depends on. Two

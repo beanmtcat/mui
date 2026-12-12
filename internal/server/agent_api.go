@@ -351,13 +351,20 @@ func (a *App) agentEnroll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	hasConfig, err := a.serverHasManagedConfig(in.ServerID, server)
+	nodes, forwards, rules, err := a.loadServerManagedConfig(in.ServerID, server)
 	if err != nil {
 		errorJSON(w, 500, err.Error())
 		return
 	}
+	publicKey, err := a.Store.EnsurePanelSigningKey()
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	hasConfig := len(nodes) > 0 || len(forwards) > 0 || len(rules) > 0
 	token := Token()
 	server.Status, server.LastSeen = "pending", nil
+	server.EnrollGeneration++
 	if hasConfig {
 		server.ReapplyPending = true
 		server.AppliedRevision = 0
@@ -368,7 +375,13 @@ func (a *App) agentEnroll(w http.ResponseWriter, r *http.Request) {
 		server.CoreBuild = ""
 		server.CoreVersion = ""
 	}
-	result, err := a.Store.DB.Exec(`UPDATE mui_servers SET data=$1,agent_hash=$2,agent_signs=0,enroll_hash='',enroll_expires=0 WHERE id=$3 AND enroll_hash=$4 AND enroll_expires>=$5`, Marshal(server), Hash(token), in.ServerID, expected, time.Now().Unix())
+	tx, err := a.Store.DB.Begin()
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`UPDATE mui_servers SET data=$1,agent_hash=$2,agent_signs=0,enroll_hash='',enroll_expires=0 WHERE id=$3 AND enroll_hash=$4 AND enroll_expires>=$5`, Marshal(server), Hash(token), in.ServerID, expected, time.Now().Unix())
 	if err != nil {
 		errorJSON(w, 500, err.Error())
 		return
@@ -379,13 +392,12 @@ func (a *App) agentEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if hasConfig {
-		if err := a.markServerConfigPendingAfterEnroll(in.ServerID, server); err != nil {
+		if err := a.markServerConfigPendingAfterEnrollTx(tx, in.ServerID, server, nodes, forwards, rules); err != nil {
 			errorJSON(w, 500, err.Error())
 			return
 		}
 	}
-	publicKey, err := a.Store.EnsurePanelSigningKey()
-	if err != nil {
+	if err := tx.Commit(); err != nil {
 		errorJSON(w, 500, err.Error())
 		return
 	}
@@ -946,8 +958,7 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 						n.Status = "disabled"
 					}
 					n.Error = ""
-					password, _ := a.Store.NodeSecret(n.ID)
-					_ = a.Store.PutNode(n, password)
+					_ = a.Store.UpdateNodeData(n)
 				}
 				if err := a.dropFromSubscriptions(deleted); err != nil {
 					log.Printf("drop deleted nodes from subscriptions: %v", err)
@@ -989,8 +1000,7 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 							n.Status = "error"
 						}
 						n.Error = in.JobError
-						password, _ := a.Store.NodeSecret(n.ID)
-						_ = a.Store.PutNode(n, password)
+						_ = a.Store.UpdateNodeData(n)
 					}
 				}
 				rules, _ := a.Store.Rules(id)

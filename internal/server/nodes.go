@@ -325,8 +325,7 @@ func (a *App) nodeByID(w http.ResponseWriter, r *http.Request) {
 		}
 		old.Deleting = true
 		old.Error = ""
-		password, _ := a.Store.NodeSecret(id)
-		if err = a.Store.PutNode(old, password); err != nil {
+		if err = a.Store.UpdateNodeData(old); err != nil {
 			errorJSON(w, 500, err.Error())
 			return
 		}
@@ -485,9 +484,14 @@ func (a *App) nodeByID(w http.ResponseWriter, r *http.Request) {
 	}
 	password := in.Password
 	if password == "" {
-		password, _ = a.Store.NodeSecret(id)
 		if !shared.ExternalManaged(server) && n.Protocol == "ss" && strings.HasPrefix(n.Method, "2022-") && (old.Protocol != "ss" || old.Method != n.Method) {
 			password = base64Key(n.Method)
+		} else {
+			password, err = a.Store.NodeSecret(id)
+			if err != nil {
+				errorJSON(w, 500, err.Error())
+				return
+			}
 		}
 	}
 	if err := validatePassword(n, password); err != nil {

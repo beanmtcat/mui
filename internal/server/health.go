@@ -2,7 +2,9 @@ package server
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,11 +20,24 @@ import (
 )
 
 type storedHealthReport struct {
-	ServerID     string
-	ScannedAt    time.Time
-	AgentVersion string
-	Facts        shared.HealthFacts
-	Errors       map[string]string
+	ServerID         string
+	ScannedAt        time.Time
+	AgentVersion     string
+	Facts            shared.HealthFacts
+	Errors           map[string]string
+	EnrollGeneration int64
+}
+
+func computeHealthReportVersion(scannedAt time.Time, facts shared.HealthFacts) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(strconv.FormatInt(scannedAt.UTC().UnixMilli(), 10)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(Marshal(facts)))
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+func isHealthReportStaleAfterReenroll(srv shared.Server, reportEnrollGen int64) bool {
+	return srv.EnrollGeneration > 0 && reportEnrollGen < srv.EnrollGeneration
 }
 
 type storedHealthResultRow struct {
@@ -34,12 +50,12 @@ type storedHealthResultRow struct {
 }
 
 func (s *Store) LoadHealthReport(serverID string) (*storedHealthReport, error) {
-	var scannedMs int64
+	var scannedMs, enrollGen int64
 	var agentVer, factsRaw, errorsRaw string
 	err := s.DB.QueryRow(
-		`SELECT scanned_at,agent_version,facts,errors FROM mui_health_reports WHERE server_id=$1`,
+		`SELECT scanned_at,agent_version,facts,errors,enroll_generation FROM mui_health_reports WHERE server_id=$1`,
 		serverID,
-	).Scan(&scannedMs, &agentVer, &factsRaw, &errorsRaw)
+	).Scan(&scannedMs, &agentVer, &factsRaw, &errorsRaw, &enrollGen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -47,9 +63,10 @@ func (s *Store) LoadHealthReport(serverID string) (*storedHealthReport, error) {
 		return nil, err
 	}
 	rep := &storedHealthReport{
-		ServerID:     serverID,
-		ScannedAt:    time.UnixMilli(scannedMs).UTC(),
-		AgentVersion: agentVer,
+		ServerID:         serverID,
+		ScannedAt:        time.UnixMilli(scannedMs).UTC(),
+		AgentVersion:     agentVer,
+		EnrollGeneration: enrollGen,
 	}
 	_ = json.Unmarshal([]byte(factsRaw), &rep.Facts)
 	if errorsRaw != "" && errorsRaw != "{}" && errorsRaw != "null" {
@@ -59,13 +76,14 @@ func (s *Store) LoadHealthReport(serverID string) (*storedHealthReport, error) {
 }
 
 type storedHealthReportMeta struct {
-	ServerID     string
-	ScannedAt    time.Time
-	AgentVersion string
+	ServerID         string
+	ScannedAt        time.Time
+	AgentVersion     string
+	EnrollGeneration int64
 }
 
 func (s *Store) LoadAllHealthReportMeta() (map[string]storedHealthReportMeta, error) {
-	rows, err := s.DB.Query(`SELECT server_id,scanned_at,agent_version FROM mui_health_reports`)
+	rows, err := s.DB.Query(`SELECT server_id,scanned_at,agent_version,enroll_generation FROM mui_health_reports`)
 	if err != nil {
 		return nil, err
 	}
@@ -73,21 +91,22 @@ func (s *Store) LoadAllHealthReportMeta() (map[string]storedHealthReportMeta, er
 	out := map[string]storedHealthReportMeta{}
 	for rows.Next() {
 		var id, agentVer string
-		var scannedMs int64
-		if err := rows.Scan(&id, &scannedMs, &agentVer); err != nil {
+		var scannedMs, enrollGen int64
+		if err := rows.Scan(&id, &scannedMs, &agentVer, &enrollGen); err != nil {
 			return nil, err
 		}
 		out[id] = storedHealthReportMeta{
-			ServerID:     id,
-			ScannedAt:    time.UnixMilli(scannedMs).UTC(),
-			AgentVersion: agentVer,
+			ServerID:         id,
+			ScannedAt:        time.UnixMilli(scannedMs).UTC(),
+			AgentVersion:     agentVer,
+			EnrollGeneration: enrollGen,
 		}
 	}
 	return out, rows.Err()
 }
 
 func (s *Store) LoadAllHealthReports() (map[string]storedHealthReport, error) {
-	rows, err := s.DB.Query(`SELECT server_id,scanned_at,agent_version,facts,errors FROM mui_health_reports`)
+	rows, err := s.DB.Query(`SELECT server_id,scanned_at,agent_version,facts,errors,enroll_generation FROM mui_health_reports`)
 	if err != nil {
 		return nil, err
 	}
@@ -95,14 +114,15 @@ func (s *Store) LoadAllHealthReports() (map[string]storedHealthReport, error) {
 	out := map[string]storedHealthReport{}
 	for rows.Next() {
 		var id, agentVer, factsRaw, errorsRaw string
-		var scannedMs int64
-		if err := rows.Scan(&id, &scannedMs, &agentVer, &factsRaw, &errorsRaw); err != nil {
+		var scannedMs, enrollGen int64
+		if err := rows.Scan(&id, &scannedMs, &agentVer, &factsRaw, &errorsRaw, &enrollGen); err != nil {
 			return nil, err
 		}
 		rep := storedHealthReport{
-			ServerID:     id,
-			ScannedAt:    time.UnixMilli(scannedMs).UTC(),
-			AgentVersion: agentVer,
+			ServerID:         id,
+			ScannedAt:        time.UnixMilli(scannedMs).UTC(),
+			AgentVersion:     agentVer,
+			EnrollGeneration: enrollGen,
 		}
 		_ = json.Unmarshal([]byte(factsRaw), &rep.Facts)
 		if errorsRaw != "" && errorsRaw != "{}" && errorsRaw != "null" {
@@ -281,6 +301,7 @@ func (s *Store) SaveHealthEvaluation(
 	results []shared.HealthCheckResult,
 	initBaselines []healthBaselineInit,
 	pruneBaselines []healthBaselinePrune,
+	enrollGeneration int64,
 ) error {
 	scannedMs := scannedAt.UTC().UnixMilli()
 	errsJSON := "{}"
@@ -295,9 +316,9 @@ func (s *Store) SaveHealthEvaluation(
 	defer tx.Rollback()
 
 	if _, err := tx.Exec(
-		`INSERT INTO mui_health_reports(server_id,scanned_at,agent_version,facts,errors) VALUES($1,$2,$3,$4,$5)
-		 ON CONFLICT(server_id) DO UPDATE SET scanned_at=excluded.scanned_at,agent_version=excluded.agent_version,facts=excluded.facts,errors=excluded.errors`,
-		serverID, scannedMs, agentVersion, Marshal(facts), errsJSON,
+		`INSERT INTO mui_health_reports(server_id,scanned_at,agent_version,facts,errors,enroll_generation) VALUES($1,$2,$3,$4,$5,$6)
+		 ON CONFLICT(server_id) DO UPDATE SET scanned_at=excluded.scanned_at,agent_version=excluded.agent_version,facts=excluded.facts,errors=excluded.errors,enroll_generation=excluded.enroll_generation`,
+		serverID, scannedMs, agentVersion, Marshal(facts), errsJSON, enrollGeneration,
 	); err != nil {
 		return err
 	}
@@ -644,6 +665,17 @@ func (a *App) healthOverview(w http.ResponseWriter, r *http.Request) {
 		t := rep.ScannedAt
 		item.ScannedAt = &t
 		item.AgentVersion = rep.AgentVersion
+		if isHealthReportStaleAfterReenroll(srv, rep.EnrollGeneration) {
+			item.StaleAfterReenroll = true
+			if supported {
+				item.Grade = shared.HealthGradeUnscanned
+			} else {
+				item.Grade = shared.HealthGradeUnsupported
+			}
+			item.IncompleteReason = "服务器已重新接入，当前仅保留重接入前的历史体检记录，请重新体检"
+			out = append(out, item)
+			continue
+		}
 		grade, counts, incompleteReason := computeHealthGrade(checks)
 		item.Grade = grade
 		item.Counts = counts
@@ -700,8 +732,17 @@ func (a *App) buildServerHealthReport(server shared.Server) (shared.ServerHealth
 					if total < len(checks[i].Packages) {
 						total = len(checks[i].Packages)
 					}
-					checks[i].Remediation = buildPatchSecurityRemediation(checks[i].Packages, total)
-					if hasSSHUpgradePackage(checks[i].Packages) {
+					var allUpdates []shared.HealthPackageUpdate
+					totalUpdates := 0
+					updatesTruncated := true
+					if rep.Facts.Patches != nil {
+						allUpdates = rep.Facts.Patches.Updates
+						totalUpdates = rep.Facts.Patches.TotalUpdates
+						updatesTruncated = rep.Facts.Patches.UpdatesTruncated
+					}
+					rem, sshWarn := buildPatchSecurityRemediation(checks[i].Packages, total, allUpdates, totalUpdates, updatesTruncated)
+					checks[i].Remediation = rem
+					if sshWarn {
 						checks[i].SSHWarning = true
 					}
 				}
@@ -766,8 +807,19 @@ func (a *App) buildServerHealthReport(server shared.Server) (shared.ServerHealth
 	out.OSFamily = rep.Facts.OSFamily
 	out.OSPretty = rep.Facts.OSPretty
 	out.Errors = rep.Errors
+	out.ReportVersion = computeHealthReportVersion(rep.ScannedAt, rep.Facts)
 	out.SoftwareVersions = buildServerSoftwareVersions(server, &rep.Facts, a.releaseVersion, snap, now)
 	out.VersionDataStale, out.VersionDataUpdatedAt = snap.stalenessForProducts(consultedVersionProducts(server, &rep.Facts), now)
+	if isHealthReportStaleAfterReenroll(server, rep.EnrollGeneration) {
+		out.StaleAfterReenroll = true
+		if supported {
+			out.Grade = shared.HealthGradeUnscanned
+		} else {
+			out.Grade = shared.HealthGradeUnsupported
+		}
+		out.IncompleteReason = "服务器已重新接入，下方为重接入前的历史体检记录；请先执行一次新的体检，并复核已忽略的检查项"
+		return out, nil
+	}
 	grade, counts, incompleteReason := computeHealthGrade(checks)
 	out.Grade = grade
 	out.Counts = counts
@@ -900,7 +952,9 @@ func (a *App) evaluateAndSaveHealth(opts healthEvalSaveOpts) ([]shared.HealthChe
 	}
 
 	loginAuditComplete := opts.Facts.Accounts != nil && opts.Facts.Accounts.PasswdRead && opts.Facts.Errors["passwd"] == "" && !opts.Facts.Accounts.PasswdTruncated
-	sshKeyAuditComplete := opts.Facts.SSH != nil && opts.Facts.SSH.Keys != nil && opts.Facts.SSH.Keys.Checked && opts.Facts.Errors["ssh_keys"] == "" && !sshKeysAuditIncomplete(opts.Facts.SSH.Keys)
+	sshConfigUnknown := opts.Facts.SSH != nil && opts.Facts.SSH.Keys != nil && opts.Facts.SSH.Keys.UsedDefaultPaths && (opts.Facts.Errors["ssh"] != "" || opts.Facts.Errors["ssh_root"] != "")
+	passwdTruncated := opts.Facts.Accounts != nil && opts.Facts.Accounts.PasswdTruncated
+	sshKeyAuditComplete := opts.Facts.SSH != nil && opts.Facts.SSH.Keys != nil && opts.Facts.SSH.Keys.Checked && opts.Facts.Errors["ssh_keys"] == "" && !sshKeysAuditIncomplete(opts.Facts.SSH.Keys) && !sshConfigUnknown && !passwdTruncated
 
 	var initBaselines []healthBaselineInit
 	if opts.AllowInitBaselines {
@@ -938,7 +992,7 @@ func (a *App) evaluateAndSaveHealth(opts healthEvalSaveOpts) ([]shared.HealthChe
 		}
 	}
 
-	if err := a.Store.SaveHealthEvaluation(serverID, scannedAt, opts.AgentVersion, opts.Facts, results, initBaselines, pruneBaselines); err != nil {
+	if err := a.Store.SaveHealthEvaluation(serverID, scannedAt, opts.AgentVersion, opts.Facts, results, initBaselines, pruneBaselines, server.EnrollGeneration); err != nil {
 		return nil, err
 	}
 
@@ -1150,6 +1204,7 @@ func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
 	if f.Accounts != nil {
 		if len(f.Accounts.Users) > 500 {
 			f.Accounts.Users = f.Accounts.Users[:500]
+			f.Accounts.PasswdTruncated = true
 		}
 		for i := range f.Accounts.Users {
 			u := &f.Accounts.Users[i]
@@ -1167,6 +1222,7 @@ func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
 		}
 		if len(f.Accounts.SudoNoPasswd) > 100 {
 			f.Accounts.SudoNoPasswd = f.Accounts.SudoNoPasswd[:100]
+			f.Accounts.SudoNoPasswdTruncated = true
 		}
 		for i := range f.Accounts.SudoNoPasswd {
 			f.Accounts.SudoNoPasswd[i].File = shared.SanitizeHealthField(f.Accounts.SudoNoPasswd[i].File, 128)
@@ -1180,9 +1236,11 @@ func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
 		f.Exposure.UFWDefaultRouted = shared.SanitizeHealthField(f.Exposure.UFWDefaultRouted, 32)
 		if len(f.Exposure.UFWRules) > 300 {
 			f.Exposure.UFWRules = f.Exposure.UFWRules[:300]
+			f.Exposure.UFWRulesTruncated = true
 		}
 		if len(f.Exposure.Listeners) > 256 {
 			f.Exposure.Listeners = f.Exposure.Listeners[:256]
+			f.Exposure.ListenersTruncated = true
 		}
 		for i := range f.Exposure.Listeners {
 			f.Exposure.Listeners[i].Address = shared.SanitizeHealthField(f.Exposure.Listeners[i].Address, 64)
@@ -1303,6 +1361,7 @@ func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
 			}
 			if len(c.Ports) > 64 {
 				c.Ports = c.Ports[:64]
+				c.PortsTruncated = true
 			}
 			for j := range c.Ports {
 				c.Ports[j].HostIP = shared.SanitizeHealthField(c.Ports[j].HostIP, 64)

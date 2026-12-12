@@ -87,6 +87,16 @@ export function buildHealthTooltip(summary?: ServerHealthSummary): string {
     lines.push(summary.unsupportedReason || "当前不支持体检");
     return lines.join("\n");
   }
+  if (summary.staleAfterReenroll) {
+    lines.push("重新接入后待体检（当前仅保留重接入前的历史记录）");
+    if (summary.scannedAt) {
+      lines.push(`历史体检：${new Date(summary.scannedAt).toLocaleString()}（${formatRelativeAge(summary.scannedAt)}）`);
+    }
+    if (summary.activeScan) {
+      lines.push(`体检任务：${summary.activeScan.status === "running" ? "执行中" : "排队中"}`);
+    }
+    return lines.join("\n");
+  }
   if (summary.grade === "unscanned") {
     lines.push("尚未体检，点击发起安全体检");
     if (summary.activeScan) {
@@ -180,6 +190,7 @@ function sshKeyBaselineVal(item: HealthSSHKeyFinding): string {
 type BaselineModalState = {
   kind: "ssh_key" | "login_user";
   all: boolean;
+  reportVersion?: string;
   items: { value: string; label: string; detail?: string }[];
 };
 
@@ -785,6 +796,7 @@ export default function ServerHealthTab({
     setBaselineModal({
       kind: "ssh_key",
       all,
+      reportVersion: report?.reportVersion,
       items: items.map((k) => ({
         value: sshKeyBaselineVal(k),
         label: sshKeyBaselineVal(k),
@@ -798,6 +810,7 @@ export default function ServerHealthTab({
     setBaselineModal({
       kind: "login_user",
       all,
+      reportVersion: report?.reportVersion,
       items: users.map((u) => ({
         value: u.name,
         label: u.name,
@@ -811,9 +824,16 @@ export default function ServerHealthTab({
     setMutating(true);
     setBaselineError("");
     try {
-      const body = baselineModal.all
-        ? { kind: baselineModal.kind, all: true }
-        : { kind: baselineModal.kind, values: baselineModal.items.map((i) => i.value) };
+      const body: Record<string, unknown> = {
+        kind: baselineModal.kind,
+        values: baselineModal.items.map((i) => i.value),
+      };
+      if (baselineModal.all) {
+        body.all = true;
+      }
+      if (baselineModal.reportVersion) {
+        body.reportVersion = baselineModal.reportVersion;
+      }
       const next = await mutation<ServerHealthReport>(
         `/api/servers/${encodeURIComponent(serverId)}/health/baseline`,
         "POST",
@@ -866,7 +886,9 @@ export default function ServerHealthTab({
     return <p className="hint" role="status">正在读取安全体检报告…</p>;
   }
 
-  const gradeMeta = HEALTH_GRADE_META[report.grade] || HEALTH_GRADE_META.unscanned;
+  const gradeMeta = report.staleAfterReenroll
+    ? { label: "重新接入后待体检", cls: "pill warn" }
+    : (HEALTH_GRADE_META[report.grade] || HEALTH_GRADE_META.unscanned);
   const countsText = formatHealthCounts(report.counts);
   const showLastFail = report.lastFailedScan && (!report.scannedAt || Date.parse(report.lastFailedScan.updatedAt) > Date.parse(report.scannedAt));
 
@@ -876,8 +898,8 @@ export default function ServerHealthTab({
         <div className="healthSummaryLeft">
           <div className="healthGradeRow">
             <span className={gradeMeta.cls}>{gradeMeta.label}</span>
-            {report.scannedAt && countsText && <span className="healthCountsText">{countsText}</span>}
-            {report.scannedAt && !countsText && report.grade === "good" && (
+            {!report.staleAfterReenroll && report.scannedAt && countsText && <span className="healthCountsText">{countsText}</span>}
+            {!report.staleAfterReenroll && report.scannedAt && !countsText && report.grade === "good" && (
               <span className="healthCountsText">未发现未通过项</span>
             )}
             {report.scannedAt && (report.counts.ignored || 0) > 0 && (
@@ -885,7 +907,12 @@ export default function ServerHealthTab({
             )}
           </div>
           <div className="healthMetaLine">
-            {report.scannedAt ? (
+            {report.staleAfterReenroll && report.scannedAt ? (
+              <span title={new Date(report.scannedAt).toLocaleString()}>
+                历史体检 {formatRelativeAge(report.scannedAt)}（重接入前）
+                {report.osPretty ? ` · ${report.osPretty}` : ""}
+              </span>
+            ) : report.scannedAt ? (
               <span title={new Date(report.scannedAt).toLocaleString()}>
                 上次体检 {formatRelativeAge(report.scannedAt)}
                 {report.osPretty ? ` · ${report.osPretty}` : ""}
@@ -945,6 +972,16 @@ export default function ServerHealthTab({
         </div>
       )}
 
+      {report.staleAfterReenroll && (
+        <div className="healthNoticeBox" role="status">
+          <strong>重新接入后待体检：</strong>
+          <span>
+            {report.incompleteReason || "服务器已重新接入，下方展示的是重接入前的历史体检报告，不能代表当前主机状态。请先执行「立即体检」"}
+            {ignoredChecks.length > 0 ? `；当前仍有 ${ignoredChecks.length} 项此前设置的忽略记录，建议在下方「已忽略」列表中复核。` : "。"}
+          </span>
+        </div>
+      )}
+
       {report.grade === "incomplete" && report.incompleteReason && (
         <div className="healthNoticeBox" role="status">
           <strong>检查不完整：</strong>
@@ -987,7 +1024,7 @@ export default function ServerHealthTab({
                             <strong className="healthCheckSummary">{check.summary}</strong>
                             <div className="healthCheckHeadTools">
                               <code className="healthCheckId mono">{check.id}</code>
-                              {canIgnore && (
+                              {canIgnore && !report.staleAfterReenroll && (
                                 <button
                                   type="button"
                                   className="ghost healthActionBtn"
@@ -1035,7 +1072,7 @@ export default function ServerHealthTab({
                           {check.sshKeys && check.sshKeys.length > 0 && (
                             <SSHKeysBlock
                               keys={check.sshKeys}
-                              busy={mutating}
+                              busy={mutating || !!report.staleAfterReenroll}
                               onAddOne={(item) => openSSHKeyBaseline([item], false)}
                               onAddAll={(items) => openSSHKeyBaseline(items, true)}
                             />
@@ -1043,7 +1080,7 @@ export default function ServerHealthTab({
                           {check.newLoginUsers && check.newLoginUsers.length > 0 && (
                             <NewLoginUsersBlock
                               users={check.newLoginUsers}
-                              busy={mutating}
+                              busy={mutating || !!report.staleAfterReenroll}
                               onAddOne={(u) => openLoginUserBaseline([u], false)}
                               onAddAll={(users) => openLoginUserBaseline(users, true)}
                             />
