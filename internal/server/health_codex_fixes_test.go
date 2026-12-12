@@ -2178,4 +2178,60 @@ func TestIPv4MappedIPv6PrefixesAndLoopbackExclusion(t *testing.T) {
 			t.Fatalf("mapped /120 in IPv4 space = %+v, want %+v", set[0], wantIV)
 		}
 	}
+
+	// 4. Round-trip through JSON + sanitizeIncomingHealthFacts: single mapped IP and /128 agree,
+	// legacy unmapped Agent upload (ToAddr="192.0.2.200", To="::ffff:192.0.2.200 ...", V6=true) is compatible,
+	// mapped loopback stays excluded, and genuine address-family conflicts return unknown (never silently pass).
+	evalSanitizedV6 := func(rule shared.HealthUFWRule) shared.HealthCheckResult {
+		facts := shared.HealthFacts{
+			Exposure: &shared.HealthExposureFacts{
+				UFWInstalled:       true,
+				UFWStatus:          "active",
+				UFWDefaultIncoming: "deny",
+				ListenersChecked:   true,
+				Listeners:          []shared.IDSListenPort{{Proto: "tcp6", Address: "::", Port: 5432, Process: "postgres"}},
+				UFWRules:           []shared.HealthUFWRule{rule},
+			},
+		}
+		raw, _ := json.Marshal(facts)
+		var decoded shared.HealthFacts
+		_ = json.Unmarshal(raw, &decoded)
+		sanitizeIncomingHealthFacts(&decoded)
+		return evalNetRiskyService(decoded, healthEvalContext{})
+	}
+	for _, tc := range []struct {
+		name string
+		rule shared.HealthUFWRule
+		want string
+	}{
+		{
+			name: "new Agent single mapped IPv6",
+			rule: shared.HealthUFWRule{RuleNumber: 1, To: "::ffff:192.0.2.200 5432/tcp (v6)", ToAddr: "::ffff:192.0.2.200", V6: true, Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+			want: shared.HealthStatusFail,
+		},
+		{
+			name: "new Agent /128 mapped IPv6",
+			rule: shared.HealthUFWRule{RuleNumber: 1, To: "::ffff:192.0.2.200/128 5432/tcp (v6)", ToAddr: "::ffff:192.0.2.200/128", V6: true, Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+			want: shared.HealthStatusFail,
+		},
+		{
+			name: "legacy Agent unmapped IPv4-mapped IPv6",
+			rule: shared.HealthUFWRule{RuleNumber: 1, To: "::ffff:192.0.2.200 5432/tcp (v6)", ToAddr: "192.0.2.200", V6: true, Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+			want: shared.HealthStatusFail,
+		},
+		{
+			name: "legacy Agent unmapped mapped loopback still excluded",
+			rule: shared.HealthUFWRule{RuleNumber: 1, To: "::ffff:127.0.0.1 5432/tcp (v6)", ToAddr: "127.0.0.1", V6: true, Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+			want: shared.HealthStatusPass,
+		},
+		{
+			name: "genuine V6=true with plain IPv4 ToAddr conflicts -> unknown",
+			rule: shared.HealthUFWRule{RuleNumber: 1, To: "192.0.2.200 5432/tcp (v6)", ToAddr: "192.0.2.200", V6: true, Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+			want: shared.HealthStatusUnknown,
+		},
+	} {
+		if got := evalSanitizedV6(tc.rule); got.Status != tc.want {
+			t.Fatalf("%s: status=%q want=%q (%+v)", tc.name, got.Status, tc.want, got)
+		}
+	}
 }

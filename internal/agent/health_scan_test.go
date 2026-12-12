@@ -1191,6 +1191,34 @@ Anywhere on lo             ALLOW IN    Anywhere
 	if rules4[4].InInterface != "lo0" || rules4[4].PortFrom != 5432 || rules4[4].RuleNumber != 5 {
 		t.Fatalf("rules4[4] unexpected: %+v", rules4[4])
 	}
+
+	// 5. IPv4-mapped IPv6 single IP and /128 prefix preserve identical IPv6 address family.
+	sampleMapped := `Status: active
+Default: deny (incoming)
+
+To                                 Action      From
+--                                 ------      ----
+::ffff:192.0.2.200 5432/tcp (v6)   ALLOW IN    Anywhere (v6)
+::ffff:192.0.2.200/128 5432/tcp    ALLOW IN    Anywhere (v6)
+::ffff:127.0.0.1 5432/tcp (v6)     ALLOW IN    Anywhere (v6)
+::ffff:127.0.0.1/128 5432/tcp      ALLOW IN    Anywhere (v6)
+`
+	_, _, _, _, rules5, unparsed5 := parseUFWStatusVerbose(sampleMapped)
+	if unparsed5 != 0 || len(rules5) != 4 {
+		t.Fatalf("expected 4 mapped rules with 0 unparsed, got unparsed=%d rules=%+v", unparsed5, rules5)
+	}
+	if rules5[0].ToAddr != "::ffff:192.0.2.200" || !rules5[0].V6 {
+		t.Fatalf("single mapped IPv6 must keep mapped ToAddr and V6=true: %+v", rules5[0])
+	}
+	if rules5[1].ToAddr != "::ffff:192.0.2.200/128" || !rules5[1].V6 {
+		t.Fatalf("/128 mapped IPv6 unexpected: %+v", rules5[1])
+	}
+	if rules5[2].ToAddr != "::ffff:127.0.0.1" || !rules5[2].V6 {
+		t.Fatalf("single mapped loopback must keep mapped ToAddr and V6=true: %+v", rules5[2])
+	}
+	if rules5[3].ToAddr != "::ffff:127.0.0.1/128" || !rules5[3].V6 {
+		t.Fatalf("/128 mapped loopback unexpected: %+v", rules5[3])
+	}
 }
 
 

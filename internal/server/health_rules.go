@@ -1712,24 +1712,37 @@ func listenerIPDomain(lp shared.IDSListenPort, v6 bool) ipRangeSet {
 	return ipRangeSet{{start: v, end: v}}
 }
 
+func mapIPv4ToMappedIPv6(ip netip.Addr) netip.Addr {
+	a4 := ip.As4()
+	return netip.AddrFrom16([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, a4[0], a4[1], a4[2], a4[3]})
+}
+
 func ufwRuleDestIPSet(r shared.HealthUFWRule, v6 bool) (ipRangeSet, bool) {
 	toAddr := strings.TrimSpace(r.ToAddr)
 	if toAddr == "" {
 		return fullFamilyIPSet(v6), true
 	}
+	hasMappedHint := strings.Contains(strings.ToLower(r.To), "::ffff:")
 	if ip, err := netip.ParseAddr(toAddr); err == nil {
 		if !v6 {
 			if ip.Is4In6() {
 				ip = ip.Unmap()
 			}
 			if !ip.Is4() {
-				return nil, true
+				return nil, false
 			}
 			v, _ := ip128FromAddr(ip)
 			return ipRangeSet{{start: v, end: v}}, true
 		}
+		if ip.Is4() {
+			if hasMappedHint {
+				v, _ := ip128FromAddr(mapIPv4ToMappedIPv6(ip))
+				return ipRangeSet{{start: v, end: v}}, true
+			}
+			return nil, false
+		}
 		if !ip.Is6() {
-			return nil, true
+			return nil, false
 		}
 		v, _ := ip128FromAddr(ip)
 		return ipRangeSet{{start: v, end: v}}, true
@@ -1738,18 +1751,26 @@ func ufwRuleDestIPSet(r shared.HealthUFWRule, v6 bool) (ipRangeSet, bool) {
 		if !v6 {
 			if pfx.Addr().Is4In6() {
 				if pfx.Bits() < 96 {
-					return nil, true
+					return nil, false
 				}
 				pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
 			}
 			if !pfx.Addr().Is4() {
-				return nil, true
+				return nil, false
 			}
 			iv, _ := ipIntervalFromPrefix(pfx)
 			return ipRangeSet{iv}, true
 		}
+		if pfx.Addr().Is4() {
+			if hasMappedHint {
+				mappedPfx := netip.PrefixFrom(mapIPv4ToMappedIPv6(pfx.Masked().Addr()), pfx.Bits()+96)
+				iv, _ := ipIntervalFromPrefix(mappedPfx)
+				return ipRangeSet{iv}, true
+			}
+			return nil, false
+		}
 		if !pfx.Addr().Is6() {
-			return nil, true
+			return nil, false
 		}
 		iv, _ := ipIntervalFromPrefix(pfx)
 		return ipRangeSet{iv}, true

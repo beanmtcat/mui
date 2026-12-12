@@ -797,7 +797,8 @@ func parseUFWTargetAddr(tok string) (norm string, isV6 bool, ok bool) {
 		return "", false, false
 	}
 	if ip, err := netip.ParseAddr(s); err == nil {
-		ip = ip.Unmap()
+		// Preserve original address family (including IPv4-mapped IPv6 such as
+		// ::ffff:192.0.2.200) so single-IP and /128 rules produce consistent ToAddr/V6.
 		return ip.String(), ip.Is6(), true
 	}
 	if pfx, err := netip.ParsePrefix(s); err == nil {
