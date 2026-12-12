@@ -187,30 +187,30 @@
 
 **部署**
 
-- 在 `deploy/compose.yaml` 中新增 `mui-trivy` 容器，以 Trivy 的服务端模式运行。镜像版本固定，不用 `latest`。
-- 漏洞库放在持久卷里（约几百 MB），由 `mui-trivy` 自己每天更新一次。更新失败时继续用旧库，报告里显示漏洞库的更新时间。
-- `mui-service` 镜像内置同版本的 Trivy 客户端，通过内部网络调用 `mui-trivy`，不对外暴露端口。
-- `deploy/publish.sh` 增加 `--service trivy`；单独部署前端或后端时不重建 `mui-trivy`。
+- 在 `deploy/compose.yaml` 中新增 `mui-trivy` 容器（`profiles: [trivy]`，未启用部署完全不受影响），以 Trivy 服务端模式运行：`trivy server --listen 0.0.0.0:4954 --token-header X-Mui-Trivy-Token`。镜像同时固定非 `latest` 版本号与 `sha256` 摘要。
+- **网络隔离与 Token 鉴权**：新建独立非外部 bridge 网络 `mui-trivy`，仅 `mui-service` 和 `mui-trivy` 接入；`mui-trivy` 不挂 `docker_default`、不映射任何宿主机端口（网络不设 `internal: true` 以便下载漏洞库）。两侧通过 `.env` 中的 `MUI_TRIVY_TOKEN` 鉴权（`deploy/publish.sh --init-env` 首次部署时自动生成 32 字节十六进制随机值，不写入日志）。
+- 漏洞库放在持久卷 `mui-trivy-cache` 中（当前约 2 GB），由 Trivy 服务端自带后台 worker 定时自动更新（v0.77.0 为每小时检查一次），更新失败时继续沿用旧库。`mui-service` 以只读方式挂载到 `/trivy-cache` 读取 `db/metadata.json` 获取漏洞库更新时间；超过 3 天未更新时界面提示「漏洞库可能已过期」（仅提示，不改判定）。
+- `mui-service` 镜像通过 `COPY --from=<同一版本@sha256>` 内置同版本 Trivy 客户端，由 `deploy/publish.sh` 在构建前校验 `compose.yaml` 与 `Mui.Dockerfile` 两处镜像引用一致。新增临时扫描卷 `mui-trivy-tmp` 挂载到 `/app/scan-tmp`，并将 `mui-service` 内存上限从 512M 提升至 1G；`compose.backend.yaml` 同样支持启用 `trivy` profile。
+- `deploy/publish.sh` 新增 `--service trivy`（仅拉取并启动 `mui-trivy`，默认 15 分钟健康检查等待上限）与 `WITH_TRIVY=1` / `--with-trivy`（仅随 `--service all` 生效）；`--service frontend` 和 `--service backend` 永不触碰 `mui-trivy`。未配置 `MUI_TRIVY_URL` 或设置页关闭「镜像漏洞扫描」开关时，相关检查项判为 `na`，不入队也不调用 Trivy。
 
-**扫描流程**
+**扫描流程与安全校验**
 
-1. 体检上报的容器信息里包含镜像名、镜像摘要（`RepoDigests`）和镜像的系统与架构（例如 `linux/arm64`）。
-2. 体检判定完成后，面板把**24 小时内没扫描过的镜像摘要**加入扫描队列。扫描是异步的，不阻塞体检结果：报告先显示其他检查项，镜像部分显示「扫描中」，扫完自动更新。
-3. 面板用 `镜像名@摘要` 加 `--platform` 调用扫描，从镜像仓库拉取，不经过服务器。同一个摘要在多台服务器上只扫描一次，结果按「摘要 + 架构」缓存 24 小时。
-4. 同时最多扫描 2 个镜像，单个镜像超时 10 分钟；超时或失败记为「扫描失败」，附原因，下次体检时重试。
+1. 体检上报的容器信息里包含镜像名、镜像摘要（`RepoDigests`）和平台（`ImageOS/ImageArch[/ImageVariant]`，`ImageOS` 为空时默认 `linux`）。面板从 `RepoDigests` 中匹配与 `Image` 同仓库的一条，得到规范化的 `仓库@sha256:摘要`。
+2. **仓库白名单（防 SSRF）**：镜像引用来自 Agent，面板先严格解析并规范化，再校验仓库主机。仅允许 `docker.io`（含 `index.docker.io` / `registry-1.docker.io`）、`ghcr.io`、`quay.io`、`gcr.io`、`registry.k8s.io`、`public.ecr.aws`、`mcr.microsoft.com`、`lscr.io`；一律拒绝 IP 字面量、`localhost`、单段主机名、带端口主机、白名单外域名、以 `-` 开头的引用、非 `sha256` / 长度异常摘要以及 tag 与摘要混写的异常格式。
+3. **安全执行约束**：通过 `exec.CommandContext` 传参数数组调用 Trivy（绝不经 shell），固定使用 `--image-src remote`（不碰本地容器运行时）、`--scanners vuln`（关闭 secret 扫描，避免将镜像内密钥写入面板库）、跳过 JAR/Java DB（结果标注「Java 依赖未扫描」）。子进程仅传入最小环境变量集（`PATH`、`HOME`、`TMPDIR`、`TRIVY_TOKEN`、`GOMEMLIMIT=384MiB`），不继承 `MUI_*`；Docker Hub 凭据仅在目标仓库为 `docker.io` 时通过 `TRIVY_USERNAME` / `TRIVY_PASSWORD` 注入。扫描前校验 `/app/scan-tmp` 可用空间 ≥ 2 GB，结果文件 > 64 MB 拒绝解析，超时 10 分钟强杀整个进程组并清理临时目录。
+4. **队列、缓存与结果回写**：体检判定完成后（释放服务器锁后），按 `（摘要, 平台）` 入队 `mui_image_scans`：24 小时内有 `done` 结果直接命中缓存；已在 `queued` / `running` 不重复入队；上次 `failed` 在 1 小时内退避不重扫。全局并发上限 2（PostgreSQL advisory lock + 条件 UPDATE，SQLite 进程内锁），`running` 超过 15 分钟自动回收为 `failed`（「扫描超时或中断」），重启时将遗留 `running` 重置为 `queued`。扫描刚入队时 `image.vuln` 暂判 `unknown`（「镜像漏洞扫描中」），且不计入「超过三分之一未知 → 检查不完整」规则；扫描完成后，面板找出所有最新报告属于当前接入代际（`EnrollGeneration`）且包含该 `（摘要, 平台）` 的服务器，逐台加锁重新判定并事务回写 `mui_health_results`，同时自然推进 `reportVersion`（旧确认窗口收到 409）。
 
 **支持范围**
 
-- 支持公开仓库的镜像（Docker Hub、ghcr.io、quay.io 等）。
-- 私有镜像、本地构建没有摘要的镜像显示「未扫描」并说明原因。以后需要时可以在设置里加仓库凭据，本期不做。
-- Docker Hub 对匿名拉取有频率限制。去重和 24 小时缓存可以大幅减少拉取次数；设置里可选填 Docker Hub 账号来提高限额。账号密码加密保存，不在界面上回显。
+- 支持上述白名单内的公开仓库镜像；本地构建无 `RepoDigests`、摘要/平台异常或非白名单仓库记为 `unsupported` 并展示具体原因，不入队。
+- Docker Hub 对匿名拉取有频率限制。去重、24 小时缓存与 1 小时失败退避可大幅减少拉取次数；设置页可选填 Docker Hub 账号（建议使用只读访问令牌 Read-only Access Token），使用 `Store.Encrypt` 加密保存，GET 不回显密码，支持清除且全程记入审计日志（不含密码）。
 
-**结果展示**
+**结果展示与修复建议**
 
-- 每个容器显示：有修复版本的严重 / 高危漏洞数量，以及能修复这些漏洞的最低版本。例如「postgres:15.3 · 3 个有修复版本的高危漏洞，升级到 15.10 可修复」。
-- 展开后列出漏洞编号、所在软件包、当前版本、修复版本，漏洞编号链接到公开的漏洞详情页。
-- 没有修复版本的漏洞只显示数量，默认折叠。
-- 中、低危漏洞只显示数量。
+- 「镜像漏洞」小节按容器展示镜像名、平台、扫描状态与统计，例如「postgres:15.3 · 有修复版本：严重 0 · 高危 3」；存在扫描中镜像时前端每 10 秒自动轮询刷新，扫完或离开页面停止。
+- 展开后以响应式卡片表格展示有修复版本（`FixedVersion` 非空或 `Status == fixed`，按 `（漏洞 ID, 软件包, 当前版本）` 去重，最多保留 200 条并标注截断）的严重 / 高危明细：漏洞 ID、软件包、当前版本、修复版本。漏洞 ID 链接由前端严格按 `CVE-YYYY-N`（NVD）与 `GHSA-xxxx-xxxx-xxxx`（GitHub Advisories）格式自行拼接并附加 `rel="noopener noreferrer"`，不使用 Trivy 输出 URL。
+- 无修复版本的严重 / 高危只展示数量并默认折叠；中、低危只展示数量；页内同时展示漏洞库更新时间、是否过期及「Java 依赖未扫描」标注。
+- **修复建议**：不编造「升级到某个镜像版本即可修复」。若 B2-2 版本数据包含该软件同一大版本的最新小版本，提示「上游最新小版本为 X，升级镜像后请重新体检确认漏洞是否已修复」；否则提示「拉取该镜像的最新版本（`docker compose pull && docker compose up -d`），然后重新体检确认」。
 
 **检查项**
 
@@ -398,7 +398,7 @@ sing-box    1.12.9 × 10 台                1.12.4 × 1 台
 | B2-2 | 应用与容器（在线版本数据与跨机汇总）：`endoflife.date` 与 GitHub Releases（sing-box）在线拉取与 24 小时缓存（下发任务时后台预取、内置离线数据回退、设置开关与手动刷新）、`app.eol` 与 `app.patch_behind` 检查项、`patch.eol` 改用版本数据源、单机「软件版本」补全「上游最新」「支持状态」两列、服务器页的「软件版本」跨机汇总视图（sing-box 安全公告以后再做） | 否（只改面板） |
 | C | 忽略、基线确认、批量体检、设置项 | 否（只改面板） |
 | D（暂不做） | 一键修复：启用 unattended-upgrades、安装安全更新。SSH 配置的修改必须先用 `sshd -t` 校验，保留当前连接，并在超时未确认时自动回滚 | 是 |
-| E | 镜像漏洞扫描：`mui-trivy` 容器与漏洞库持久卷、面板内置 Trivy 客户端、扫描队列、按「摘要 + 架构」去重和缓存、`image.vuln` 检查项与结果展示、可选的 Docker Hub 账号 | 否（只改面板和部署；依赖 B2 上报的镜像摘要） |
+| E（已完成） | 镜像漏洞扫描：独立隔离 `mui-trivy` 容器（固定版本+摘要、独立 bridge 网络与 token 鉴权、漏洞库持久卷）、面板内置同版本 Trivy 客户端与构建前一致性校验、防 SSRF 仓库白名单与子进程环境隔离、扫描队列与「摘要 + 平台」24 小时缓存/1 小时失败退避/15 分钟超时回收、`image.vuln` 与 `image.scan_failed` 规则及按当前接入代际回写存储、前端「镜像漏洞」明细与 10 秒轮询、开关与加密保存的 Docker Hub 只读凭据 | 否（只改面板和部署；依赖 B2 上报的镜像摘要） |
 
 每个阶段的通用要求同 `docs/design/relay-health.md`：SQLite 和 PostgreSQL 都要支持；新代码放新文件；`go build ./...`、`go vet ./...`、`go test ./...`、`web` 下的 `npx tsc --noEmit` 和 `npm run build` 全部通过；Agent 改动的阶段要编译 Linux amd64 / arm64。检查项的判定规则要用 Debian 12、Ubuntu 24.04 和 Alpine 3.22 的真实命令输出写单测。
 
