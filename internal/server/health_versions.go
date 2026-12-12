@@ -316,18 +316,30 @@ func evaluateContainerExposure(c shared.HealthDockerContainer, facts shared.Heal
 				Kind:    containerExposurePublishedPortProxy,
 				Note:    best.Reach.Reason,
 			}
-		case dockerPortReachDockerUserCustom, dockerPortReachUncertain, dockerPortReachProxyUFWUncertain:
+		case dockerPortReachUserlandDisabled, dockerPortReachProxyUFWDenied:
+			// 4a (userland-proxy off, no host listener) or 4b (UFW denied).
+			return containerExposureInfo{
+				Exposed: false,
+				Kind:    containerExposurePublishedPortSafe,
+				Note:    best.Reach.Reason,
+			}
+		case dockerPortReachDockerUserCustom, dockerPortReachUncertain, dockerPortReachBackendUncertain, dockerPortReachProxyUFWUncertain:
 			return containerExposureInfo{
 				Exposed: true,
 				Kind:    containerExposurePublishedPortUncertain,
 				Note:    best.Reach.Reason + "，保守判定为对外开放",
 			}
 		default:
-			// 4a (userland-proxy off, no host listener) or 4b (UFW denied).
+			// Exhaustive fail-closed fallback: any future/unknown reach kind is
+			// conservatively treated as uncertain/exposed rather than safe.
+			reason := best.Reach.Reason
+			if reason == "" {
+				reason = "无法确认 Docker 端口暴露状态"
+			}
 			return containerExposureInfo{
-				Exposed: false,
-				Kind:    containerExposurePublishedPortSafe,
-				Note:    best.Reach.Reason,
+				Exposed: true,
+				Kind:    containerExposurePublishedPortUncertain,
+				Note:    reason + "，保守判定为对外开放",
 			}
 		}
 	}

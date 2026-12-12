@@ -1540,6 +1540,20 @@ func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
 			}
 		}
 		if fw := f.Docker.Firewall; fw != nil {
+			fw.FirewallBackend = strings.ToLower(shared.SanitizeHealthField(fw.FirewallBackend, 32))
+			fw.CmdlineFirewallBackend = strings.ToLower(shared.SanitizeHealthField(fw.CmdlineFirewallBackend, 32))
+			sanitizeVariant := func(v string) string {
+				switch strings.ToLower(strings.TrimSpace(v)) {
+				case "nf_tables":
+					return "nf_tables"
+				case "legacy":
+					return "legacy"
+				default:
+					return ""
+				}
+			}
+			fw.IPTablesVariant4 = sanitizeVariant(fw.IPTablesVariant4)
+			fw.IPTablesVariant6 = sanitizeVariant(fw.IPTablesVariant6)
 			if len(fw.DNAT) > 512 {
 				fw.DNAT = fw.DNAT[:512]
 				fw.DNATTruncated = true

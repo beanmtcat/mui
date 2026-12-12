@@ -18,6 +18,7 @@ const (
 	dockerPortReachDNATBypass
 	dockerPortReachDockerUserCustom
 	dockerPortReachUncertain
+	dockerPortReachBackendUncertain
 	dockerPortReachUserlandDisabled
 	dockerPortReachProxyUFWAllowed
 	dockerPortReachProxyUFWUncertain
@@ -25,24 +26,14 @@ const (
 )
 
 type dockerPortReach struct {
-	Exposed        bool
-	Uncertain      bool
-	Kind           dockerPortReachKind
-	Reason         string
-	ConfigMismatch bool
+	Exposed   bool
+	Uncertain bool
+	Kind      dockerPortReachKind
+	Reason    string
 }
 
 func (r dockerPortReach) bypassesUFW() bool {
 	return r.Kind == dockerPortReachDNATBypass || r.Kind == dockerPortReachLegacyBypass
-}
-
-func (r dockerPortReach) isCase4NonBypass() bool {
-	switch r.Kind {
-	case dockerPortReachUserlandDisabled, dockerPortReachProxyUFWAllowed, dockerPortReachProxyUFWUncertain, dockerPortReachProxyUFWDenied:
-		return true
-	default:
-		return false
-	}
 }
 
 func (r dockerPortReach) severityRank() int {
@@ -51,11 +42,18 @@ func (r dockerPortReach) severityRank() int {
 		return 4
 	case dockerPortReachProxyUFWAllowed:
 		return 3
-	case dockerPortReachDockerUserCustom, dockerPortReachUncertain, dockerPortReachProxyUFWUncertain:
+	case dockerPortReachDockerUserCustom, dockerPortReachUncertain, dockerPortReachBackendUncertain, dockerPortReachProxyUFWUncertain:
 		return 2
 	default:
 		return 1
 	}
+}
+
+func effectiveDockerFirewallBackend(fw *shared.HealthDockerFirewallFacts) string {
+	if s := strings.ToLower(strings.TrimSpace(fw.CmdlineFirewallBackend)); s != "" {
+		return s
+	}
+	return strings.ToLower(strings.TrimSpace(fw.FirewallBackend))
 }
 
 func effectiveDockerBool(cmdline, daemon *bool, def bool) bool {
@@ -202,17 +200,45 @@ func dockerPublishedPortFamilyPath(c shared.HealthDockerContainer, p shared.Heal
 
 	fw := facts.Docker.Firewall
 	configIPTables := effectiveDockerIPTables(fw, v6)
+	firewallBackend := effectiveDockerFirewallBackend(fw)
 
 	natChecked := fw.NATChecked4
 	filterChecked := fw.DockerUserChecked4
 	natErrKey, filterErrKey := "nat4", "filter4"
+	legacyPresent := fw.LegacyTablesPresent4
+	variant := fw.IPTablesVariant4
 	if v6 {
 		natChecked = fw.NATChecked6
 		filterChecked = fw.DockerUserChecked6
 		natErrKey, filterErrKey = "nat6", "filter6"
+		legacyPresent = fw.LegacyTablesPresent6
+		variant = fw.IPTablesVariant6
 	}
 
-	// Check live nat table DNAT rules for this port & address family.
+	// A. Effective firewall-backend is "nftables" while Docker iptables is enabled:
+	//    panel does not parse nft rules yet, so fail closed as BackendUncertain.
+	//    When effective iptables=false, backend is irrelevant and falls through to 4a/4b.
+	if configIPTables && firewallBackend == "nftables" {
+		return dockerPortReach{
+			Exposed:   false,
+			Uncertain: true,
+			Kind:      dockerPortReachBackendUncertain,
+			Reason:    "Docker 使用 nftables 防火墙后端，面板暂不解析 nft 规则，无法确认是否绕过 UFW",
+		}
+	}
+
+	// B. iptables-save warned that legacy tables are also present on this family:
+	//    Docker DNAT or DOCKER-USER rules may live in the other backend.
+	if configIPTables && legacyPresent {
+		return dockerPortReach{
+			Exposed:   false,
+			Uncertain: true,
+			Kind:      dockerPortReachBackendUncertain,
+			Reason:    "iptables-save 提示同时存在 legacy 表，Docker 规则可能在另一套后端中，无法确认是否绕过 UFW",
+		}
+	}
+
+	// C. Check live nat table DNAT rules for this port & address family (3a / 3b / 3c).
 	matchedDNAT := false
 	for _, d := range fw.DNAT {
 		if dnatMatchesPublishedPort(d, p, v6) {
@@ -296,27 +322,32 @@ func dockerPublishedPortFamilyPath(c shared.HealthDockerContainer, p shared.Heal
 		}
 	}
 
-	// 4. Verified from live nat table that no matching DNAT rule exists.
-	//    If config says Docker iptables is enabled for this family, actual rules
-	//    take precedence and we explicitly note the mismatch.
-	mismatch := configIPTables
-	appendMismatch := func(reason string) string {
-		if !mismatch {
-			return reason
+	// D. No matching DNAT in iptables-save, yet effective Docker config enables
+	//    iptables for this family -> never assume safe (backend mismatch or
+	//    non-iptables backend would silently hide live DNAT); fail closed as BackendUncertain.
+	if configIPTables {
+		variantLabel := strings.TrimSpace(variant)
+		if variantLabel == "" {
+			variantLabel = "未知后端"
 		}
-		return reason + "（配置开启 iptables 但 nat 表未见对应 DNAT，配置与实际规则不一致，以实际规则为准）"
+		return dockerPortReach{
+			Exposed:   false,
+			Uncertain: true,
+			Kind:      dockerPortReachBackendUncertain,
+			Reason:    fmt.Sprintf("配置开启 Docker iptables，但 iptables-save（%s）中未见该端口的 DNAT；可能是 iptables legacy/nft 后端不一致或 Docker 使用其他防火墙后端，无法确认是否绕过 UFW", variantLabel),
+		}
 	}
 
+	// 4. Effective iptables is explicitly disabled and live nat table has no matching DNAT.
 	// 4a. userland-proxy disabled -> no host listener unless cross-check finds one.
 	if !effectiveDockerUserlandProxy(fw) {
 		hasHostListener, verifiable := hostHasNonLoopbackListenerForDockerPort(p, v6, facts)
 		if verifiable && !hasHostListener {
 			return dockerPortReach{
-				Exposed:        false,
-				Uncertain:      false,
-				Kind:           dockerPortReachUserlandDisabled,
-				Reason:         appendMismatch("Docker 已关闭 iptables 与 userland-proxy，宿主机未监听该端口"),
-				ConfigMismatch: mismatch,
+				Exposed:   false,
+				Uncertain: false,
+				Kind:      dockerPortReachUserlandDisabled,
+				Reason:    "Docker 已关闭 iptables 与 userland-proxy，宿主机未监听该端口",
 			}
 		}
 	}
@@ -351,28 +382,25 @@ func dockerPublishedPortFamilyPath(c shared.HealthDockerContainer, p shared.Heal
 	exposed, hostReason, uncertain := analyzeHostListenerPublicReach(lp, facts, server)
 	if exposed {
 		return dockerPortReach{
-			Exposed:        true,
-			Uncertain:      false,
-			Kind:           dockerPortReachProxyUFWAllowed,
-			Reason:         appendMismatch("Docker 未直接写 iptables，端口经 docker-proxy 受 UFW 约束；" + hostReason),
-			ConfigMismatch: mismatch,
+			Exposed:   true,
+			Uncertain: false,
+			Kind:      dockerPortReachProxyUFWAllowed,
+			Reason:    "Docker 未直接写 iptables，端口经 docker-proxy 受 UFW 约束；" + hostReason,
 		}
 	}
 	if len(uncertain) > 0 {
 		return dockerPortReach{
-			Exposed:        false,
-			Uncertain:      true,
-			Kind:           dockerPortReachProxyUFWUncertain,
-			Reason:         appendMismatch("Docker 未直接写 iptables，端口经 docker-proxy 受 UFW 约束，但无法确认 UFW 是否放行（" + strings.Join(uncertain, "；") + "）"),
-			ConfigMismatch: mismatch,
+			Exposed:   false,
+			Uncertain: true,
+			Kind:      dockerPortReachProxyUFWUncertain,
+			Reason:    "Docker 未直接写 iptables，端口经 docker-proxy 受 UFW 约束，但无法确认 UFW 是否放行（" + strings.Join(uncertain, "；") + "）",
 		}
 	}
 	return dockerPortReach{
-		Exposed:        false,
-		Uncertain:      false,
-		Kind:           dockerPortReachProxyUFWDenied,
-		Reason:         appendMismatch("Docker 未直接写 iptables，UFW 已拒绝该端口的公网访问"),
-		ConfigMismatch: mismatch,
+		Exposed:   false,
+		Uncertain: false,
+		Kind:      dockerPortReachProxyUFWDenied,
+		Reason:    "Docker 未直接写 iptables，UFW 已拒绝该端口的公网访问",
 	}
 }
 
@@ -394,7 +422,6 @@ func mergeFamilyDockerPortReaches(r4, r6 dockerPortReach) dockerPortReach {
 	if r6.severityRank() > r4.severityRank() {
 		winner = r6
 	}
-	winner.ConfigMismatch = r4.ConfigMismatch || r6.ConfigMismatch
 	if r4.Kind == r6.Kind && r4.Reason == r6.Reason {
 		return winner
 	}
@@ -494,11 +521,9 @@ func evaluateMergedContainerPorts(c shared.HealthDockerContainer, facts shared.H
 		}
 		if next.severityRank() > cur.severityRank() {
 			cp := next
-			cp.ConfigMismatch = cur.ConfigMismatch || next.ConfigMismatch
 			return &cp
 		}
 		cp := *cur
-		cp.ConfigMismatch = cur.ConfigMismatch || next.ConfigMismatch
 		return &cp
 	}
 

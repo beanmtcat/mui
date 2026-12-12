@@ -106,13 +106,18 @@
 
 **Docker 发布端口暴露判定规则**（`net.risky_service`、`net.docker_bypass`、`image.vuln`、`app.patch_behind`、`app.eol` 统一复用 `dockerPublishedPortPath`）：
 
-- Agent（`0.6.39+`）在只读 `health.scan` 中额外采集 `dockerd` 启动参数（仅解析 `--iptables`、`--ip6tables`、`--userland-proxy`、`--config-file`）、`daemon.json`（仅解析上述三键）以及只读 `iptables-save` / `ip6tables-save` 的 `nat` 表 `DOCKER` 链 `DNAT` 与 `filter` 表 `DOCKER-USER` 链规则。
-- 对每个非回环已发布端口按地址族（`0.0.0.0` 为 IPv4、`[::]` 为 IPv6）分别判定：
+- Agent（`0.6.39+` / `0.6.40+`）在只读 `health.scan` 中额外采集 `dockerd` 启动参数（仅解析 `--iptables`、`--ip6tables`、`--userland-proxy`、`--firewall-backend`、`--config-file`）、`daemon.json`（仅解析上述四键）以及只读 `iptables-save` / `ip6tables-save` 的版本后端标识（`--version` 中的 `nf_tables` / `legacy`）、`legacy tables present` 警告注释行、`nat` 表 `DOCKER` 链 `DNAT` 与 `filter` 表 `DOCKER-USER` 链规则；绝不运行 `iptables-legacy-save` 或 `nft` 命令。
+- 对每个非回环已发布端口按地址族（`0.0.0.0` 为 IPv4、`[::]` 为 IPv6）分别判定（配置优先级：启动参数 > `daemon.json` > 默认 `true`，IPv6 同时要求 `ip6tables` 生效）：
   1. **旧 Agent**（未上报 `Firewall` 事实）：维持原判定（视为绕过 UFW），并在 `Actual` 末尾提示升级 Agent 到 `0.6.39` 后可确认是否真的绕过 UFW。
-  2. **配置与实际规则核对**：生效优先级为启动参数 > `daemon.json` > 默认 `true`（IPv6 同时要求 `ip6tables` 生效），并以对应地址族 `nat` 表的实际 `DNAT` 规则为准；配置为开启但未找到对应 `DNAT` 时以实际规则为准并在原因中注明「配置与实际规则不一致」。
+  2. **防火墙后端与 legacy 警告识别**（当有效 `iptables` 为开启时）：
+     - 若有效 `firewall-backend` 为 `nftables`，直接判为无法确认（`BackendUncertain`：面板暂不解析 nft 规则）；
+     - 若该地址族的 `iptables-save` / `ip6tables-save` 输出包含 `legacy tables present` 警告注释行，无论当前后端中是否找到 `DNAT`，均判为无法确认（`BackendUncertain`：Docker 规则或 `DOCKER-USER` 可能位于另一套后端中）。
+     - 若有效 `iptables` 为 `false`，后端与 legacy 警告无关，直接继续按第 4 步核查。
   3. **存在匹配 `DNAT`**：若 `DOCKER-USER` 为空或仅有一条无条件 `RETURN`，判为绕过 UFW（暴露）；若 `DOCKER-USER` 存在其他自定义规则（如 `ufw-docker` 或手工限制规则）或 `nat`/`filter` 采集失败/截断，判为无法确认（`net.docker_bypass` 降为**提示**，`net.risky_service` 归入覆盖限制而不判**高**，`image.vuln`/`app.patch_behind`/`app.eol` 保守按对外开放处理且不提示「绕过 UFW」）。
-  4. **确认无匹配 `DNAT`**：若 `userland-proxy` 已关闭且 `HealthExposureFacts.Listeners` 中确无该端口非回环监听，判为未监听（不开放）；否则端口经 `docker-proxy` 在宿主机 `INPUT` 链监听并受 UFW 约束，直接复用 `analyzeHostListenerPublicReach` 按 UFW 规则判定放行、拒绝或不确定，且不再计入 `net.docker_bypass`（在 `Actual` 中补充统计说明）。
-- **双栈合并与云安全组说明**：同一容器、同一服务（宿主机端口、容器端口与协议相同）的 `0.0.0.0` 与 `[::]` 绑定合并为一项展示（如 `0.0.0.0 / [::]:3306/tcp`），地址族结论不同时取更严重者并分别说明原因。**云安全组在机器外部，无法检测；如果由安全组拦截，请用「忽略」并写明原因。**
+  4. **未找到匹配 `DNAT`**：
+     - 若有效配置开启该地址族的 `iptables`（`configIPTables=true`），但 `iptables-save` 中未见该端口的 `DNAT`：不再误判为安全，直接判为无法确认（`BackendUncertain`：可能是 `iptables-legacy` / `iptables-nft` 后端不一致或 Docker 使用其他防火墙后端），并给出 `iptables-save --version`、`iptables-legacy-save`、`nft list ruleset` 核查命令；该兜底规则同样覆盖未上报后端字段的 `0.6.39` Agent。
+     - 仅当有效 `iptables` 为 `false` 且 `nat` 表完整确认无 `DNAT` 时，才进入宿主机路径：若 `userland-proxy` 已关闭且 `HealthExposureFacts.Listeners` 中确无该端口非回环监听，判为未监听（不开放）；否则端口经 `docker-proxy` 在宿主机 `INPUT` 链监听并受 UFW 约束，直接复用 `analyzeHostListenerPublicReach` 按 UFW 规则判定放行、拒绝或不确定，且不再计入 `net.docker_bypass`（在 `Actual` 中补充统计说明）。
+- **双栈合并、已知限制与云安全组说明**：同一容器、同一服务（宿主机端口、容器端口与协议相同）的 `0.0.0.0` 与 `[::]` 绑定合并为一项展示（如 `0.0.0.0 / [::]:3306/tcp`），地址族结论不同时取更严重者并分别说明原因。**已知限制**：Agent 不解析 `nft` 规则，也不会读取另一套 `iptables` 后端（如 `iptables-legacy-save`）的规则；遇到上述后端差异时统一降为无法确认，由管理员人工核对后决定是否修复或忽略。**云安全组在机器外部，无法检测；如果由安全组拦截，请用「忽略」并写明原因。**
 
 可疑监听端口已由入侵告警负责，这里不重复检查；体检报告里只附一个链接，跳到入侵告警标签页。
 

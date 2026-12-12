@@ -347,8 +347,8 @@ func TestDockerPublishedPortFirewallEvaluation_AllScenarios(t *testing.T) {
 	})
 
 	// Scenario 7: Config says iptables=true, but live nat table has NO matching DNAT ->
-	// actual rules win, Reason notes "配置与实际规则不一致".
-	t.Run("7_config_true_but_no_dnat_mismatch", func(t *testing.T) {
+	// fail closed as BackendUncertain (possible legacy/nft backend mismatch or non-iptables backend).
+	t.Run("7_config_true_but_no_dnat_backend_uncertain", func(t *testing.T) {
 		facts := shared.HealthFacts{
 			Exposure: activeDenyUFW(),
 			Docker: &shared.HealthDockerFacts{
@@ -360,29 +360,36 @@ func TestDockerPublishedPortFirewallEvaluation_AllScenarios(t *testing.T) {
 					Checked:            true,
 					DaemonConfigRead:   true,
 					IPTables:           boolPtrVal(true),
+					IPTablesVariant4:   "nf_tables",
 					NATChecked4:        true,
 					NATChecked6:        true,
 					DockerUserChecked4: true,
 					DockerUserChecked6: true,
-					DNAT:               nil, // No DNAT rule actually exists!
+					DNAT:               nil, // No DNAT rule seen in iptables-save!
 				},
 			},
 		}
 		ctx := makeImageCtx(srvUFW, testDigestA)
 
 		risky := evalNetRiskyService(facts, ctx)
-		if risky.Status != shared.HealthStatusPass || !strings.Contains(risky.Actual, "配置与实际规则不一致") {
-			t.Fatalf("risky want pass noting config/rule mismatch, got %+v", risky)
+		if risky.Status != shared.HealthStatusUnknown || !strings.Contains(risky.Actual, "iptables-save（nf_tables）中未见该端口的 DNAT") {
+			t.Fatalf("risky want unknown with BackendUncertain reason, got %+v", risky)
+		}
+		if risky.Remediation == nil || !strings.Contains(risky.Remediation.Debian, "iptables-legacy-save") || !strings.Contains(risky.Remediation.Debian, "nft list ruleset") {
+			t.Fatalf("risky missing BackendUncertain remediation: %+v", risky.Remediation)
 		}
 
 		bypass := evalNetDockerBypass(facts, ctx)
-		if bypass.Status != shared.HealthStatusPass || !strings.Contains(bypass.Actual, "配置与实际规则不一致") {
-			t.Fatalf("bypass want pass noting config/rule mismatch, got %+v", bypass)
+		if bypass.Status != shared.HealthStatusFail || bypass.Severity != shared.HealthSeverityInfo || !strings.Contains(bypass.Actual, "无法确认") {
+			t.Fatalf("bypass want fail/info on BackendUncertain, got %+v", bypass)
+		}
+		if bypass.Remediation == nil || !strings.Contains(bypass.Remediation.Debian, "iptables-legacy-save") || !strings.Contains(bypass.Remediation.Debian, "忽略") {
+			t.Fatalf("bypass missing BackendUncertain remediation: %+v", bypass.Remediation)
 		}
 
 		iv := evalImageVuln(facts, ctx)
-		if iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityMedium || !strings.Contains(iv.Actual, "配置与实际规则不一致") {
-			t.Fatalf("image.vuln want fail/medium noting config/rule mismatch, got %s/%s actual=%q", iv.Status, iv.Severity, iv.Actual)
+		if iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityHigh || !strings.Contains(iv.Actual, "无法确认是否绕过 UFW") || strings.Contains(iv.Actual, "会绕过 UFW 规则") {
+			t.Fatalf("image.vuln want conservative fail/high without bypass claim, got %s/%s actual=%q", iv.Status, iv.Severity, iv.Actual)
 		}
 	})
 
@@ -594,6 +601,356 @@ func TestDockerPublishedPortFirewallEvaluation_AllScenarios(t *testing.T) {
 	})
 }
 
+func TestDockerPublishedPortBackendUncertainAndLegacyCases(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	srvUFW := shared.Server{ID: "srv-hk6", FirewallMode: "ufw"}
+
+	makeImageCtx := func(digests ...string) healthEvalContext {
+		scans := map[imageScanKey]storedImageScan{}
+		for _, d := range digests {
+			scans[imageScanKey{Digest: d, Platform: "linux/amd64"}] = storedImageScan{
+				Digest:     d,
+				Platform:   "linux/amd64",
+				Status:     shared.ImageScanStatusDone,
+				FinishedAt: now,
+				Result: &shared.HealthImageScanResult{
+					CriticalFixable: 1,
+					Total:           1,
+					JavaDBSkipped:   true,
+				},
+			}
+		}
+		return healthEvalContext{
+			Server:           srvUFW,
+			Now:              now,
+			TrivyConfigured:  true,
+			ImageScanEnabled: true,
+			VersionData:      buildVersionDataSnapshot(nil, loadBuiltinVersionData()),
+			ImageScans:       scans,
+		}
+	}
+
+	makeMySQL := func(ports ...shared.HealthDockerPort) shared.HealthDockerContainer {
+		return shared.HealthDockerContainer{
+			ID:          "cid-mysql",
+			Name:        "mysql",
+			Image:       "mysql:8.0.36",
+			RepoDigests: []string{"mysql@" + testDigestA},
+			ImageOS:     "linux",
+			ImageArch:   "amd64",
+			NetworkMode: "bridge",
+			Ports:       ports,
+		}
+	}
+
+	denyUFW := func() *shared.HealthExposureFacts {
+		return &shared.HealthExposureFacts{
+			UFWInstalled:       true,
+			UFWStatus:          "active",
+			UFWDefaultIncoming: "deny",
+			ListenersChecked:   true,
+			Listeners: []shared.IDSListenPort{
+				{Proto: "tcp", Address: "0.0.0.0", Port: 3306, Process: "docker-proxy"},
+				{Proto: "tcp6", Address: "::", Port: 3306, Process: "docker-proxy"},
+			},
+		}
+	}
+
+	// 1. Default iptables (nil -> true), nat checked, no DNAT, UFW denies 3306 (also covers 0.6.39 Agent with empty variant):
+	//    -> BackendUncertain: risky=unknown (with reason + remediation), docker_bypass=fail/info, image.vuln=fail/high.
+	t.Run("1_default_iptables_no_dnat_becomes_backend_uncertain", func(t *testing.T) {
+		facts := shared.HealthFacts{
+			Exposure: denyUFW(),
+			Docker: &shared.HealthDockerFacts{
+				DockerPresent: true,
+				Containers:    []shared.HealthDockerContainer{makeMySQL(shared.HealthDockerPort{HostIP: "0.0.0.0", HostPort: 3306, ContainerPort: 3306, Proto: "tcp"})},
+				Firewall: &shared.HealthDockerFirewallFacts{
+					Checked:            true,
+					DaemonConfigRead:   true,
+					IPTables:           nil, // default true, and empty variant like 0.6.39 Agent
+					NATChecked4:        true,
+					NATChecked6:        true,
+					DockerUserChecked4: true,
+					DockerUserChecked6: true,
+				},
+			},
+		}
+		ctx := makeImageCtx(testDigestA)
+
+		risky := evalNetRiskyService(facts, ctx)
+		if risky.Status != shared.HealthStatusUnknown || !strings.Contains(risky.Actual, "未知后端") || !strings.Contains(risky.Actual, "未见该端口的 DNAT") {
+			t.Fatalf("risky want unknown with 未知后端 reason, got %+v", risky)
+		}
+		if risky.Remediation == nil || !strings.Contains(risky.Remediation.Debian, "iptables-legacy-save") {
+			t.Fatalf("risky missing remediation: %+v", risky.Remediation)
+		}
+
+		bypass := evalNetDockerBypass(facts, ctx)
+		if bypass.Status != shared.HealthStatusFail || bypass.Severity != shared.HealthSeverityInfo || !strings.Contains(bypass.Actual, "未知后端") {
+			t.Fatalf("bypass want fail/info with 未知后端 reason, got %+v", bypass)
+		}
+		if bypass.Remediation == nil || !strings.Contains(bypass.Remediation.Debian, "nft list ruleset") {
+			t.Fatalf("bypass missing remediation: %+v", bypass.Remediation)
+		}
+
+		iv := evalImageVuln(facts, ctx)
+		if iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityHigh {
+			t.Fatalf("image.vuln want fail/high (conservative exposed), got %s/%s", iv.Status, iv.Severity)
+		}
+	})
+
+	// 2. mmcat-hk-6 regression: "iptables": false, no DNAT, UFW active default deny -> NOT exposed.
+	t.Run("2_iptables_false_mmcat_hk6_regression_remains_safe", func(t *testing.T) {
+		facts := shared.HealthFacts{
+			Exposure: denyUFW(),
+			Docker: &shared.HealthDockerFacts{
+				DockerPresent: true,
+				Containers: []shared.HealthDockerContainer{
+					makeMySQL(
+						shared.HealthDockerPort{HostIP: "0.0.0.0", HostPort: 3306, ContainerPort: 3306, Proto: "tcp"},
+						shared.HealthDockerPort{HostIP: "::", HostPort: 3306, ContainerPort: 3306, Proto: "tcp"},
+					),
+				},
+				Firewall: &shared.HealthDockerFirewallFacts{
+					Checked:              true,
+					DaemonConfigRead:     true,
+					IPTables:             boolPtrVal(false),
+					IPTablesVariant4:     "nf_tables",
+					IPTablesVariant6:     "nf_tables",
+					LegacyTablesPresent4: true, // Even if unrelated legacy tables exist, iptables=false still uses 4b!
+					NATChecked4:          true,
+					NATChecked6:          true,
+					DockerUserChecked4:   true,
+					DockerUserChecked6:   true,
+				},
+			},
+		}
+		ctx := makeImageCtx(testDigestA)
+
+		if risky := evalNetRiskyService(facts, ctx); risky.Status != shared.HealthStatusPass {
+			t.Fatalf("mmcat-hk-6 regression: risky want pass, got %+v", risky)
+		}
+		if bypass := evalNetDockerBypass(facts, ctx); bypass.Status != shared.HealthStatusPass || !strings.Contains(bypass.Actual, "经 docker-proxy 受 UFW 约束") {
+			t.Fatalf("mmcat-hk-6 regression: bypass want pass with docker-proxy note, got %+v", bypass)
+		}
+		if iv := evalImageVuln(facts, ctx); iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityMedium {
+			t.Fatalf("mmcat-hk-6 regression: image.vuln want fail/medium, got %s/%s", iv.Status, iv.Severity)
+		}
+	})
+
+	// 3. "iptables": false AND "firewall-backend": "nftables" -> backend irrelevant when iptables=false, follows 4b -> NOT exposed.
+	t.Run("3_iptables_false_with_nftables_backend_still_safe", func(t *testing.T) {
+		facts := shared.HealthFacts{
+			Exposure: denyUFW(),
+			Docker: &shared.HealthDockerFacts{
+				DockerPresent: true,
+				Containers:    []shared.HealthDockerContainer{makeMySQL(shared.HealthDockerPort{HostIP: "0.0.0.0", HostPort: 3306, ContainerPort: 3306, Proto: "tcp"})},
+				Firewall: &shared.HealthDockerFirewallFacts{
+					Checked:            true,
+					DaemonConfigRead:   true,
+					IPTables:           boolPtrVal(false),
+					FirewallBackend:    "nftables",
+					NATChecked4:        true,
+					NATChecked6:        true,
+					DockerUserChecked4: true,
+					DockerUserChecked6: true,
+				},
+			},
+		}
+		ctx := makeImageCtx(testDigestA)
+
+		if risky := evalNetRiskyService(facts, ctx); risky.Status != shared.HealthStatusPass {
+			t.Fatalf("risky want pass, got %+v", risky)
+		}
+		if bypass := evalNetDockerBypass(facts, ctx); bypass.Status != shared.HealthStatusPass {
+			t.Fatalf("bypass want pass, got %+v", bypass)
+		}
+		if iv := evalImageVuln(facts, ctx); iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityMedium {
+			t.Fatalf("image.vuln want fail/medium, got %s/%s", iv.Status, iv.Severity)
+		}
+	})
+
+	// 4. "firewall-backend": "nftables" with default iptables -> BackendUncertain.
+	t.Run("4_firewall_backend_nftables_default_iptables_uncertain", func(t *testing.T) {
+		facts := shared.HealthFacts{
+			Exposure: denyUFW(),
+			Docker: &shared.HealthDockerFacts{
+				DockerPresent: true,
+				Containers:    []shared.HealthDockerContainer{makeMySQL(shared.HealthDockerPort{HostIP: "0.0.0.0", HostPort: 3306, ContainerPort: 3306, Proto: "tcp"})},
+				Firewall: &shared.HealthDockerFirewallFacts{
+					Checked:            true,
+					DaemonConfigRead:   true,
+					FirewallBackend:    "nftables",
+					NATChecked4:        true,
+					NATChecked6:        true,
+					DockerUserChecked4: true,
+					DockerUserChecked6: true,
+				},
+			},
+		}
+		ctx := makeImageCtx(testDigestA)
+
+		risky := evalNetRiskyService(facts, ctx)
+		if risky.Status != shared.HealthStatusUnknown || !strings.Contains(risky.Actual, "Docker 使用 nftables 防火墙后端") {
+			t.Fatalf("risky want unknown with nftables reason, got %+v", risky)
+		}
+		bypass := evalNetDockerBypass(facts, ctx)
+		if bypass.Status != shared.HealthStatusFail || bypass.Severity != shared.HealthSeverityInfo || !strings.Contains(bypass.Actual, "nftables 防火墙后端") {
+			t.Fatalf("bypass want fail/info with nftables reason, got %+v", bypass)
+		}
+		iv := evalImageVuln(facts, ctx)
+		if iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityHigh || !strings.Contains(iv.Actual, "nftables 防火墙后端") {
+			t.Fatalf("image.vuln want fail/high with nftables reason, got %s/%s actual=%q", iv.Status, iv.Severity, iv.Actual)
+		}
+	})
+
+	// 5. cmdline --firewall-backend=iptables overrides daemon.json nftables -> normal DNAT evaluation (3a bypass).
+	t.Run("5_cmdline_iptables_overrides_daemon_nftables", func(t *testing.T) {
+		facts := shared.HealthFacts{
+			Exposure: denyUFW(),
+			Docker: &shared.HealthDockerFacts{
+				DockerPresent: true,
+				Containers:    []shared.HealthDockerContainer{makeMySQL(shared.HealthDockerPort{HostIP: "0.0.0.0", HostPort: 3306, ContainerPort: 3306, Proto: "tcp"})},
+				Firewall: &shared.HealthDockerFirewallFacts{
+					Checked:                true,
+					DaemonConfigRead:       true,
+					FirewallBackend:        "nftables",
+					CmdlineFirewallBackend: "iptables",
+					NATChecked4:            true,
+					NATChecked6:            true,
+					DockerUserChecked4:     true,
+					DockerUserChecked6:     true,
+					DNAT: []shared.HealthDockerDNAT{
+						{V6: false, Proto: "tcp", HostPort: 3306, ToAddr: "172.17.0.2", ToPort: 3306},
+					},
+					DockerUserRules: []shared.HealthDockerUserRule{
+						{V6: false, Raw: "-A DOCKER-USER -j RETURN", Target: "RETURN"},
+					},
+				},
+			},
+		}
+		ctx := makeImageCtx(testDigestA)
+
+		if risky := evalNetRiskyService(facts, ctx); risky.Status != shared.HealthStatusFail || risky.Severity != shared.HealthSeverityHigh {
+			t.Fatalf("risky want fail/high, got %+v", risky)
+		}
+		if bypass := evalNetDockerBypass(facts, ctx); bypass.Status != shared.HealthStatusFail || bypass.Severity != shared.HealthSeverityMedium {
+			t.Fatalf("bypass want fail/medium, got %+v", bypass)
+		}
+		if iv := evalImageVuln(facts, ctx); iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityHigh || !strings.Contains(iv.Actual, "绕过 UFW") {
+			t.Fatalf("image.vuln want fail/high with 绕过 UFW, got %s/%s actual=%q", iv.Status, iv.Severity, iv.Actual)
+		}
+	})
+
+	// 6. LegacyTablesPresent4=true even WITH matching v4 DNAT -> BackendUncertain, NOT 3a bypass
+	//    (DOCKER-USER rules may live in the other backend).
+	t.Run("6_legacy_tables_present_4_overrides_dnat_to_backend_uncertain", func(t *testing.T) {
+		facts := shared.HealthFacts{
+			Exposure: denyUFW(),
+			Docker: &shared.HealthDockerFacts{
+				DockerPresent: true,
+				Containers:    []shared.HealthDockerContainer{makeMySQL(shared.HealthDockerPort{HostIP: "0.0.0.0", HostPort: 3306, ContainerPort: 3306, Proto: "tcp"})},
+				Firewall: &shared.HealthDockerFirewallFacts{
+					Checked:              true,
+					DaemonConfigRead:     true,
+					IPTablesVariant4:     "nf_tables",
+					LegacyTablesPresent4: true,
+					NATChecked4:          true,
+					NATChecked6:          true,
+					DockerUserChecked4:   true,
+					DockerUserChecked6:   true,
+					DNAT: []shared.HealthDockerDNAT{
+						{V6: false, Proto: "tcp", HostPort: 3306, ToAddr: "172.17.0.2", ToPort: 3306},
+					},
+					DockerUserRules: []shared.HealthDockerUserRule{
+						{V6: false, Raw: "-A DOCKER-USER -j RETURN", Target: "RETURN"},
+					},
+				},
+			},
+		}
+		ctx := makeImageCtx(testDigestA)
+
+		risky := evalNetRiskyService(facts, ctx)
+		if risky.Status != shared.HealthStatusUnknown || !strings.Contains(risky.Actual, "同时存在 legacy 表") {
+			t.Fatalf("risky want unknown (not 3a high fail) when LegacyTablesPresent4=true, got %+v", risky)
+		}
+		bypass := evalNetDockerBypass(facts, ctx)
+		if bypass.Status != shared.HealthStatusFail || bypass.Severity != shared.HealthSeverityInfo || !strings.Contains(bypass.Actual, "同时存在 legacy 表") {
+			t.Fatalf("bypass want fail/info when LegacyTablesPresent4=true, got %+v", bypass)
+		}
+		iv := evalImageVuln(facts, ctx)
+		if iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityHigh || !strings.Contains(iv.Actual, "同时存在 legacy 表") || strings.Contains(iv.Actual, "会绕过 UFW 规则") {
+			t.Fatalf("image.vuln want conservative fail/high without bypass claim, got %s/%s actual=%q", iv.Status, iv.Severity, iv.Actual)
+		}
+	})
+
+	// 7. Only LegacyTablesPresent6=true: v4 follows normal DNAT logic, v6 is BackendUncertain;
+	//    merged dual-stack item explains both IPv4 and IPv6 separately.
+	t.Run("7_only_legacy_tables_present_6_separate_and_merged", func(t *testing.T) {
+		fw := &shared.HealthDockerFirewallFacts{
+			Checked:              true,
+			DaemonConfigRead:     true,
+			IPTablesVariant4:     "nf_tables",
+			IPTablesVariant6:     "nf_tables",
+			LegacyTablesPresent4: false,
+			LegacyTablesPresent6: true,
+			NATChecked4:          true,
+			NATChecked6:          true,
+			DockerUserChecked4:   true,
+			DockerUserChecked6:   true,
+			DNAT: []shared.HealthDockerDNAT{
+				{V6: false, Proto: "tcp", HostPort: 3306, ToAddr: "172.17.0.2", ToPort: 3306},
+			},
+			DockerUserRules: []shared.HealthDockerUserRule{
+				{V6: false, Raw: "-A DOCKER-USER -j RETURN", Target: "RETURN"},
+			},
+		}
+
+		// Part A: Dual-stack merged container -> v4 bypasses (more severe), Reason explains both IPv4 and IPv6.
+		cDual := makeMySQL(
+			shared.HealthDockerPort{HostIP: "0.0.0.0", HostPort: 3306, ContainerPort: 3306, Proto: "tcp"},
+			shared.HealthDockerPort{HostIP: "::", HostPort: 3306, ContainerPort: 3306, Proto: "tcp"},
+		)
+		factsDual := shared.HealthFacts{
+			Exposure: denyUFW(),
+			Docker:   &shared.HealthDockerFacts{DockerPresent: true, Containers: []shared.HealthDockerContainer{cDual}, Firewall: fw},
+		}
+		ctxDual := makeImageCtx(testDigestA)
+
+		riskyDual := evalNetRiskyService(factsDual, ctxDual)
+		if riskyDual.Status != shared.HealthStatusFail || riskyDual.Severity != shared.HealthSeverityHigh ||
+			!strings.Contains(riskyDual.Summary, "共 1 项") ||
+			!strings.Contains(riskyDual.Actual, "IPv4：") || !strings.Contains(riskyDual.Actual, "IPv6：iptables-save 提示同时存在 legacy 表") {
+			t.Fatalf("dual-stack merged risky unexpected: summary=%q actual=%q", riskyDual.Summary, riskyDual.Actual)
+		}
+		bypassDual := evalNetDockerBypass(factsDual, ctxDual)
+		if bypassDual.Status != shared.HealthStatusFail || bypassDual.Severity != shared.HealthSeverityMedium ||
+			!strings.Contains(bypassDual.Actual, "IPv4：") || !strings.Contains(bypassDual.Actual, "IPv6：iptables-save 提示同时存在 legacy 表") {
+			t.Fatalf("dual-stack merged bypass unexpected: summary=%q actual=%q", bypassDual.Summary, bypassDual.Actual)
+		}
+		ivDual := evalImageVuln(factsDual, ctxDual)
+		if ivDual.Status != shared.HealthStatusFail || ivDual.Severity != shared.HealthSeverityHigh {
+			t.Fatalf("dual-stack image.vuln want fail/high, got %s/%s", ivDual.Status, ivDual.Severity)
+		}
+
+		// Part B: v6-only container alone -> BackendUncertain across all 3 checks.
+		cV6Only := makeMySQL(shared.HealthDockerPort{HostIP: "::", HostPort: 3306, ContainerPort: 3306, Proto: "tcp"})
+		factsV6 := shared.HealthFacts{
+			Exposure: denyUFW(),
+			Docker:   &shared.HealthDockerFacts{DockerPresent: true, Containers: []shared.HealthDockerContainer{cV6Only}, Firewall: fw},
+		}
+		if riskyV6 := evalNetRiskyService(factsV6, ctxDual); riskyV6.Status != shared.HealthStatusUnknown || !strings.Contains(riskyV6.Actual, "同时存在 legacy 表") {
+			t.Fatalf("v6-only risky want unknown, got %+v", riskyV6)
+		}
+		if bypassV6 := evalNetDockerBypass(factsV6, ctxDual); bypassV6.Status != shared.HealthStatusFail || bypassV6.Severity != shared.HealthSeverityInfo {
+			t.Fatalf("v6-only bypass want fail/info, got %+v", bypassV6)
+		}
+		if ivV6 := evalImageVuln(factsV6, ctxDual); ivV6.Status != shared.HealthStatusFail || ivV6.Severity != shared.HealthSeverityHigh {
+			t.Fatalf("v6-only image.vuln want fail/high, got %s/%s", ivV6.Status, ivV6.Severity)
+		}
+	})
+}
+
 func TestSanitizeIncomingHealthFacts_DockerFirewall(t *testing.T) {
 	dnats := make([]shared.HealthDockerDNAT, 600)
 	for i := range dnats {
@@ -617,14 +974,24 @@ func TestSanitizeIncomingHealthFacts_DockerFirewall(t *testing.T) {
 		Docker: &shared.HealthDockerFacts{
 			DockerPresent: true,
 			Firewall: &shared.HealthDockerFirewallFacts{
-				Checked:         true,
-				DNAT:            dnats,
-				DockerUserRules: userRules,
+				Checked:                true,
+				FirewallBackend:        "NFTABLES\x1b[31m" + strings.Repeat("Z", 40),
+				CmdlineFirewallBackend: "IPTABLES\n",
+				IPTablesVariant4:       "nf_tables",
+				IPTablesVariant6:       "bogus-variant",
+				DNAT:                   dnats,
+				DockerUserRules:        userRules,
 			},
 		},
 	}
 	sanitizeIncomingHealthFacts(&f)
 	fw := f.Docker.Firewall
+	if len([]rune(fw.FirewallBackend)) != 32 || fw.FirewallBackend != strings.ToLower(fw.FirewallBackend) || strings.Contains(fw.FirewallBackend, "\x1b") {
+		t.Fatalf("unexpected sanitized FirewallBackend: %q", fw.FirewallBackend)
+	}
+	if fw.CmdlineFirewallBackend != "iptables" || fw.IPTablesVariant4 != "nf_tables" || fw.IPTablesVariant6 != "" {
+		t.Fatalf("unexpected sanitized backend/variants: %+v", fw)
+	}
 	if !fw.DNATTruncated || len(fw.DNAT) != 512 {
 		t.Fatalf("expected DNAT truncated to 512, got len=%d trunc=%v", len(fw.DNAT), fw.DNATTruncated)
 	}

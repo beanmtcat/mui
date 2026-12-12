@@ -978,12 +978,20 @@ type dockerPortFamilyKey struct {
 }
 
 type dockerRiskyEvalSummary struct {
-	Exposed          []riskyExposureFinding
-	Uncertain        []string
-	CoveredHostPorts map[dockerPortFamilyKey]bool
-	SafeCount        int
-	HasLegacy        bool
-	ConfigMismatches []string
+	Exposed             []riskyExposureFinding
+	Uncertain           []string
+	CoveredHostPorts    map[dockerPortFamilyKey]bool
+	SafeCount           int
+	HasLegacy           bool
+	HasBackendUncertain bool
+}
+
+func dockerBackendUncertainRemediation() *shared.HealthRemediation {
+	const comment = "   # 确认 Docker 规则所在后端后，若确未暴露可用「忽略」并写明原因"
+	return &shared.HealthRemediation{
+		Debian: "sudo iptables-save --version; sudo iptables-legacy-save -t nat 2>/dev/null | grep DOCKER; sudo nft list ruleset | grep -i docker" + comment,
+		Alpine: "iptables-save --version; iptables-legacy-save -t nat 2>/dev/null | grep DOCKER; nft list ruleset | grep -i docker" + comment,
+	}
 }
 
 func collectDockerRiskyFindings(facts shared.HealthFacts, server shared.Server, portMap map[int]riskyServiceSpec) dockerRiskyEvalSummary {
@@ -994,7 +1002,6 @@ func collectDockerRiskyFindings(facts shared.HealthFacts, server shared.Server, 
 		CoveredHostPorts: map[dockerPortFamilyKey]bool{},
 	}
 	seenUncertain := map[string]bool{}
-	seenMismatch := map[string]bool{}
 
 	for _, c := range facts.Docker.Containers {
 		name := c.Name
@@ -1052,6 +1059,9 @@ func collectDockerRiskyFindings(facts shared.HealthFacts, server shared.Server, 
 					Reason:            reason,
 				})
 			case g.Reach.Uncertain:
+				if g.Reach.Kind == dockerPortReachBackendUncertain {
+					res.HasBackendUncertain = true
+				}
 				note := fmt.Sprintf("容器 %s %s %s：%s", name, spec.Name, g.Endpoint, reason)
 				if !seenUncertain[note] {
 					seenUncertain[note] = true
@@ -1059,13 +1069,6 @@ func collectDockerRiskyFindings(facts shared.HealthFacts, server shared.Server, 
 				}
 			default:
 				res.SafeCount++
-				if g.Reach.ConfigMismatch {
-					note := fmt.Sprintf("容器 %s %s %s：%s", name, spec.Name, g.Endpoint, reason)
-					if !seenMismatch[note] {
-						seenMismatch[note] = true
-						res.ConfigMismatches = append(res.ConfigMismatches, note)
-					}
-				}
 			}
 		}
 	}
@@ -1197,6 +1200,9 @@ func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared
 		res.Status = shared.HealthStatusUnknown
 		res.Summary = "监听端口或容器覆盖不完整，无法确认是否存在公网可访问的高危服务"
 		res.Actual = strings.Join(coverageLimits, "；")
+		if dockerSummary.HasBackendUncertain {
+			res.Remediation = dockerBackendUncertainRemediation()
+		}
 		return res
 	}
 
@@ -1206,9 +1212,6 @@ func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared
 		res.Actual = formatRiskyListeners(hostRisky, portMap) + "（UFW 未对 Anywhere 放行）"
 		if dockerSummary.SafeCount > 0 {
 			res.Actual += fmt.Sprintf("；另有 %d 个 Docker 高危映射未绕过 UFW 且未对公网放行", dockerSummary.SafeCount)
-		}
-		if len(dockerSummary.ConfigMismatches) > 0 {
-			res.Actual += "；" + strings.Join(dockerSummary.ConfigMismatches, "；")
 		}
 		return res
 	}
@@ -1222,9 +1225,6 @@ func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared
 			res.Actual += fmt.Sprintf("；共检查 %d 个运行中 Docker 容器，其中 %d 个高危映射未绕过 UFW 且未对公网放行", len(facts.Docker.Containers), dockerSummary.SafeCount)
 		} else {
 			res.Actual += fmt.Sprintf("；共检查 %d 个运行中 Docker 容器，无非回环高危端口映射", len(facts.Docker.Containers))
-		}
-		if len(dockerSummary.ConfigMismatches) > 0 {
-			res.Actual += "；" + strings.Join(dockerSummary.ConfigMismatches, "；")
 		}
 	}
 	return res
@@ -1363,8 +1363,7 @@ func evalNetDockerBypass(facts shared.HealthFacts, ctx healthEvalContext) shared
 	proxyManagedCount := 0
 	userlandDisabledCount := 0
 	hasLegacy := false
-	var configMismatches []string
-	seenMismatch := map[string]bool{}
+	hasBackendUncertain := false
 
 	for _, c := range facts.Docker.Containers {
 		name := c.Name
@@ -1389,7 +1388,10 @@ func evalNetDockerBypass(facts shared.HealthFacts, ctx healthEvalContext) shared
 				if firstContainer == "" {
 					firstContainer = name
 				}
-			case dockerPortReachDockerUserCustom, dockerPortReachUncertain:
+			case dockerPortReachDockerUserCustom, dockerPortReachUncertain, dockerPortReachBackendUncertain:
+				if g.Reach.Kind == dockerPortReachBackendUncertain {
+					hasBackendUncertain = true
+				}
 				uncertainEntries = append(uncertainEntries, bypassEntry{
 					container: name,
 					endpoint:  g.Endpoint,
@@ -1402,22 +1404,20 @@ func evalNetDockerBypass(facts shared.HealthFacts, ctx healthEvalContext) shared
 				}
 			case dockerPortReachUserlandDisabled:
 				userlandDisabledCount++
-				if g.Reach.ConfigMismatch {
-					msg := fmt.Sprintf("%s (%s，%s)", name, g.Endpoint, g.Reach.Reason)
-					if !seenMismatch[msg] {
-						seenMismatch[msg] = true
-						configMismatches = append(configMismatches, msg)
-					}
-				}
-			default:
-				// Case 4b: docker-proxy subject to UFW (allowed, denied, or UFW uncertain) — does NOT bypass UFW.
+			case dockerPortReachProxyUFWAllowed, dockerPortReachProxyUFWUncertain, dockerPortReachProxyUFWDenied:
+				// Case 4b: docker-proxy subject to UFW — does NOT bypass UFW.
 				proxyManagedCount++
-				if g.Reach.ConfigMismatch {
-					msg := fmt.Sprintf("%s (%s，%s)", name, g.Endpoint, g.Reach.Reason)
-					if !seenMismatch[msg] {
-						seenMismatch[msg] = true
-						configMismatches = append(configMismatches, msg)
-					}
+			default:
+				// Fail closed: unknown reach kinds must never be misclassified as UFW-managed docker-proxy.
+				uncertainEntries = append(uncertainEntries, bypassEntry{
+					container: name,
+					endpoint:  g.Endpoint,
+					wildcard:  g.Wildcard,
+					reason:    g.Reach.Reason,
+				})
+				uncertainContainers[name] = true
+				if firstContainer == "" {
+					firstContainer = name
 				}
 			}
 		}
@@ -1439,13 +1439,6 @@ func evalNetDockerBypass(facts shared.HealthFacts, ctx healthEvalContext) shared
 		}
 		if userlandDisabledCount > 0 {
 			extras = append(extras, fmt.Sprintf("另有 %d 个已发布端口因关闭 iptables 与 userland-proxy 未在宿主机监听，未计入", userlandDisabledCount))
-		}
-		if len(configMismatches) > 0 {
-			limit := len(configMismatches)
-			if limit > 4 {
-				limit = 4
-			}
-			extras = append(extras, strings.Join(configMismatches[:limit], "；"))
 		}
 		if len(extras) == 0 {
 			return base
@@ -1517,11 +1510,16 @@ func evalNetDockerBypass(facts shared.HealthFacts, ctx healthEvalContext) shared
 			actual += "；覆盖限制：" + incompleteReason
 		}
 		res.Actual = appendCase4Notes(actual)
-		res.Risk = "检测到 Docker DNAT 规则或未能完整读取 iptables nat/filter 规则，面板无法自动解析自定义 DOCKER-USER 规则或截断后的规则语义，请人工确认公网来源限制是否生效。"
-		cmd := "sudo iptables-save -t nat | grep -E 'DOCKER' && sudo iptables-save -t filter | grep -E 'DOCKER-USER'"
-		res.Remediation = &shared.HealthRemediation{
-			Debian: cmd + "   # 核查 nat 表 DOCKER 链与 filter 表 DOCKER-USER 链，确认公网来源已被限制；或改用 127.0.0.1 绑定",
-			Alpine: cmd + "   # 核查 nat 表 DOCKER 链与 filter 表 DOCKER-USER 链，确认公网来源已被限制；或改用 127.0.0.1 绑定",
+		if hasBackendUncertain {
+			res.Risk = "Docker 可能使用了 nftables 或另一套 iptables（legacy / nf_tables）后端，面板当前读取到的规则集不完整，无法自动确认这些发布端口是否绕过 UFW。"
+			res.Remediation = dockerBackendUncertainRemediation()
+		} else {
+			res.Risk = "检测到 Docker DNAT 规则或未能完整读取 iptables nat/filter 规则，面板无法自动解析自定义 DOCKER-USER 规则或截断后的规则语义，请人工确认公网来源限制是否生效。"
+			cmd := "sudo iptables-save -t nat | grep -E 'DOCKER' && sudo iptables-save -t filter | grep -E 'DOCKER-USER'"
+			res.Remediation = &shared.HealthRemediation{
+				Debian: cmd + "   # 核查 nat 表 DOCKER 链与 filter 表 DOCKER-USER 链，确认公网来源已被限制；或改用 127.0.0.1 绑定",
+				Alpine: cmd + "   # 核查 nat 表 DOCKER 链与 filter 表 DOCKER-USER 链，确认公网来源已被限制；或改用 127.0.0.1 绑定",
+			}
 		}
 		return res
 	}
