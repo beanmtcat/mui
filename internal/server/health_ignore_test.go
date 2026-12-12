@@ -297,12 +297,12 @@ func TestHealthIgnoresLifecycleExpiryEscalationAndValidation(t *testing.T) {
 			passAuthCheck = &rep.Checks[i]
 		}
 	}
-	if passAuthCheck == nil || passAuthCheck.Ignored || !passAuthCheck.IgnoreExpiredBySeverity {
-		t.Fatalf("expected ignoreExpiredBySeverity=true and ignored=false, got %+v", passAuthCheck)
+	if passAuthCheck == nil || passAuthCheck.Ignored || !passAuthCheck.IgnoreExpiredBySeverity || passAuthCheck.Ignore == nil || passAuthCheck.Ignore.Version == "" {
+		t.Fatalf("expected ignoreExpiredBySeverity=true with ignore version and ignored=false, got %+v", passAuthCheck)
 	}
 
-	// Cancel ignore writes audit log and clears row.
-	code, body = healthAPICall(p, "DELETE", "/api/servers/"+srv.ID+"/health/ignores/ssh.password_auth", nil)
+	// Cancel ignore requires matching version, writes audit log, and clears row.
+	code, body = healthAPICall(p, "DELETE", "/api/servers/"+srv.ID+"/health/ignores/ssh.password_auth?version="+passAuthCheck.Ignore.Version, nil)
 	if code != 200 {
 		t.Fatalf("delete ignore: %d %s", code, body)
 	}

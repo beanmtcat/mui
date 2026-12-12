@@ -1271,6 +1271,7 @@ func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
 		for i := range f.Exposure.UFWRules {
 			f.Exposure.UFWRules[i].To = shared.SanitizeHealthField(f.Exposure.UFWRules[i].To, 96)
 			f.Exposure.UFWRules[i].ToAddr = shared.SanitizeHealthField(f.Exposure.UFWRules[i].ToAddr, 64)
+			f.Exposure.UFWRules[i].InInterface = shared.SanitizeHealthField(f.Exposure.UFWRules[i].InInterface, 32)
 			f.Exposure.UFWRules[i].From = shared.SanitizeHealthField(f.Exposure.UFWRules[i].From, 96)
 			f.Exposure.UFWRules[i].App = shared.SanitizeHealthField(f.Exposure.UFWRules[i].App, 64)
 			if f.Exposure.UFWRules[i].RuleNumber < 0 {

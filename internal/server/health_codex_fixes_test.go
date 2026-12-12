@@ -684,24 +684,27 @@ func TestReenrollCancelsActiveHealthScanAndPausesHistoricalIgnores(t *testing.T)
 		t.Fatalf("expected medium grade with paused ssh.password_auth ignore, got %q", freshRep.Grade)
 	}
 	foundPaused := false
+	pausedIgnoreVersion := ""
 	for _, c := range freshRep.Checks {
 		if c.ID == "ssh.password_auth" {
-			if c.Ignored || !c.IgnorePausedByReenroll || c.Ignore == nil || c.Ignore.Reason != "pre-reinstall exception" {
-				t.Fatalf("expected ssh.password_auth paused-by-reenroll with history intact, got %+v", c)
+			if c.Ignored || !c.IgnorePausedByReenroll || c.Ignore == nil || c.Ignore.Reason != "pre-reinstall exception" || c.Ignore.Version == "" {
+				t.Fatalf("expected ssh.password_auth paused-by-reenroll with history & version intact, got %+v", c)
 			}
 			foundPaused = true
+			pausedIgnoreVersion = c.Ignore.Version
 		}
 	}
 	if !foundPaused {
 		t.Fatal("ssh.password_auth not found in fresh report")
 	}
 
-	// Re-approving the ignore under the new enrollment generation re-activates it -> grade returns to good.
+	// Re-approving the ignore under the new enrollment generation with matching ignoreVersion re-activates it -> grade returns to good.
 	if code, body = healthAPICall(p, "POST", "/api/servers/"+id+"/health/ignores", map[string]any{
 		"checkId":       "ssh.password_auth",
 		"reason":        "re-approved after reinstall",
 		"days":          90,
 		"reportVersion": freshRep.ReportVersion,
+		"ignoreVersion": pausedIgnoreVersion,
 	}); code != 200 {
 		t.Fatalf("re-approve ignore: %d %s", code, body)
 	}
@@ -947,7 +950,16 @@ func TestReenrollMarksOldHealthReportStaleAndPreservesBaseline(t *testing.T) {
 	}); code != 409 {
 		t.Fatalf("expected 409 adding ignore on stale report, got %d", code)
 	}
-	if code, _ := healthAPICall(p, "DELETE", "/api/servers/"+id+"/health/ignores/ssh.password_auth", nil); code != 200 {
+	staleIgnoreVersion := ""
+	for _, c := range det.Checks {
+		if c.ID == "ssh.password_auth" && c.Ignore != nil {
+			staleIgnoreVersion = c.Ignore.Version
+		}
+	}
+	if staleIgnoreVersion == "" {
+		t.Fatalf("expected historical ignore version on stale report checks: %+v", det.Checks)
+	}
+	if code, _ := healthAPICall(p, "DELETE", "/api/servers/"+id+"/health/ignores/ssh.password_auth?version="+staleIgnoreVersion, nil); code != 200 {
 		t.Fatalf("expected DELETE ignore to remain allowed for review after reenroll, got %d", code)
 	}
 
@@ -1529,5 +1541,378 @@ func TestPatchSecuritySimulateOutputTruncatedEvaluation(t *testing.T) {
 	}
 	if strings.Contains(rUploadTrim.Summary, "至少") || !strings.Contains(rUploadTrim.Summary, "有 2 个待安装的安全更新") {
 		t.Fatalf("complete count with upload trim must report exact count (not 至少), got %q", rUploadTrim.Summary)
+	}
+}
+
+// Round 4 Item 1: Interface-scoped DENY must not mask ALLOW on another interface,
+// all-interface DENY still shadows single-interface ALLOW, loopback matching is exact ("lo" only),
+// and legacy text-only interface suppression returns unknown instead of silently passing.
+func TestUFWInterfaceScopedRulesAndLegacyTextFallback(t *testing.T) {
+	evalCase := func(defIn string, rules []shared.HealthUFWRule) shared.HealthCheckResult {
+		return evalNetRiskyService(shared.HealthFacts{
+			Exposure: &shared.HealthExposureFacts{
+				UFWInstalled:       true,
+				UFWStatus:          "active",
+				UFWDefaultIncoming: defIn,
+				ListenersChecked:   true,
+				Listeners: []shared.IDSListenPort{
+					{Proto: "tcp", Address: "0.0.0.0", Port: 5432, Process: "postgres"},
+				},
+				UFWRules: rules,
+			},
+		}, healthEvalContext{})
+	}
+
+	// 1. Exact repro: DENY on eth0 then ALLOW on eth1 -> MUST FAIL (eth0 DENY does not protect eth1).
+	rCrossIface := evalCase("deny", []shared.HealthUFWRule{
+		{RuleNumber: 1, To: "5432/tcp on eth0", InInterface: "eth0", Action: "DENY", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		{RuleNumber: 2, To: "5432/tcp on eth1", InInterface: "eth1", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	})
+	if rCrossIface.Status != shared.HealthStatusFail || rCrossIface.Severity != shared.HealthSeverityHigh {
+		t.Fatalf("DENY on eth0 followed by ALLOW on eth1 must fail high, got %+v", rCrossIface)
+	}
+
+	// 2. All-interface DENY followed by single-interface ALLOW on eth1 -> PASS.
+	rAllDenyFirst := evalCase("deny", []shared.HealthUFWRule{
+		{RuleNumber: 1, To: "5432/tcp", Action: "DENY", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		{RuleNumber: 2, To: "5432/tcp on eth1", InInterface: "eth1", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	})
+	if rAllDenyFirst.Status != shared.HealthStatusPass {
+		t.Fatalf("all-interface DENY before eth1 ALLOW must pass, got %+v", rAllDenyFirst)
+	}
+
+	// 3. Structured same-interface DENY on eth0 followed by ALLOW on eth0 -> PASS.
+	rSameIface := evalCase("deny", []shared.HealthUFWRule{
+		{RuleNumber: 1, To: "5432/tcp on eth0", InInterface: "eth0", Action: "DENY", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		{RuleNumber: 2, To: "5432/tcp on eth0", InInterface: "eth0", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	})
+	if rSameIface.Status != shared.HealthStatusPass {
+		t.Fatalf("same-interface structured DENY before ALLOW must pass, got %+v", rSameIface)
+	}
+
+	// 4. Single-interface DENY on eth0 with defaultIncoming=allow -> FAIL (other interfaces still open).
+	rSingleDenyDefAllow := evalCase("allow", []shared.HealthUFWRule{
+		{RuleNumber: 1, To: "5432/tcp on eth0", InInterface: "eth0", Action: "DENY", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	})
+	if rSingleDenyDefAllow.Status != shared.HealthStatusFail {
+		t.Fatalf("eth0-only DENY with default allow must still fail, got %+v", rSingleDenyDefAllow)
+	}
+
+	// 5. Legacy report (InInterface==""): cross-interface eth0 DENY + eth1 ALLOW still fails;
+	// same-interface text-only eth0 DENY + eth0 ALLOW returns unknown (never silently passes);
+	// malformed/truncated "on" returns unknown.
+	rLegacyCross := evalCase("deny", []shared.HealthUFWRule{
+		{RuleNumber: 1, To: "5432/tcp on eth0", Action: "DENY", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		{RuleNumber: 2, To: "5432/tcp on eth1", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	})
+	if rLegacyCross.Status != shared.HealthStatusFail {
+		t.Fatalf("legacy cross-interface DENY eth0 + ALLOW eth1 must fail, got %+v", rLegacyCross)
+	}
+	rLegacySame := evalCase("deny", []shared.HealthUFWRule{
+		{RuleNumber: 1, To: "5432/tcp on eth0", Action: "DENY", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		{RuleNumber: 2, To: "5432/tcp on eth0", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	})
+	if rLegacySame.Status != shared.HealthStatusUnknown {
+		t.Fatalf("legacy text-only interface suppression must return unknown, got %+v", rLegacySame)
+	}
+	rLegacyMalformed := evalCase("deny", []shared.HealthUFWRule{
+		{RuleNumber: 1, To: "5432/tcp on", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	})
+	if rLegacyMalformed.Status != shared.HealthStatusUnknown {
+		t.Fatalf("malformed legacy 'on' rule must return unknown, got %+v", rLegacyMalformed)
+	}
+
+	// 6. Exact loopback interface matching: "lo" is skipped (pass), "lo0" and "local0" are NOT loopback (fail).
+	rLoopbackExact := evalCase("deny", []shared.HealthUFWRule{
+		{RuleNumber: 1, To: "5432/tcp on lo", InInterface: "lo", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	})
+	if rLoopbackExact.Status != shared.HealthStatusPass {
+		t.Fatalf("exact lo interface ALLOW must pass, got %+v", rLoopbackExact)
+	}
+	for _, nonLo := range []string{"lo0", "local0"} {
+		rNonLo := evalCase("deny", []shared.HealthUFWRule{
+			{RuleNumber: 1, To: "5432/tcp on " + nonLo, InInterface: nonLo, Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		})
+		if rNonLo.Status != shared.HealthStatusFail {
+			t.Fatalf("non-loopback interface %q must fail (not matched as lo), got %+v", nonLo, rNonLo)
+		}
+		// Legacy text-only check as well (must not substring-match " on lo" inside " on lo0"!).
+		rNonLoLegacy := evalCase("deny", []shared.HealthUFWRule{
+			{RuleNumber: 1, To: "5432/tcp on " + nonLo, Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		})
+		if rNonLoLegacy.Status != shared.HealthStatusFail {
+			t.Fatalf("legacy non-loopback interface %q must fail, got %+v", nonLo, rNonLoLegacy)
+		}
+	}
+}
+
+// Round 4 Item 2: On wildcard listeners, track denied destination IP sets per interface scope so
+// completely shadowed ALLOW rules pass, while partially overlapping or disjoint ALLOW rules still fail.
+func TestUFWDestinationPrefixShadowingOnWildcardListener(t *testing.T) {
+	evalV4 := func(rules []shared.HealthUFWRule) shared.HealthCheckResult {
+		return evalNetRiskyService(shared.HealthFacts{
+			Exposure: &shared.HealthExposureFacts{
+				UFWInstalled:       true,
+				UFWStatus:          "active",
+				UFWDefaultIncoming: "deny",
+				ListenersChecked:   true,
+				Listeners: []shared.IDSListenPort{
+					{Proto: "tcp", Address: "0.0.0.0", Port: 5432, Process: "postgres"},
+				},
+				UFWRules: rules,
+			},
+		}, healthEvalContext{})
+	}
+
+	// 1. Completely covered: DENY 192.0.2.0/24 then ALLOW 192.0.2.1 -> PASS.
+	rCovered := evalV4([]shared.HealthUFWRule{
+		{RuleNumber: 1, To: "192.0.2.0/24 5432/tcp", ToAddr: "192.0.2.0/24", Action: "DENY", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		{RuleNumber: 2, To: "192.0.2.1 5432/tcp", ToAddr: "192.0.2.1", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	})
+	if rCovered.Status != shared.HealthStatusPass {
+		t.Fatalf("ALLOW completely covered by earlier DENY /24 must pass, got %+v", rCovered)
+	}
+
+	// 2. Covered by union of two adjacent halves: DENY /25 + DENY /25 then ALLOW /24 -> PASS.
+	rMerged := evalV4([]shared.HealthUFWRule{
+		{RuleNumber: 1, To: "192.0.2.0/25 5432/tcp", ToAddr: "192.0.2.0/25", Action: "DENY", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		{RuleNumber: 2, To: "192.0.2.128/25 5432/tcp", ToAddr: "192.0.2.128/25", Action: "DENY", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		{RuleNumber: 3, To: "192.0.2.0/24 5432/tcp", ToAddr: "192.0.2.0/24", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	})
+	if rMerged.Status != shared.HealthStatusPass {
+		t.Fatalf("ALLOW covered by union of two adjacent DENY halves must pass, got %+v", rMerged)
+	}
+
+	// 3. Partial overlap: DENY 192.0.2.0/25 then ALLOW 192.0.2.0/24 -> FAIL (upper /25 remains exposed).
+	rPartial := evalV4([]shared.HealthUFWRule{
+		{RuleNumber: 1, To: "192.0.2.0/25 5432/tcp", ToAddr: "192.0.2.0/25", Action: "DENY", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		{RuleNumber: 2, To: "192.0.2.0/24 5432/tcp", ToAddr: "192.0.2.0/24", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	})
+	if rPartial.Status != shared.HealthStatusFail {
+		t.Fatalf("partially overlapping DENY /25 + ALLOW /24 must fail, got %+v", rPartial)
+	}
+
+	// 4. Disjoint: DENY 192.0.2.0/24 then ALLOW 198.51.100.1 -> FAIL.
+	rDisjoint := evalV4([]shared.HealthUFWRule{
+		{RuleNumber: 1, To: "192.0.2.0/24 5432/tcp", ToAddr: "192.0.2.0/24", Action: "DENY", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		{RuleNumber: 2, To: "198.51.100.1 5432/tcp", ToAddr: "198.51.100.1", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	})
+	if rDisjoint.Status != shared.HealthStatusFail {
+		t.Fatalf("disjoint DENY + ALLOW must fail, got %+v", rDisjoint)
+	}
+
+	// 5. Same prefix across DIFFERENT interfaces still fails; same interface passes.
+	rDiffIface := evalV4([]shared.HealthUFWRule{
+		{RuleNumber: 1, To: "192.0.2.0/24 5432/tcp on eth0", ToAddr: "192.0.2.0/24", InInterface: "eth0", Action: "DENY", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		{RuleNumber: 2, To: "192.0.2.1 5432/tcp on eth1", ToAddr: "192.0.2.1", InInterface: "eth1", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	})
+	if rDiffIface.Status != shared.HealthStatusFail {
+		t.Fatalf("DENY /24 on eth0 + ALLOW host on eth1 must fail, got %+v", rDiffIface)
+	}
+	rSameIface := evalV4([]shared.HealthUFWRule{
+		{RuleNumber: 1, To: "192.0.2.0/24 5432/tcp on eth0", ToAddr: "192.0.2.0/24", InInterface: "eth0", Action: "DENY", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		{RuleNumber: 2, To: "192.0.2.1 5432/tcp on eth0", ToAddr: "192.0.2.1", InInterface: "eth0", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	})
+	if rSameIface.Status != shared.HealthStatusPass {
+		t.Fatalf("DENY /24 on eth0 + ALLOW host on eth0 must pass, got %+v", rSameIface)
+	}
+
+	// 6. IPv6 prefix shadowing: covered passes, partial overlap fails.
+	evalV6 := func(rules []shared.HealthUFWRule) shared.HealthCheckResult {
+		return evalNetRiskyService(shared.HealthFacts{
+			Exposure: &shared.HealthExposureFacts{
+				UFWInstalled:       true,
+				UFWStatus:          "active",
+				UFWDefaultIncoming: "deny",
+				ListenersChecked:   true,
+				Listeners: []shared.IDSListenPort{
+					{Proto: "tcp6", Address: "::", Port: 5432, Process: "postgres"},
+				},
+				UFWRules: rules,
+			},
+		}, healthEvalContext{})
+	}
+	rV6Covered := evalV6([]shared.HealthUFWRule{
+		{RuleNumber: 1, To: "2001:db8::/64 5432/tcp", ToAddr: "2001:db8::/64", V6: true, Action: "DENY", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		{RuleNumber: 2, To: "2001:db8::1 5432/tcp", ToAddr: "2001:db8::1", V6: true, Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	})
+	if rV6Covered.Status != shared.HealthStatusPass {
+		t.Fatalf("IPv6 covered ALLOW must pass, got %+v", rV6Covered)
+	}
+	rV6Partial := evalV6([]shared.HealthUFWRule{
+		{RuleNumber: 1, To: "2001:db8::/65 5432/tcp", ToAddr: "2001:db8::/65", V6: true, Action: "DENY", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		{RuleNumber: 2, To: "2001:db8::/64 5432/tcp", ToAddr: "2001:db8::/64", V6: true, Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	})
+	if rV6Partial.Status != shared.HealthStatusFail {
+		t.Fatalf("IPv6 partially covered ALLOW must fail, got %+v", rV6Partial)
+	}
+}
+
+// Round 4 Item 3: Per-ignore version prevents two tabs holding the same report from overwriting
+// each other's ignore duration or deleting a newly updated ignore, while idempotent retries keep
+// original expiration and distinct checks remain independent.
+func TestHealthIgnorePerRecordOptimisticConcurrency(t *testing.T) {
+	p := newTestMui(t)
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	p.app.healthNow = func() time.Time { return now }
+
+	facts := cleanPhaseCFacts(now)
+	facts.SSH.Global["passwordauthentication"] = "yes"
+	facts.Patches.UnattendedUpgradesInstalled = false
+	srv := seedHealthServerAndUpload(t, p, "srv-ig-conc", "ig-conc-tok", facts, now, "80000000000000000000000000000001")
+	repVer := latestHealthReportVersion(t, p, srv.ID)
+
+	// 1. Tab A creates a 7-day ignore on ssh.password_auth (ignoreVersion="").
+	code, body := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
+		"checkId":       "ssh.password_auth",
+		"reason":        "temporary maintenance",
+		"days":          7,
+		"reportVersion": repVer,
+		"ignoreVersion": "",
+	})
+	if code != 200 {
+		t.Fatalf("tab A add 7d ignore: %d %s", code, body)
+	}
+	var repA shared.ServerHealthReport
+	_ = json.Unmarshal([]byte(body), &repA)
+	var igA *shared.HealthIgnoreInfo
+	for _, c := range repA.Checks {
+		if c.ID == "ssh.password_auth" {
+			igA = c.Ignore
+		}
+	}
+	if igA == nil || igA.Version == "" {
+		t.Fatalf("expected non-empty ignore version after add, got %+v", igA)
+	}
+
+	// 2. Tab B (still holding same reportVersion and stale ignoreVersion="") attempts 365 days -> 409 Conflict!
+	if code, resp := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
+		"checkId":       "ssh.password_auth",
+		"reason":        "temporary maintenance",
+		"days":          365,
+		"reportVersion": repVer,
+		"ignoreVersion": "",
+	}); code != 409 {
+		t.Fatalf("stale tab B conflicting duration must return 409, got %d %s", code, resp)
+	}
+	storedAfterConflict, _ := p.store.GetHealthIgnore(srv.ID, "ssh.password_auth")
+	if storedAfterConflict == nil || !storedAfterConflict.Until.Equal(igA.Until) {
+		t.Fatalf("conflicting tab B must not overwrite 7d expiration: want %s got %+v", igA.Until, storedAfterConflict)
+	}
+
+	// 3. Idempotent retry of the exact same 7-day request 5 minutes later returns 200 AND preserves original Until!
+	p.app.healthNow = func() time.Time { return now.Add(5 * time.Minute) }
+	if code, resp := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
+		"checkId":       "ssh.password_auth",
+		"reason":        "temporary maintenance",
+		"days":          7,
+		"reportVersion": repVer,
+		"ignoreVersion": "",
+	}); code != 200 {
+		t.Fatalf("idempotent duplicate submission must return 200, got %d %s", code, resp)
+	}
+	storedAfterRetry, _ := p.store.GetHealthIgnore(srv.ID, "ssh.password_auth")
+	if storedAfterRetry == nil || !storedAfterRetry.Until.Equal(igA.Until) || !storedAfterRetry.CreatedAt.Equal(igA.CreatedAt) {
+		t.Fatalf("idempotent retry must preserve original Until/CreatedAt: want %s/%s got %+v", igA.Until, igA.CreatedAt, storedAfterRetry)
+	}
+
+	// 4. Independent check (patch.auto) can still be ignored with the same reportVersion!
+	if code, resp := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
+		"checkId":       "patch.auto",
+		"reason":        "manual patch window",
+		"days":          30,
+		"reportVersion": repVer,
+		"ignoreVersion": "",
+	}); code != 200 {
+		t.Fatalf("independent check ignore should succeed: %d %s", code, resp)
+	}
+
+	// 5. DELETE requires version (400 if missing), rejects stale version (409), succeeds on matching version (200).
+	if code, resp := healthAPICall(p, "DELETE", "/api/servers/"+srv.ID+"/health/ignores/ssh.password_auth", nil); code != 400 {
+		t.Fatalf("DELETE without version must return 400, got %d %s", code, resp)
+	}
+	if code, resp := healthAPICall(p, "DELETE", "/api/servers/"+srv.ID+"/health/ignores/ssh.password_auth?version=deadbeef", nil); code != 409 {
+		t.Fatalf("DELETE with stale version must return 409, got %d %s", code, resp)
+	}
+	if code, resp := healthAPICall(p, "DELETE", "/api/servers/"+srv.ID+"/health/ignores/ssh.password_auth?version="+igA.Version, nil); code != 200 {
+		t.Fatalf("DELETE with matching version must return 200, got %d %s", code, resp)
+	}
+
+	// Re-create with 30 days -> gets new version; old version DELETE must return 409.
+	code, body = healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
+		"checkId":       "ssh.password_auth",
+		"reason":        "new approval",
+		"days":          30,
+		"reportVersion": repVer,
+		"ignoreVersion": "",
+	})
+	if code != 200 {
+		t.Fatalf("re-create 30d ignore: %d %s", code, body)
+	}
+	if code, resp := healthAPICall(p, "DELETE", "/api/servers/"+srv.ID+"/health/ignores/ssh.password_auth?version="+igA.Version, nil); code != 409 {
+		t.Fatalf("stale tab DELETE with old ignore version must return 409, got %d %s", code, resp)
+	}
+}
+
+// Round 4 Item 4: pkg.update_available must return unknown (not pass) when simulation stdout was
+// truncated and no non-security watched update was found, report lower-bound wording when hits exist,
+// and keep passing normally when only the post-count upload list was trimmed (UpdatesTruncated).
+func TestPkgUpdateAvailableRespectsSimulateOutputTruncated(t *testing.T) {
+	// 1. SimulateOutputTruncated=true + 0 watched non-security hits -> unknown (NOT pass).
+	rZero := evalPkgUpdateAvailable(shared.HealthFacts{
+		Apps: &shared.HealthAppsFacts{
+			PackagesChecked: true,
+			Packages: []shared.HealthPackageVersion{
+				{Name: "nginx", Version: "1.24.0-1"},
+			},
+		},
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:          "apt",
+			Simulated:               true,
+			SimulateOutputTruncated: true,
+		},
+	})
+	if rZero.Status != shared.HealthStatusUnknown {
+		t.Fatalf("SimulateOutputTruncated with 0 hits must return unknown, got %+v", rZero)
+	}
+
+	// 2. SimulateOutputTruncated=true + 1 watched non-security hit -> fail (info) with lower-bound "至少".
+	rHit := evalPkgUpdateAvailable(shared.HealthFacts{
+		Apps: &shared.HealthAppsFacts{
+			PackagesChecked: true,
+			Packages: []shared.HealthPackageVersion{
+				{Name: "nginx", Version: "1.24.0-1", Candidate: "1.24.0-2", CandidateSecurity: false},
+			},
+		},
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:          "apt",
+			Simulated:               true,
+			SimulateOutputTruncated: true,
+		},
+	})
+	if rHit.Status != shared.HealthStatusFail || rHit.Severity != shared.HealthSeverityInfo {
+		t.Fatalf("SimulateOutputTruncated with 1 hit must fail info, got %+v", rHit)
+	}
+	if !strings.Contains(rHit.Summary, "至少有 1 个") || !strings.Contains(rHit.Actual, "512 KB") {
+		t.Fatalf("expected lower-bound wording in summary/actual, got summary=%q actual=%q", rHit.Summary, rHit.Actual)
+	}
+
+	// 3. Complete simulation output with upload-list trimming (UpdatesTruncated=true, SimulateOutputTruncated=false) -> pass!
+	rCompleteTrim := evalPkgUpdateAvailable(shared.HealthFacts{
+		Apps: &shared.HealthAppsFacts{
+			PackagesChecked: true,
+			Packages: []shared.HealthPackageVersion{
+				{Name: "nginx", Version: "1.24.0-1"},
+			},
+		},
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:          "apt",
+			Simulated:               true,
+			UpdatesTruncated:        true,
+			SimulateOutputTruncated: false,
+		},
+	})
+	if rCompleteTrim.Status != shared.HealthStatusPass {
+		t.Fatalf("complete simulation with only upload trim should pass, got %+v", rCompleteTrim)
 	}
 }

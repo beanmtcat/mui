@@ -198,6 +198,7 @@ type BaselineModalState = {
 type IgnoreModalState = {
   check: HealthCheckResult;
   reportVersion?: string;
+  ignoreVersion?: string;
 };
 
 function SSHKeysBlock({
@@ -777,6 +778,7 @@ export default function ServerHealthTab({
           reason,
           days,
           reportVersion: ignoreTarget.reportVersion || "",
+          ignoreVersion: ignoreTarget.ignoreVersion || "",
         },
       );
       setReport(next);
@@ -786,7 +788,7 @@ export default function ServerHealthTab({
     } catch (e) {
       const msg = (e as Error).message.replace(/^\/api\/[^\s:]+:\s*/, "");
       setIgnoreError(msg);
-      if (msg.includes("已更新") || msg.includes("重新接入")) {
+      if (msg.includes("已更新") || msg.includes("已修改") || msg.includes("重新接入")) {
         void load(true);
       }
     } finally {
@@ -798,15 +800,20 @@ export default function ServerHealthTab({
     setMutating(true);
     setLoadError("");
     try {
+      const version = check.ignore?.version || "";
       const next = await mutation<ServerHealthReport>(
-        `/api/servers/${encodeURIComponent(serverId)}/health/ignores/${encodeURIComponent(check.id)}`,
+        `/api/servers/${encodeURIComponent(serverId)}/health/ignores/${encodeURIComponent(check.id)}?version=${encodeURIComponent(version)}`,
         "DELETE",
       );
       setReport(next);
       setNotice(`已取消忽略「${check.title}」`);
       void reloadHealth();
     } catch (e) {
-      setLoadError((e as Error).message.replace(/^\/api\/[^\s:]+:\s*/, ""));
+      const msg = (e as Error).message.replace(/^\/api\/[^\s:]+:\s*/, "");
+      setLoadError(msg);
+      if (msg.includes("已修改") || msg.includes("已更新") || msg.includes("未找到") || msg.includes("重新接入")) {
+        void load(true);
+      }
     } finally {
       setMutating(false);
     }
@@ -1066,7 +1073,11 @@ export default function ServerHealthTab({
                                   disabled={mutating}
                                   onClick={() => {
                                     setIgnoreError("");
-                                    setIgnoreTarget({ check, reportVersion: report.reportVersion });
+                                    setIgnoreTarget({
+                                      check,
+                                      reportVersion: report.reportVersion,
+                                      ignoreVersion: check.ignore?.version || "",
+                                    });
                                   }}
                                 >
                                   {check.ignorePausedByReenroll ? "重新忽略" : "忽略"}

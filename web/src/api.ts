@@ -235,6 +235,7 @@ export type HealthSSHKeyFileIssue = {
   error?: string;
 };
 export type HealthIgnoreInfo = {
+  version?: string;
   reason: string;
   severity?: HealthSeverity | string;
   until: string;

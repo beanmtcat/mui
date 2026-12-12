@@ -1,7 +1,9 @@
 package server
 
 import (
+	"encoding/binary"
 	"fmt"
+	"math"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -1125,8 +1127,9 @@ func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared
 					hostUnknownActual = formatRiskyListeners(hostRisky, portMap)
 					coverageLimits = append(coverageLimits, "未能解析 UFW 默认入站策略")
 				} else {
+					seenUncertain := map[string]bool{}
 					for _, lp := range hostRisky {
-						allows, matchedRules := ufwAnalyzeAnySource(lp, defIn, facts.Exposure.UFWRules)
+						allows, matchedRules, uncertain := ufwAnalyzeAnySource(lp, defIn, facts.Exposure.UFWRules)
 						if allows {
 							reason := "本机 UFW 允许任意来源（可能对外开放：" + strings.Join(matchedRules, "、") + "）"
 							hostExposed = append(hostExposed, riskyExposureFinding{
@@ -1136,6 +1139,12 @@ func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared
 								Spec:    portMap[lp.Port],
 								Reason:  reason,
 							})
+						}
+						for _, u := range uncertain {
+							if u != "" && !seenUncertain[u] {
+								seenUncertain[u] = true
+								coverageLimits = append(coverageLimits, u)
+							}
 						}
 					}
 					if facts.Exposure.UFWRulesTruncated && len(hostExposed) < len(hostRisky) {
@@ -1398,24 +1407,31 @@ func formatRiskyListeners(list []shared.IDSListenPort, portMap map[int]riskyServ
 // ufwAllowsAnySource evaluates UFW rules top-to-bottom for an incoming TCP packet
 // to listener lp from an arbitrary internet source ("Anywhere").
 func ufwAllowsAnySource(lp shared.IDSListenPort, defaultIncoming string, rules []shared.HealthUFWRule) bool {
-	allows, _ := ufwAnalyzeAnySource(lp, defaultIncoming, rules)
+	allows, _, _ := ufwAnalyzeAnySource(lp, defaultIncoming, rules)
 	return allows
 }
 
-func ufwAnalyzeAnySource(lp shared.IDSListenPort, defaultIncoming string, rules []shared.HealthUFWRule) (bool, []string) {
+func ufwAnalyzeAnySource(lp shared.IDSListenPort, defaultIncoming string, rules []shared.HealthUFWRule) (bool, []string, []string) {
 	checkV4, checkV6 := listenerFamilies(lp)
 	var matched []string
+	var uncertain []string
 	if checkV4 {
-		if ok, desc := ufwFamilyAnalyzeAnyForListener(lp, false, defaultIncoming, rules); ok {
+		ok, desc, unc := ufwFamilyAnalyzeAnyForListener(lp, false, defaultIncoming, rules)
+		if ok {
 			matched = append(matched, desc)
+		} else if unc != "" {
+			uncertain = append(uncertain, unc)
 		}
 	}
 	if checkV6 {
-		if ok, desc := ufwFamilyAnalyzeAnyForListener(lp, true, defaultIncoming, rules); ok {
+		ok, desc, unc := ufwFamilyAnalyzeAnyForListener(lp, true, defaultIncoming, rules)
+		if ok {
 			matched = append(matched, desc)
+		} else if unc != "" {
+			uncertain = append(uncertain, unc)
 		}
 	}
-	return len(matched) > 0, matched
+	return len(matched) > 0, matched, uncertain
 }
 
 func listenerFamilies(lp shared.IDSListenPort) (v4, v6 bool) {
@@ -1453,64 +1469,335 @@ func ufwFamilyAllowsAny(port int, v6 bool, defaultIncoming string, rules []share
 	if v6 {
 		addr = "::"
 	}
-	ok, _ := ufwFamilyAnalyzeAnyForListener(shared.IDSListenPort{Port: port, Address: addr}, v6, defaultIncoming, rules)
+	ok, _, _ := ufwFamilyAnalyzeAnyForListener(shared.IDSListenPort{Port: port, Address: addr}, v6, defaultIncoming, rules)
 	return ok
 }
 
-// ufwRuleMatchesListenerDest reports whether rule r's optional destination IP/CIDR
-// (r.ToAddr) can match traffic delivered to listener lp, and whether a DENY/REJECT
-// on this rule covers the entire listener bind (so evaluation may stop early).
-func ufwRuleMatchesListenerDest(r shared.HealthUFWRule, lp shared.IDSListenPort) (matches bool, coversFullListener bool) {
+// ip128 represents an unsigned 128-bit IP address (IPv4 stored in low 32 bits).
+type ip128 struct {
+	hi, lo uint64
+}
+
+func (a ip128) cmp(b ip128) int {
+	if a.hi < b.hi {
+		return -1
+	}
+	if a.hi > b.hi {
+		return 1
+	}
+	if a.lo < b.lo {
+		return -1
+	}
+	if a.lo > b.lo {
+		return 1
+	}
+	return 0
+}
+
+func (a ip128) addOne() (ip128, bool) {
+	if a.lo < math.MaxUint64 {
+		return ip128{a.hi, a.lo + 1}, true
+	}
+	if a.hi < math.MaxUint64 {
+		return ip128{a.hi + 1, 0}, true
+	}
+	return ip128{}, false
+}
+
+func (a ip128) subOne() (ip128, bool) {
+	if a.lo > 0 {
+		return ip128{a.hi, a.lo - 1}, true
+	}
+	if a.hi > 0 {
+		return ip128{a.hi - 1, math.MaxUint64}, true
+	}
+	return ip128{}, false
+}
+
+type ipInterval struct {
+	start, end ip128
+}
+
+// ipRangeSet is a sorted slice of disjoint, non-adjacent inclusive IP intervals.
+type ipRangeSet []ipInterval
+
+func ip128FromAddr(ip netip.Addr) (ip128, bool) {
+	ip = ip.Unmap()
+	if ip.Is4() {
+		b := ip.As4()
+		return ip128{0, uint64(binary.BigEndian.Uint32(b[:]))}, false
+	}
+	b := ip.As16()
+	return ip128{binary.BigEndian.Uint64(b[:8]), binary.BigEndian.Uint64(b[8:])}, true
+}
+
+func ipIntervalFromPrefix(pfx netip.Prefix) (ipInterval, bool) {
+	pfx = pfx.Masked()
+	start, isV6 := ip128FromAddr(pfx.Addr())
+	bits := pfx.Bits()
+	if !isV6 {
+		hostBits := 32 - bits
+		var mask uint64
+		if hostBits == 32 {
+			mask = 0xFFFFFFFF
+		} else if hostBits > 0 {
+			mask = (uint64(1) << hostBits) - 1
+		}
+		return ipInterval{start: start, end: ip128{0, start.lo | mask}}, false
+	}
+	hostBits := 128 - bits
+	var hiMask, loMask uint64
+	switch {
+	case hostBits == 128:
+		hiMask, loMask = math.MaxUint64, math.MaxUint64
+	case hostBits >= 64:
+		loMask = math.MaxUint64
+		if hostBits > 64 {
+			hiMask = (uint64(1) << (hostBits - 64)) - 1
+		}
+	case hostBits > 0:
+		loMask = (uint64(1) << hostBits) - 1
+	}
+	return ipInterval{start: start, end: ip128{start.hi | hiMask, start.lo | loMask}}, true
+}
+
+func ipSetNormalize(in []ipInterval) ipRangeSet {
+	if len(in) == 0 {
+		return nil
+	}
+	sorted := make([]ipInterval, len(in))
+	copy(sorted, in)
+	slices.SortFunc(sorted, func(a, b ipInterval) int {
+		if c := a.start.cmp(b.start); c != 0 {
+			return c
+		}
+		return a.end.cmp(b.end)
+	})
+	out := make(ipRangeSet, 0, len(sorted))
+	out = append(out, sorted[0])
+	for _, cur := range sorted[1:] {
+		last := &out[len(out)-1]
+		adjacent := false
+		if next, ok := last.end.addOne(); ok && next.cmp(cur.start) >= 0 {
+			adjacent = true
+		}
+		if cur.start.cmp(last.end) <= 0 || adjacent {
+			if cur.end.cmp(last.end) > 0 {
+				last.end = cur.end
+			}
+			continue
+		}
+		out = append(out, cur)
+	}
+	return out
+}
+
+func ipSetUnion(a, b ipRangeSet) ipRangeSet {
+	if len(a) == 0 {
+		return b
+	}
+	if len(b) == 0 {
+		return a
+	}
+	comb := make([]ipInterval, 0, len(a)+len(b))
+	comb = append(comb, a...)
+	comb = append(comb, b...)
+	return ipSetNormalize(comb)
+}
+
+func ipSetIntersect(a, b ipRangeSet) ipRangeSet {
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	var out ipRangeSet
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		lo := a[i].start
+		if b[j].start.cmp(lo) > 0 {
+			lo = b[j].start
+		}
+		hi := a[i].end
+		if b[j].end.cmp(hi) < 0 {
+			hi = b[j].end
+		}
+		if lo.cmp(hi) <= 0 {
+			out = append(out, ipInterval{start: lo, end: hi})
+		}
+		if a[i].end.cmp(b[j].end) < 0 {
+			i++
+		} else {
+			j++
+		}
+	}
+	return out
+}
+
+func ipSetSubtract(a, b ipRangeSet) ipRangeSet {
+	if len(a) == 0 || len(b) == 0 {
+		return a
+	}
+	var out ipRangeSet
+	j := 0
+	for _, cur := range a {
+		for j < len(b) && b[j].end.cmp(cur.start) < 0 {
+			j++
+		}
+		rem := cur
+		exhausted := false
+		for k := j; k < len(b); k++ {
+			sub := b[k]
+			if sub.start.cmp(rem.end) > 0 {
+				break
+			}
+			if sub.start.cmp(rem.start) > 0 {
+				if prev, ok := sub.start.subOne(); ok {
+					out = append(out, ipInterval{start: rem.start, end: prev})
+				}
+			}
+			if sub.end.cmp(rem.end) >= 0 {
+				exhausted = true
+				break
+			}
+			next, ok := sub.end.addOne()
+			if !ok {
+				exhausted = true
+				break
+			}
+			rem.start = next
+		}
+		if !exhausted {
+			out = append(out, rem)
+		}
+	}
+	return out
+}
+
+func fullFamilyIPSet(v6 bool) ipRangeSet {
+	if !v6 {
+		return ipRangeSet{{start: ip128{0, 0}, end: ip128{0, 0xFFFFFFFF}}}
+	}
+	return ipRangeSet{{start: ip128{0, 0}, end: ip128{math.MaxUint64, math.MaxUint64}}}
+}
+
+func listenerIPDomain(lp shared.IDSListenPort, v6 bool) ipRangeSet {
+	if isWildcardBindAddr(lp.Address) {
+		all := fullFamilyIPSet(v6)
+		if !v6 {
+			lo, _ := ipIntervalFromPrefix(netip.MustParsePrefix("127.0.0.0/8"))
+			return ipSetSubtract(all, ipRangeSet{lo})
+		}
+		lo1, _ := ipIntervalFromPrefix(netip.MustParsePrefix("::1/128"))
+		loMapped, _ := ipIntervalFromPrefix(netip.MustParsePrefix("::ffff:127.0.0.0/104"))
+		return ipSetSubtract(all, ipSetNormalize([]ipInterval{lo1, loMapped}))
+	}
+	ip, err := netip.ParseAddr(strings.TrimSpace(strings.Trim(lp.Address, "[]")))
+	if err != nil {
+		return nil
+	}
+	ip = ip.Unmap()
+	if ip.IsLoopback() || ip.Is6() != v6 {
+		return nil
+	}
+	v, _ := ip128FromAddr(ip)
+	return ipRangeSet{{start: v, end: v}}
+}
+
+func ufwRuleDestIPSet(r shared.HealthUFWRule, v6 bool) (ipRangeSet, bool) {
 	toAddr := strings.TrimSpace(r.ToAddr)
 	if toAddr == "" {
-		return true, true
+		return fullFamilyIPSet(v6), true
 	}
 	if ip, err := netip.ParseAddr(toAddr); err == nil {
 		ip = ip.Unmap()
-		if ip.IsLoopback() {
-			return false, false
+		if ip.Is6() != v6 {
+			return nil, true
 		}
-		if isWildcardBindAddr(lp.Address) {
-			return true, false
-		}
-		if lip, err := netip.ParseAddr(strings.TrimSpace(strings.Trim(lp.Address, "[]"))); err == nil {
-			if lip.Unmap() == ip {
-				return true, true
-			}
-		}
-		return false, false
+		v, _ := ip128FromAddr(ip)
+		return ipRangeSet{{start: v, end: v}}, true
 	}
 	if pfx, err := netip.ParsePrefix(toAddr); err == nil {
-		pfx = pfx.Masked()
-		if pfx.Bits() == 0 {
-			return true, true
+		iv, isV6 := ipIntervalFromPrefix(pfx)
+		if isV6 != v6 {
+			return nil, true
 		}
-		if pfx.Addr().Unmap().IsLoopback() {
-			return false, false
-		}
-		if isWildcardBindAddr(lp.Address) {
-			return true, false
-		}
-		if lip, err := netip.ParseAddr(strings.TrimSpace(strings.Trim(lp.Address, "[]"))); err == nil {
-			if pfx.Contains(lip.Unmap()) {
-				return true, true
-			}
-		}
-		return false, false
+		return ipRangeSet{iv}, true
 	}
-	return false, false
+	return nil, false
 }
 
-func ufwFamilyAnalyzeAnyForListener(lp shared.IDSListenPort, v6 bool, defaultIncoming string, rules []shared.HealthUFWRule) (bool, string) {
+func isLoopbackInterface(iface string) bool {
+	return strings.EqualFold(strings.TrimSpace(iface), "lo")
+}
+
+// ufwRuleInInterface returns the inbound interface restriction of rule r.
+// New Agents populate r.InInterface directly; for legacy reports (InInterface=="")
+// we fall back to parsing exact "on <iface>" tokens from r.To and mark fromText=true
+// (or ambiguous=true when truncation/malformed syntax prevents reliable extraction).
+func ufwRuleInInterface(r shared.HealthUFWRule) (iface string, fromText bool, ambiguous bool) {
+	if s := strings.TrimSpace(r.InInterface); s != "" {
+		return s, false, false
+	}
+	to := strings.TrimSpace(r.To)
+	fields := strings.Fields(to)
+	onIdx := -1
+	for i, f := range fields {
+		if strings.EqualFold(f, "on") {
+			if onIdx >= 0 {
+				return "", true, true
+			}
+			onIdx = i
+		}
+	}
+	if onIdx < 0 {
+		if len(to) >= 96 {
+			return "", true, true
+		}
+		return "", false, false
+	}
+	if onIdx+1 >= len(fields) || len(to) >= 96 {
+		return "", true, true
+	}
+	cand := strings.TrimSpace(fields[onIdx+1])
+	if cand == "" || strings.HasPrefix(cand, "(") {
+		return "", true, true
+	}
+	return cand, true, false
+}
+
+func formatUFWRuleDesc(r shared.HealthUFWRule, port int) string {
+	to := strings.TrimSpace(r.To)
+	if to == "" {
+		to = strconv.Itoa(port) + "/tcp"
+		if r.InInterface != "" {
+			to += " on " + r.InInterface
+		}
+	}
+	from := strings.TrimSpace(r.From)
+	if from == "" {
+		from = "Anywhere"
+	}
+	if r.RuleNumber > 0 {
+		return fmt.Sprintf("#%d %s %s IN %s", r.RuleNumber, to, r.Action, from)
+	}
+	return fmt.Sprintf("%s %s IN %s", to, r.Action, from)
+}
+
+func ufwFamilyAnalyzeAnyForListener(lp shared.IDSListenPort, v6 bool, defaultIncoming string, rules []shared.HealthUFWRule) (bool, string, string) {
+	domain := listenerIPDomain(lp, v6)
+	if len(domain) == 0 {
+		return false, "", ""
+	}
 	port := lp.Port
+	var deniedAll ipRangeSet
+	deniedByIface := map[string]ipRangeSet{}
+	textDeniedByIface := map[string]ipRangeSet{}
+	uncertain := ""
+
 	for _, r := range rules {
 		if r.V6 != v6 {
 			continue
 		}
 		if r.Direction != "" && r.Direction != "IN" {
-			continue
-		}
-		if strings.Contains(strings.ToLower(r.To), " on lo") {
 			continue
 		}
 		if !ufwFromIsAnywhere(r.From) {
@@ -1519,37 +1806,72 @@ func ufwFamilyAnalyzeAnyForListener(lp shared.IDSListenPort, v6 bool, defaultInc
 		if !ufwRuleMatchesTCPPort(r, port) {
 			continue
 		}
-		matchesDest, coversFull := ufwRuleMatchesListenerDest(r, lp)
-		if !matchesDest {
+		iface, fromText, ambiguous := ufwRuleInInterface(r)
+		if ambiguous {
+			if uncertain == "" {
+				uncertain = fmt.Sprintf("UFW 规则包含无法可靠解析的网卡限定（%s），覆盖可能不完整", r.To)
+			}
+			continue
+		}
+		if isLoopbackInterface(iface) {
+			continue
+		}
+		ruleIPs, ok := ufwRuleDestIPSet(r, v6)
+		if !ok {
+			if uncertain == "" {
+				uncertain = fmt.Sprintf("UFW 规则包含无法解析的目标地址（%s），覆盖可能不完整", r.ToAddr)
+			}
+			continue
+		}
+		effIPs := ipSetIntersect(ruleIPs, domain)
+		if len(effIPs) == 0 {
 			continue
 		}
 		switch r.Action {
-		case "ALLOW", "LIMIT":
-			to := strings.TrimSpace(r.To)
-			if to == "" {
-				to = strconv.Itoa(port) + "/tcp"
-			}
-			from := strings.TrimSpace(r.From)
-			if from == "" {
-				from = "Anywhere"
-			}
-			if r.RuleNumber > 0 {
-				return true, fmt.Sprintf("#%d %s %s IN %s", r.RuleNumber, to, r.Action, from)
-			}
-			return true, fmt.Sprintf("%s %s IN %s", to, r.Action, from)
 		case "DENY", "REJECT":
-			if coversFull {
-				return false, ""
+			if iface == "" {
+				deniedAll = ipSetUnion(deniedAll, effIPs)
+				if len(ipSetSubtract(domain, deniedAll)) == 0 {
+					return false, "", uncertain
+				}
+			} else if fromText {
+				textDeniedByIface[iface] = ipSetUnion(textDeniedByIface[iface], effIPs)
+			} else {
+				deniedByIface[iface] = ipSetUnion(deniedByIface[iface], effIPs)
 			}
+		case "ALLOW", "LIMIT":
+			if iface == "" {
+				rem := ipSetSubtract(effIPs, deniedAll)
+				if len(rem) == 0 {
+					continue
+				}
+				return true, formatUFWRuleDesc(r, port), ""
+			}
+			blocked := ipSetUnion(deniedAll, deniedByIface[iface])
+			rem := ipSetSubtract(effIPs, blocked)
+			if len(rem) == 0 {
+				continue
+			}
+			if td := textDeniedByIface[iface]; len(td) > 0 {
+				if len(ipSetSubtract(rem, td)) == 0 {
+					if uncertain == "" {
+						uncertain = "旧版 Agent 未上报结构化网卡字段，无法可靠判断按网卡限定的 UFW 拒绝规则是否覆盖后续放行"
+					}
+					continue
+				}
+			}
+			return true, formatUFWRuleDesc(r, port), ""
 		}
 	}
 	if defaultIncoming == "allow" {
-		if v6 {
-			return true, "默认入站策略 allow (IPv6)"
+		if len(ipSetSubtract(domain, deniedAll)) > 0 {
+			if v6 {
+				return true, "默认入站策略 allow (IPv6)", ""
+			}
+			return true, "默认入站策略 allow (IPv4)", ""
 		}
-		return true, "默认入站策略 allow (IPv4)"
 	}
-	return false, ""
+	return false, "", uncertain
 }
 
 func ufwFromIsAnywhere(from string) bool {
@@ -1586,18 +1908,23 @@ func collectUnresolvedUFWAppRules(listeners []shared.IDSListenPort, rules []shar
 		if r.Action != "ALLOW" && r.Action != "LIMIT" {
 			continue
 		}
-		if strings.Contains(strings.ToLower(r.To), " on lo") || !ufwFromIsAnywhere(r.From) {
+		if !ufwFromIsAnywhere(r.From) {
+			continue
+		}
+		iface, _, _ := ufwRuleInInterface(r)
+		if isLoopbackInterface(iface) {
 			continue
 		}
 		if _, known := ufwKnownAppTCPPorts(r.App); known {
 			continue
 		}
+		ruleIPs, ok := ufwRuleDestIPSet(r, r.V6)
 		for _, lp := range listeners {
 			v4, v6 := listenerFamilies(lp)
 			if (r.V6 && !v6) || (!r.V6 && !v4) {
 				continue
 			}
-			if matchesDest, _ := ufwRuleMatchesListenerDest(r, lp); matchesDest {
+			if !ok || len(ipSetIntersect(ruleIPs, listenerIPDomain(lp, r.V6))) > 0 {
 				if !seen[r.App] {
 					seen[r.App] = true
 					apps = append(apps, r.App)

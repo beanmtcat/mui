@@ -818,6 +818,8 @@ func evalPkgUpdateAvailable(facts shared.HealthFacts) shared.HealthCheckResult {
 		return res
 	}
 
+	simTruncated := facts.Patches != nil && facts.Patches.SimulateOutputTruncated
+
 	var nonSec []shared.HealthPackageVersion
 	for _, p := range facts.Apps.Packages {
 		if p.Candidate != "" && !p.CandidateSecurity {
@@ -837,8 +839,13 @@ func evalPkgUpdateAvailable(facts shared.HealthFacts) shared.HealthCheckResult {
 			}
 			details = append(details, fmt.Sprintf("%s: %s → %s%s", p.Name, p.Version, p.Candidate, originNote))
 		}
-		res.Summary = fmt.Sprintf("关注清单中有 %d 个系统包存在非安全更新：%s", len(nonSec), strings.Join(names, "、"))
-		res.Actual = strings.Join(details, "；")
+		if simTruncated {
+			res.Summary = fmt.Sprintf("关注清单中至少有 %d 个系统包存在非安全更新（模拟输出超过上限）：%s", len(nonSec), strings.Join(names, "、"))
+			res.Actual = strings.Join(details, "；") + "（模拟输出超过 512 KB 上限，实际存在非安全更新的关注包可能更多）"
+		} else {
+			res.Summary = fmt.Sprintf("关注清单中有 %d 个系统包存在非安全更新：%s", len(nonSec), strings.Join(names, "、"))
+			res.Actual = strings.Join(details, "；")
+		}
 		res.Risk = "这些更新来自常规更新通道或第三方软件源，包含功能改进或非安全缺陷修复；第三方源不区分安全通道，建议按维护窗口核对变更日志后升级。"
 		firstPkg := nonSec[0].Name
 		if !safePkgNameRe.MatchString(firstPkg) {
@@ -848,6 +855,13 @@ func evalPkgUpdateAvailable(facts shared.HealthFacts) shared.HealthCheckResult {
 			Debian: fmt.Sprintf("apt-cache policy %s && apt-get -s upgrade  # 查看候选版本与来源", firstPkg),
 			Alpine: fmt.Sprintf("apk policy %s && apk upgrade --simulate  # 查看候选版本与来源", firstPkg),
 		}
+		return res
+	}
+
+	if simTruncated {
+		res.Status = shared.HealthStatusUnknown
+		res.Summary = "软件包升级模拟输出超过 512 KB 上限，无法确认关注系统包是否存在非安全更新"
+		res.Actual = "模拟升级输出已超过单次命令 512 KB 读取上限，截断位置之后的系统包候选版本未能解析"
 		return res
 	}
 

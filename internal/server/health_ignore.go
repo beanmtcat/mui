@@ -1,11 +1,14 @@
 package server
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -29,6 +32,27 @@ type storedHealthIgnore struct {
 	CreatedBy        string
 	CreatedAt        time.Time
 	EnrollGeneration int64
+}
+
+func computeHealthIgnoreVersion(ig *storedHealthIgnore) string {
+	if ig == nil {
+		return ""
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte(ig.CheckID))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(ig.Reason))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(ig.Severity))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strconv.FormatInt(ig.Until.UTC().UnixMilli(), 10)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(ig.CreatedBy))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strconv.FormatInt(ig.CreatedAt.UTC().UnixMilli(), 10)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strconv.FormatInt(ig.EnrollGeneration, 10)))
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 func isKnownHealthCheckID(checkID string) bool {
@@ -175,6 +199,7 @@ func applyHealthIgnores(checks []shared.HealthCheckResult, ignores map[string]st
 		if !isBaselineOnlyHealthCheckID(c.ID) && c.Status == shared.HealthStatusFail && len(ignores) > 0 {
 			if ig, ok := ignores[c.ID]; ok && nowUTC.Before(ig.Until) {
 				info := &shared.HealthIgnoreInfo{
+					Version:   computeHealthIgnoreVersion(&ig),
 					Reason:    ig.Reason,
 					Severity:  ig.Severity,
 					Until:     ig.Until.UTC(),
@@ -216,6 +241,7 @@ func (a *App) serverHealthIgnoreAdd(w http.ResponseWriter, r *http.Request) {
 		Reason        string `json:"reason"`
 		Days          *int   `json:"days"`
 		ReportVersion string `json:"reportVersion"`
+		IgnoreVersion string `json:"ignoreVersion"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -300,7 +326,41 @@ func (a *App) serverHealthIgnoreAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.healthClockNow()
-	until := now.Add(time.Duration(days) * 24 * time.Hour)
+	existing, err := a.Store.GetHealthIgnore(id, checkID)
+	if err != nil {
+		unlock()
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	if existing != nil && !now.Before(existing.Until) {
+		existing = nil
+	}
+	curIgnoreVer := computeHealthIgnoreVersion(existing)
+	reqIgnoreVer := strings.TrimSpace(in.IgnoreVersion)
+	wantDuration := time.Duration(days) * 24 * time.Hour
+	if reqIgnoreVer != curIgnoreVer {
+		// Treat an identical active submission as idempotent (keep original Until/CreatedAt).
+		if existing != nil &&
+			existing.EnrollGeneration == server.EnrollGeneration &&
+			healthSeverityRank(target.Severity) <= healthSeverityRank(existing.Severity) &&
+			existing.Reason == reason &&
+			existing.Severity == target.Severity &&
+			existing.CreatedBy == "admin" &&
+			existing.Until.Sub(existing.CreatedAt) == wantDuration {
+			unlock()
+			report, err := a.buildServerHealthReport(server)
+			if err != nil {
+				errorJSON(w, 500, err.Error())
+				return
+			}
+			writeJSON(w, 200, report)
+			return
+		}
+		unlock()
+		errorJSON(w, http.StatusConflict, "该检查项的忽略状态已被其他操作修改，请刷新页面后重新确认")
+		return
+	}
+	until := now.Add(wantDuration)
 	ig := storedHealthIgnore{
 		ServerID:         id,
 		CheckID:          checkID,
@@ -347,6 +407,11 @@ func (a *App) serverHealthIgnoreRemove(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 400, "缺少检查项 ID")
 		return
 	}
+	reqVersion := strings.TrimSpace(r.URL.Query().Get("version"))
+	if reqVersion == "" {
+		errorJSON(w, 400, "缺少忽略记录版本标识，请刷新页面后重试")
+		return
+	}
 
 	unlock := a.lockServer(id)
 	existing, err := a.Store.GetHealthIgnore(id, checkID)
@@ -358,6 +423,11 @@ func (a *App) serverHealthIgnoreRemove(w http.ResponseWriter, r *http.Request) {
 	if existing == nil {
 		unlock()
 		errorJSON(w, 404, "未找到对应的忽略记录")
+		return
+	}
+	if reqVersion != computeHealthIgnoreVersion(existing) {
+		unlock()
+		errorJSON(w, http.StatusConflict, "该检查项的忽略状态已被其他操作修改，请刷新页面后重试")
 		return
 	}
 	if _, err := a.Store.DeleteHealthIgnore(id, checkID); err != nil {
