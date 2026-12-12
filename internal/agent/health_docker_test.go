@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -259,4 +260,218 @@ func TestCollectDockerFactsLiveSocket(t *testing.T) {
 		}
 	}
 	t.Logf("live Docker %s: collected %d containers (truncated=%v)", facts.Docker.Version, len(facts.Docker.Containers), facts.Docker.ContainersTruncated)
+}
+
+func TestCollectDockerFacts_ContainerdImageStoreAndIdentity(t *testing.T) {
+	makeID := func(hexChar string) string { return strings.Repeat(hexChar, 64) }
+	cidBuild := makeID("1")
+	cidPull := makeID("2")
+	cidUnknown := makeID("3")
+	cidClassic := makeID("4")
+	cidBoth := makeID("5")
+	cidPullCap := makeID("6")
+	cidImgErr := makeID("7")
+
+	imgBuild := "sha256:" + makeID("a")
+	imgPull := "sha256:" + makeID("b")
+	imgUnknown := "sha256:" + makeID("c")
+	imgClassic := "sha256:" + makeID("d")
+	imgBoth := "sha256:" + makeID("e")
+	imgPullCap := "sha256:" + makeID("f")
+	imgErr := "sha256:" + makeID("9")
+
+	sockDir, err := os.MkdirTemp("/tmp", "mui-dk-id-*")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "d.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix socket: %v", err)
+	}
+	defer ln.Close()
+
+	containerSpecs := []struct {
+		cid, name, image, imgID string
+	}{
+		{cidBuild, "mui-web", "mui-web:latest", imgBuild},
+		{cidPull, "postgres", "postgres:15.20-bookworm", imgPull},
+		{cidUnknown, "ip", "ip:latest", imgUnknown},
+		{cidClassic, "classic-app", "nginx:1.26", imgClassic},
+		{cidBoth, "both-app", "ghcr.io/org/both:1.0", imgBoth},
+		{cidPullCap, "many-pulls", "redis:7", imgPullCap},
+		{cidImgErr, "img-err", "broken:1.0", imgErr},
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"Version":"29.10.2"}`))
+	})
+	mux.HandleFunc("/containers/json", func(w http.ResponseWriter, r *http.Request) {
+		var list []map[string]any
+		for _, cs := range containerSpecs {
+			list = append(list, map[string]any{
+				"Id":      cs.cid,
+				"Names":   []string{"/" + cs.name},
+				"Image":   cs.image,
+				"ImageID": cs.imgID,
+			})
+		}
+		_ = json.NewEncoder(w).Encode(list)
+	})
+	for _, cs := range containerSpecs {
+		cs := cs
+		mux.HandleFunc("/containers/"+cs.cid+"/json", func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id":    cs.cid,
+				"Name":  "/" + cs.name,
+				"Image": cs.imgID,
+				"Config": map[string]any{
+					"Image": cs.image,
+				},
+				"HostConfig": map[string]any{
+					"NetworkMode": "bridge",
+				},
+			})
+		})
+	}
+
+	// 1. Descriptor + Identity.Build -> containerd / build, Build.Ref must NOT leak.
+	mux.HandleFunc("/images/"+imgBuild+"/json", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"Id":"` + imgBuild + `",
+			"RepoTags":["mui-web:latest"],
+			"RepoDigests":["mui-web@` + imgBuild + `"],
+			"Os":"linux","Architecture":"amd64",
+			"Descriptor":{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"` + imgBuild + `","size":856},
+			"Identity":{"Build":[{"Ref":"secret-buildkit-ref-should-not-leak","CreatedAt":"2026-12-12T12:00:00Z"}]}
+		}`))
+	})
+	// 2. Descriptor + Identity.Pull -> containerd / pull with repos.
+	mux.HandleFunc("/images/"+imgPull+"/json", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"Id":"` + imgPull + `",
+			"RepoTags":["postgres:15.20-bookworm"],
+			"RepoDigests":["postgres@` + imgPull + `"],
+			"Os":"linux","Architecture":"amd64",
+			"Descriptor":{"digest":"` + imgPull + `"},
+			"Identity":{"Pull":[{"Repository":"docker.io/library/postgres"}]}
+		}`))
+	})
+	// 3. Descriptor + Identity=null -> containerd / unknown.
+	mux.HandleFunc("/images/"+imgUnknown+"/json", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"Id":"` + imgUnknown + `",
+			"RepoTags":["ip:latest"],
+			"RepoDigests":["ip@` + imgUnknown + `"],
+			"Os":"linux","Architecture":"amd64",
+			"Descriptor":{"digest":"` + imgUnknown + `"},
+			"Identity":null
+		}`))
+	})
+	// 4. Classic store: no Descriptor, no Identity -> classic / empty source & repos.
+	mux.HandleFunc("/images/"+imgClassic+"/json", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"Id":"` + imgClassic + `",
+			"RepoTags":["nginx:1.26"],
+			"RepoDigests":["nginx@` + imgClassic + `"],
+			"Os":"linux","Architecture":"amd64"
+		}`))
+	})
+	// 5. Both Build and Pull -> pull.
+	mux.HandleFunc("/images/"+imgBoth+"/json", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"Id":"` + imgBoth + `",
+			"RepoTags":["ghcr.io/org/both:1.0"],
+			"RepoDigests":["ghcr.io/org/both@` + imgBoth + `"],
+			"Os":"linux","Architecture":"amd64",
+			"Descriptor":{"digest":"` + imgBoth + `"},
+			"Identity":{
+				"Build":[{"Ref":"build-ref-1"}],
+				"Pull":[{"Repository":"ghcr.io/org/both"}]
+			}
+		}`))
+	})
+	// 6. Pull >5 items, with empty strings, ANSI escapes, and >256 rune repo -> capped at 5 & sanitized.
+	longRepo := "ghcr.io/org/" + strings.Repeat("r", 300)
+	mux.HandleFunc("/images/"+imgPullCap+"/json", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Id":           imgPullCap,
+			"RepoTags":     []string{"redis:7"},
+			"RepoDigests":  []string{"redis@" + imgPullCap},
+			"Os":           "linux",
+			"Architecture": "amd64",
+			"Descriptor":   map[string]any{"digest": imgPullCap},
+			"Identity": map[string]any{
+				"Pull": []map[string]string{
+					{"Repository": ""},
+					{"Repository": "   "},
+					{"Repository": "\x1b[31mdocker.io/library/redis"},
+					{"Repository": longRepo},
+					{"Repository": "ghcr.io/a/b"},
+					{"Repository": "quay.io/c/d"},
+					{"Repository": "gcr.io/e/f"},
+					{"Repository": "lscr.io/g/h"},
+					{"Repository": "mcr.microsoft.com/i/j"},
+				},
+			},
+		})
+	})
+	// 7. Image inspect returns 500 -> ImageStore, ImageSource, ImagePullRepos all empty.
+	mux.HandleFunc("/images/"+imgErr+"/json", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	env := &fakeHealthEnv{dockerSocket: sockPath}
+	facts := &shared.HealthFacts{Errors: map[string]string{}}
+	collectDockerFacts(context.Background(), env, facts, func(k string, e error) {
+		facts.Errors[k] = e.Error()
+	})
+
+	byName := map[string]shared.HealthDockerContainer{}
+	for _, c := range facts.Docker.Containers {
+		byName[c.Name] = c
+	}
+
+	if c := byName["mui-web"]; c.ImageStore != "containerd" || c.ImageSource != "build" || len(c.ImagePullRepos) != 0 {
+		t.Fatalf("case 1 (build): got %+v", c)
+	}
+	if c := byName["postgres"]; c.ImageStore != "containerd" || c.ImageSource != "pull" || !slices.Equal(c.ImagePullRepos, []string{"docker.io/library/postgres"}) {
+		t.Fatalf("case 2 (pull): got %+v", c)
+	}
+	if c := byName["ip"]; c.ImageStore != "containerd" || c.ImageSource != "unknown" || len(c.ImagePullRepos) != 0 {
+		t.Fatalf("case 3 (unknown): got %+v", c)
+	}
+	if c := byName["classic-app"]; c.ImageStore != "classic" || c.ImageSource != "" || len(c.ImagePullRepos) != 0 {
+		t.Fatalf("case 4 (classic): got %+v", c)
+	}
+	if c := byName["both-app"]; c.ImageStore != "containerd" || c.ImageSource != "pull" || !slices.Equal(c.ImagePullRepos, []string{"ghcr.io/org/both"}) {
+		t.Fatalf("case 5 (build+pull): got %+v", c)
+	}
+	if c := byName["many-pulls"]; c.ImageStore != "containerd" || c.ImageSource != "pull" || len(c.ImagePullRepos) != 5 {
+		t.Fatalf("case 6 (cap 5): got len=%d repos=%+v", len(c.ImagePullRepos), c.ImagePullRepos)
+	} else {
+		if c.ImagePullRepos[0] != "docker.io/library/redis" {
+			t.Fatalf("case 6 ANSI not stripped: %q", c.ImagePullRepos[0])
+		}
+		if len([]rune(c.ImagePullRepos[1])) != 256 {
+			t.Fatalf("case 6 long repo not truncated to 256: len=%d", len([]rune(c.ImagePullRepos[1])))
+		}
+	}
+	if c := byName["img-err"]; c.ImageStore != "" || c.ImageSource != "" || len(c.ImagePullRepos) != 0 || c.InspectError == "" {
+		t.Fatalf("case 7 (inspect fail): got %+v", c)
+	}
+
+	raw, err := json.Marshal(facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "secret-buildkit-ref-should-not-leak") {
+		t.Fatalf("Build.Ref must never be reported in serialized facts: %s", string(raw))
+	}
 }

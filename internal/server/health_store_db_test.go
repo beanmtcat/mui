@@ -268,8 +268,9 @@ func runHealthImageScanStoreSuite(t *testing.T, s *Store) {
 	d1 := "sha256:" + strings.Repeat("1", 56) + ID()[:8]
 	d2 := "sha256:" + strings.Repeat("2", 56) + ID()[:8]
 	d3 := "sha256:" + strings.Repeat("3", 56) + ID()[:8]
+	d4 := "sha256:" + strings.Repeat("4", 56) + ID()[:8]
 	t.Cleanup(func() {
-		_, _ = s.DB.Exec(`DELETE FROM mui_image_scans WHERE digest IN ($1,$2,$3)`, d1, d2, d3)
+		_, _ = s.DB.Exec(`DELETE FROM mui_image_scans WHERE digest IN ($1,$2,$3,$4)`, d1, d2, d3, d4)
 	})
 
 	enq, err := s.EnqueueImageScan(d1, "linux/amd64", "docker.io/library/nginx@"+d1, now)
@@ -342,9 +343,50 @@ func runHealthImageScanStoreSuite(t *testing.T, s *Store) {
 	if err != nil || len(reclaimed) == 0 {
 		t.Fatalf("ReclaimStaleRunningImageScans: %+v err=%v", reclaimed, err)
 	}
-	// Backoff within 1h after failed reclaim.
+	// Backoff within 1h after failed reclaim (other error -> 1h backoff).
 	if enq, err := s.EnqueueImageScan(d3, "linux/amd64", "ghcr.io/x/y@"+d3, now.Add(30*time.Minute)); err != nil || enq {
 		t.Fatalf("expected 1h backoff after failed: enq=%v err=%v", enq, err)
+	}
+	if enq, err := s.EnqueueImageScan(d3, "linux/amd64", "ghcr.io/x/y@"+d3, now.Add(18*time.Minute+61*time.Minute)); err != nil || !enq {
+		t.Fatalf("expected re-enqueue after 1h for non-not-found failed error: enq=%v err=%v", enq, err)
+	}
+	if c3c, err := s.ClaimNextImageScan(now.Add(80*time.Minute), 10); err != nil || c3c == nil || c3c.Digest != d3 {
+		t.Fatalf("claim re-enqueued d3: %+v err=%v", c3c, err)
+	}
+	if ok, err := s.CompleteImageScan(d3, "linux/amd64", shared.ImageScanStatusDone, "", "0.77.0", now, res, now.Add(81*time.Minute)); err != nil || !ok {
+		t.Fatalf("complete re-enqueued d3: ok=%v err=%v", ok, err)
+	}
+
+	// Remote-not-found failed error uses 24h backoff: blocked at +2h, re-enqueued at +25h.
+	if _, err := s.EnqueueImageScan(d4, "linux/amd64", "docker.io/library/minio@"+d4, now); err != nil {
+		t.Fatal(err)
+	}
+	if c4, err := s.ClaimNextImageScan(now.Add(time.Minute), 10); err != nil || c4 == nil || c4.Digest != d4 {
+		t.Fatalf("claim d4: %+v err=%v", c4, err)
+	}
+	tFail4 := now.Add(2 * time.Minute)
+	if ok, err := s.CompleteImageScan(d4, "linux/amd64", shared.ImageScanStatusFailed, imageScanErrRemoteNotFound, "0.77.0", now, nil, tFail4); err != nil || !ok {
+		t.Fatalf("complete d4 failed: ok=%v err=%v", ok, err)
+	}
+	if enq, err := s.EnqueueImageScan(d4, "linux/amd64", "docker.io/library/minio@"+d4, tFail4.Add(2*time.Hour)); err != nil || enq {
+		t.Fatalf("remote-not-found failed row must stay backed off at +2h: enq=%v err=%v", enq, err)
+	}
+	if enq, err := s.EnqueueImageScan(d4, "linux/amd64", "docker.io/library/minio@"+d4, tFail4.Add(25*time.Hour)); err != nil || !enq {
+		t.Fatalf("remote-not-found failed row should re-enqueue after 24h (+25h): enq=%v err=%v", enq, err)
+	}
+	// Complete as failed again, then verify RecordUnsupportedImageScan overwrites failed -> unsupported.
+	if c4b, err := s.ClaimNextImageScan(tFail4.Add(25*time.Hour+time.Minute), 10); err != nil || c4b == nil || c4b.Digest != d4 {
+		t.Fatalf("claim d4 second time: %+v err=%v", c4b, err)
+	}
+	if ok, err := s.CompleteImageScan(d4, "linux/amd64", shared.ImageScanStatusFailed, imageScanErrRemoteNotFound, "0.77.0", now, nil, tFail4.Add(25*time.Hour+2*time.Minute)); err != nil || !ok {
+		t.Fatalf("complete d4 failed second time: ok=%v err=%v", ok, err)
+	}
+	if err := s.RecordUnsupportedImageScan(d4, "linux/amd64", "mui-web:latest", "本地构建镜像，未从镜像仓库拉取，不支持远程扫描", tFail4.Add(26*time.Hour)); err != nil {
+		t.Fatalf("RecordUnsupportedImageScan overwrite failed: %v", err)
+	}
+	row4, err := s.LoadImageScan(d4, "linux/amd64")
+	if err != nil || row4 == nil || row4.Status != shared.ImageScanStatusUnsupported || !strings.Contains(row4.Error, "本地构建镜像") {
+		t.Fatalf("expected failed row overwritten to unsupported, got %+v err=%v", row4, err)
 	}
 }
 

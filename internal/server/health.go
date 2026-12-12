@@ -1490,6 +1490,43 @@ func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
 			c.ImageOS = shared.SanitizeHealthField(c.ImageOS, 32)
 			c.ImageArch = shared.SanitizeHealthField(c.ImageArch, 32)
 			c.ImageVariant = shared.SanitizeHealthField(c.ImageVariant, 32)
+			switch strings.ToLower(strings.TrimSpace(c.ImageStore)) {
+			case "containerd":
+				c.ImageStore = "containerd"
+			case "classic":
+				c.ImageStore = "classic"
+			default:
+				c.ImageStore = ""
+			}
+			if c.ImageStore == "containerd" {
+				switch strings.ToLower(strings.TrimSpace(c.ImageSource)) {
+				case "pull":
+					c.ImageSource = "pull"
+				case "build":
+					c.ImageSource = "build"
+				case "unknown":
+					c.ImageSource = "unknown"
+				default:
+					c.ImageSource = ""
+				}
+				if len(c.ImagePullRepos) > 5 {
+					c.ImagePullRepos = c.ImagePullRepos[:5]
+				}
+				cleanPull := make([]string, 0, len(c.ImagePullRepos))
+				for _, repo := range c.ImagePullRepos {
+					if cr := shared.SanitizeHealthField(repo, 256); cr != "" {
+						cleanPull = append(cleanPull, cr)
+					}
+				}
+				if len(cleanPull) > 0 {
+					c.ImagePullRepos = cleanPull
+				} else {
+					c.ImagePullRepos = nil
+				}
+			} else {
+				c.ImageSource = ""
+				c.ImagePullRepos = nil
+			}
 			c.NetworkMode = shared.SanitizeHealthField(c.NetworkMode, 64)
 			c.InspectError = shared.SanitizeHealthField(c.InspectError, 240)
 			if len(c.RepoTags) > 5 {

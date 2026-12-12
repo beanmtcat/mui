@@ -145,7 +145,7 @@ func resolveServerImageContainerScans(facts shared.HealthFacts, ctx healthEvalCo
 					}
 				}
 			case shared.ImageScanStatusFailed:
-				if ctx.ImageScanPendingOnExpired && (row.FinishedAt.IsZero() || now.Sub(row.FinishedAt) >= imageScanFailedBackoff) {
+				if ctx.ImageScanPendingOnExpired && (row.FinishedAt.IsZero() || now.Sub(row.FinishedAt) >= imageScanFailedBackoffForError(row.Error)) {
 					view.Status = shared.ImageScanStatusQueued
 					pending = true
 				} else {

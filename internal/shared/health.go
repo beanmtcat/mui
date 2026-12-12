@@ -382,6 +382,9 @@ type HealthDockerContainer struct {
 	ImageOS         string              `json:"imageOs,omitempty"`
 	ImageArch       string              `json:"imageArch,omitempty"`
 	ImageVariant    string              `json:"imageVariant,omitempty"`
+	ImageStore      string              `json:"imageStore,omitempty"`     // "containerd" | "classic"; empty when image inspect failed
+	ImageSource     string              `json:"imageSource,omitempty"`    // "pull" | "build" | "unknown"; only set when ImageStore == "containerd"
+	ImagePullRepos  []string            `json:"imagePullRepos,omitempty"` // from Identity.Pull[].Repository
 	Privileged      bool                `json:"privileged,omitempty"`
 	NetworkMode     string              `json:"networkMode,omitempty"`
 	Ports           []HealthDockerPort  `json:"ports,omitempty"`

@@ -641,3 +641,219 @@ func (s *stubImageScanRunner) Version(context.Context) string {
 	}
 	return "0.77.0"
 }
+
+func TestResolveContainerImageTarget_ContainerdSource(t *testing.T) {
+	dWeb := "sha256:e0e22cbfb7a4adbed8e616677da0e3948f7c999c273e70b35b58e7f21c93335a"
+	dPG := "sha256:0cb9251234567890abcdef1234567890abcdef1234567890abcdef1234567890"
+	dTrivy := "sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
+	dRedis := "sha256:11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff"
+	dNginx := "sha256:223344556677889900aabbccddeeff11223344556677889900aabbccddeeff11"
+	dIP := "sha256:3344556677889900aabbccddeeff11223344556677889900aabbccddeeff1122"
+
+	cases := []struct {
+		name         string
+		container    shared.HealthDockerContainer
+		wantSupport  bool
+		wantImageRef string
+		wantDigest   string
+		wantReason   string
+	}{
+		{
+			name: "1_containerd_local_build_mui_web",
+			container: shared.HealthDockerContainer{
+				Name:        "mui-web",
+				Image:       "mui-web:latest",
+				RepoDigests: []string{"mui-web@" + dWeb},
+				ImageOS:     "linux",
+				ImageArch:   "amd64",
+				ImageStore:  "containerd",
+				ImageSource: "build",
+			},
+			wantSupport: false,
+			wantDigest:  dWeb,
+			wantReason:  "本地构建镜像，未从镜像仓库拉取，不支持远程扫描",
+		},
+		{
+			name: "2_containerd_pull_postgres",
+			container: shared.HealthDockerContainer{
+				Name:           "postgres",
+				Image:          "postgres:15.20-bookworm",
+				RepoDigests:    []string{"postgres@" + dPG},
+				ImageOS:        "linux",
+				ImageArch:      "amd64",
+				ImageStore:     "containerd",
+				ImageSource:    "pull",
+				ImagePullRepos: []string{"docker.io/library/postgres"},
+			},
+			wantSupport:  true,
+			wantImageRef: "docker.io/library/postgres@" + dPG,
+			wantDigest:   dPG,
+		},
+		{
+			name: "3_containerd_pull_trivy_pinned",
+			container: shared.HealthDockerContainer{
+				Name:           "mui-trivy",
+				Image:          "aquasec/trivy:0.77.0@" + dTrivy,
+				RepoDigests:    []string{"aquasec/trivy@" + dTrivy},
+				ImageOS:        "linux",
+				ImageArch:      "amd64",
+				ImageStore:     "containerd",
+				ImageSource:    "pull",
+				ImagePullRepos: []string{"docker.io/aquasec/trivy"},
+			},
+			wantSupport:  true,
+			wantImageRef: "docker.io/aquasec/trivy@" + dTrivy,
+			wantDigest:   dTrivy,
+		},
+		{
+			name: "4_containerd_pull_index_docker_io_normalized",
+			container: shared.HealthDockerContainer{
+				Name:           "redis",
+				Image:          "redis:6.2-alpine",
+				RepoDigests:    []string{"redis@" + dRedis},
+				ImageOS:        "linux",
+				ImageArch:      "amd64",
+				ImageStore:     "containerd",
+				ImageSource:    "pull",
+				ImagePullRepos: []string{"index.docker.io/library/redis"},
+			},
+			wantSupport:  true,
+			wantImageRef: "docker.io/library/redis@" + dRedis,
+			wantDigest:   dRedis,
+		},
+		{
+			name: "5_containerd_pull_repo_mismatch_retagged",
+			container: shared.HealthDockerContainer{
+				Name:           "nginx",
+				Image:          "nginx:latest",
+				RepoDigests:    []string{"nginx@" + dNginx},
+				ImageOS:        "linux",
+				ImageArch:      "amd64",
+				ImageStore:     "containerd",
+				ImageSource:    "pull",
+				ImagePullRepos: []string{"docker.io/someone/other"},
+			},
+			wantSupport: false,
+			wantDigest:  dNginx,
+			wantReason:  "镜像来源仓库与 RepoDigests 不一致（可能为本地重打标签）",
+		},
+		{
+			name: "6_containerd_unknown_source_ip",
+			container: shared.HealthDockerContainer{
+				Name:        "ip",
+				Image:       "ip:latest",
+				RepoDigests: []string{"ip@" + dIP},
+				ImageOS:     "linux",
+				ImageArch:   "amd64",
+				ImageStore:  "containerd",
+				ImageSource: "unknown",
+			},
+			wantSupport: false,
+			wantDigest:  dIP,
+			wantReason:  "无法确认镜像来源（可能为 docker load 导入或本地构建），重新从仓库拉取后可扫描",
+		},
+		{
+			name: "6b_containerd_unknown_source_embyserver",
+			container: shared.HealthDockerContainer{
+				Name:        "embyserver",
+				Image:       "amilys/embyserver",
+				RepoDigests: []string{"amilys/embyserver@" + dIP},
+				ImageOS:     "linux",
+				ImageArch:   "amd64",
+				ImageStore:  "containerd",
+				ImageSource: "unknown",
+			},
+			wantSupport: false,
+			wantDigest:  dIP,
+			wantReason:  "无法确认镜像来源（可能为 docker load 导入或本地构建），重新从仓库拉取后可扫描",
+		},
+		{
+			name: "7_legacy_agent_empty_store_keeps_existing_behavior",
+			container: shared.HealthDockerContainer{
+				Name:        "mui-web",
+				Image:       "mui-web:latest",
+				RepoDigests: []string{"mui-web@" + dWeb},
+				ImageOS:     "linux",
+				ImageArch:   "amd64",
+			},
+			wantSupport:  true,
+			wantImageRef: "docker.io/library/mui-web@" + dWeb,
+			wantDigest:   dWeb,
+		},
+		{
+			name: "8_classic_empty_repodigests_keeps_original_reason",
+			container: shared.HealthDockerContainer{
+				Name:       "local-classic",
+				Image:      "mybuild:dev",
+				ImageOS:    "linux",
+				ImageArch:  "amd64",
+				ImageStore: "classic",
+			},
+			wantSupport: false,
+			wantReason:  "本地构建或未推送镜像，无 RepoDigests",
+		},
+		{
+			name: "9_missing_platform_still_fails_platform_check",
+			container: shared.HealthDockerContainer{
+				Name:           "postgres",
+				Image:          "postgres:15.20-bookworm",
+				RepoDigests:    []string{"postgres@" + dPG},
+				ImageOS:        "linux",
+				ImageArch:      "",
+				ImageStore:     "containerd",
+				ImageSource:    "pull",
+				ImagePullRepos: []string{"docker.io/library/postgres"},
+			},
+			wantSupport: false,
+			wantDigest:  dPG,
+			wantReason:  "容器平台信息缺失",
+		},
+		{
+			name: "bare_image_id_compares_matched_repodigest_repo",
+			container: shared.HealthDockerContainer{
+				Name:           "bare-pg",
+				Image:          dPG,
+				RepoDigests:    []string{"postgres@" + dPG},
+				ImageOS:        "linux",
+				ImageArch:      "amd64",
+				ImageStore:     "containerd",
+				ImageSource:    "pull",
+				ImagePullRepos: []string{"docker.io/library/postgres"},
+			},
+			wantSupport:  true,
+			wantImageRef: "docker.io/library/postgres@" + dPG,
+			wantDigest:   dPG,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveContainerImageTarget(tc.container, shared.HealthFacts{}, shared.Server{})
+			if got.Supported != tc.wantSupport {
+				t.Fatalf("Supported=%v want %v (reason=%q)", got.Supported, tc.wantSupport, got.Reason)
+			}
+			if tc.wantImageRef != "" && got.ImageRef != tc.wantImageRef {
+				t.Fatalf("ImageRef=%q want %q", got.ImageRef, tc.wantImageRef)
+			}
+			if tc.wantDigest != "" && got.Digest != tc.wantDigest {
+				t.Fatalf("Digest=%q want %q", got.Digest, tc.wantDigest)
+			}
+			if tc.wantReason != "" && got.Reason != tc.wantReason {
+				t.Fatalf("Reason=%q want %q", got.Reason, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestClassifyTrivyErrorMessage_RemoteNotFoundBeforeUnauthorized(t *testing.T) {
+	rawProd := `2026-12-12T12:00:00Z FATAL Fatal error image scan error: scan error: unable to initialize a scanner: unable to initialize a docker scanner: 1 error occurred: unable to initialize container image: unable to find the specified image "docker.io/library/ip@sha256:3344556677889900aabbccddeeff11223344556677889900aabbccddeeff1122" in ["remote"]: GET https://index.docker.io/v2/library/ip/manifests/sha256:33445566: UNAUTHORIZED: authentication required`
+	if got := classifyTrivyErrorMessage(rawProd); got != imageScanErrRemoteNotFound {
+		t.Fatalf("classifyTrivyErrorMessage(prod unable-to-find+UNAUTHORIZED) = %q, want %q", got, imageScanErrRemoteNotFound)
+	}
+	if got := classifyTrivyErrorMessage("GET https://ghcr.io/v2/org/priv/manifests/sha256:abc: UNAUTHORIZED: authentication required"); got != "镜像仓库拒绝访问（可能为私有镜像或凭据无效）" {
+		t.Fatalf("pure UNAUTHORIZED should still classify as access denied, got %q", got)
+	}
+	if got := classifyTrivyErrorMessage("TOOMANYREQUESTS: You have reached your pull rate limit"); !strings.Contains(got, "拉取频率受限") {
+		t.Fatalf("rate limit classification broken: %q", got)
+	}
+}

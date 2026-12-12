@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	defaultTrivyBinary      = "/usr/local/bin/trivy"
-	imageScanPerImageTimout = 10 * time.Minute
+	defaultTrivyBinary         = "/usr/local/bin/trivy"
+	imageScanPerImageTimout    = 10 * time.Minute
+	imageScanErrRemoteNotFound = "镜像或对应平台摘要在远程仓库中不存在"
 )
 
 type imageScanRunRequest struct {
@@ -254,10 +255,10 @@ func classifyTrivyErrorMessage(msg string) string {
 		return "镜像仓库拉取频率受限（可在体检设置中配置 Docker Hub 只读令牌）"
 	case strings.Contains(low, "unauthenticated") && strings.Contains(low, "token"):
 		return "Trivy 服务端鉴权失败，请检查 MUI_TRIVY_TOKEN 配置"
+	case strings.Contains(low, "manifest unknown") || strings.Contains(low, "name unknown") || strings.Contains(low, "not found") || strings.Contains(low, "unable to find the specified image"):
+		return imageScanErrRemoteNotFound
 	case strings.Contains(low, "unauthorized") || strings.Contains(low, "denied"):
 		return "镜像仓库拒绝访问（可能为私有镜像或凭据无效）"
-	case strings.Contains(low, "manifest unknown") || strings.Contains(low, "name unknown") || strings.Contains(low, "not found"):
-		return "镜像或对应平台摘要在远程仓库中不存在"
 	case strings.Contains(low, "connection refused") || strings.Contains(low, "no such host") || strings.Contains(low, "dial tcp"):
 		return "无法连接 Trivy 服务端或上游镜像仓库"
 	default:

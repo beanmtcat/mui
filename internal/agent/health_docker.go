@@ -200,6 +200,15 @@ type dockerImageInspectResp struct {
 	Config       struct {
 		Env []string `json:"Env"`
 	} `json:"Config"`
+	Descriptor struct {
+		Digest string `json:"digest"`
+	} `json:"Descriptor"`
+	Identity *struct {
+		Pull []struct {
+			Repository string `json:"Repository"`
+		} `json:"Pull"`
+		Build []json.RawMessage `json:"Build"`
+	} `json:"Identity"`
 }
 
 // extractAllowedVersionEnv extracts ONLY the 9 allowlisted software-version
@@ -461,6 +470,28 @@ func collectDockerFacts(ctx context.Context, env healthEnv, facts *shared.Health
 				c.ImageOS = shared.SanitizeHealthField(img.OS, 32)
 				c.ImageArch = shared.SanitizeHealthField(img.Architecture, 32)
 				c.ImageVariant = shared.SanitizeHealthField(img.Variant, 32)
+				if strings.TrimSpace(img.Descriptor.Digest) != "" {
+					c.ImageStore = "containerd"
+					var rawPullRepos []string
+					if img.Identity != nil {
+						for _, p := range img.Identity.Pull {
+							if r := strings.TrimSpace(p.Repository); r != "" {
+								rawPullRepos = append(rawPullRepos, r)
+							}
+						}
+					}
+					c.ImagePullRepos = sanitizeStringList(rawPullRepos, dockerMaxRepoRefs, 256)
+					switch {
+					case len(c.ImagePullRepos) > 0:
+						c.ImageSource = "pull"
+					case img.Identity != nil && len(img.Identity.Build) > 0:
+						c.ImageSource = "build"
+					default:
+						c.ImageSource = "unknown"
+					}
+				} else {
+					c.ImageStore = "classic"
+				}
 				if ts := strings.TrimSpace(img.Created); ts != "" {
 					if t, perr := time.Parse(time.RFC3339Nano, ts); perr == nil {
 						u := t.UTC()

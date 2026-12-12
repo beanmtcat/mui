@@ -433,6 +433,37 @@ func resolveContainerImageTarget(c shared.HealthDockerContainer, facts shared.He
 		return out
 	}
 
+	if c.ImageStore == "containerd" {
+		matchedRepoPart, matchedDigest, hasAt := strings.Cut(matchedRaw, "@")
+		if hasAt && imageDigestRe.MatchString(matchedDigest) {
+			out.Digest = matchedDigest
+		}
+		if len(c.ImagePullRepos) > 0 {
+			pullKeys := make(map[string]bool, len(c.ImagePullRepos))
+			for _, rawRepo := range c.ImagePullRepos {
+				if rk, _, isID, err := extractContainerImageRepo(rawRepo); err == nil && !isID && rk != "" {
+					pullKeys[rk] = true
+				}
+			}
+			matchedRepoKey := ""
+			if matchedRepoPart != "" {
+				if rk, _, isID, err := extractContainerImageRepo(matchedRepoPart); err == nil && !isID {
+					matchedRepoKey = rk
+				}
+			}
+			if matchedRepoKey == "" || !pullKeys[matchedRepoKey] {
+				out.Reason = "镜像来源仓库与 RepoDigests 不一致（可能为本地重打标签）"
+				return out
+			}
+		} else if c.ImageSource == "build" {
+			out.Reason = "本地构建镜像，未从镜像仓库拉取，不支持远程扫描"
+			return out
+		} else {
+			out.Reason = "无法确认镜像来源（可能为 docker load 导入或本地构建），重新从仓库拉取后可扫描"
+			return out
+		}
+	}
+
 	parsed, err := parseAndValidateDigestReference(matchedRaw)
 	if err != nil {
 		firstMatchErr = err

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"mui/internal/shared"
@@ -13,11 +14,19 @@ const (
 	imageScanCacheTTL          = 24 * time.Hour
 	imageScanPrevResultMaxAge  = 7 * 24 * time.Hour
 	imageScanFailedBackoff     = 1 * time.Hour
+	imageScanNotFoundBackoff   = 24 * time.Hour
 	imageScanRunningStaleAfter = 15 * time.Minute
 	maxImageScanConcurrency    = 2
 	// Distinct 64-bit PG advisory lock key for mui_image_scans ("muiimgsc").
 	imageScanPGLockKey int64 = 0x6d7569696d677363
 )
+
+func imageScanFailedBackoffForError(errMsg string) time.Duration {
+	if strings.HasPrefix(errMsg, imageScanErrRemoteNotFound) {
+		return imageScanNotFoundBackoff
+	}
+	return imageScanFailedBackoff
+}
 
 const imageScanSelectCols = `digest,platform,image_ref,status,error,queued_at,started_at,finished_at,attempts,trivy_version,db_updated_at,result,prev_result,prev_finished_at,prev_db_updated_at,prev_trivy_version`
 
@@ -150,19 +159,20 @@ func (s *Store) LoadImageScansByKeys(keys []imageScanKey) (map[imageScanKey]stor
 // EnqueueImageScan ensures (digest, platform) is queued for scanning unless:
 //   - a done result finished within the last 24 hours (cache hit),
 //   - it is already queued or running, or
-//   - a failed attempt finished within the last 1 hour (backoff).
+//   - a failed attempt finished within its backoff window (24 hours for
+//     remote-not-found errors, 1 hour for other failures).
 //
 // It returns true when the row was newly transitioned to queued.
 func (s *Store) EnqueueImageScan(digest, platform, imageRef string, now time.Time) (bool, error) {
 	nowMs := now.UTC().UnixMilli()
 	enqueued := false
 	err := s.withImageScanLockTx(func(tx *sql.Tx) error {
-		var status string
+		var status, errMsg string
 		var finishedMs int64
 		err := tx.QueryRow(
-			`SELECT status,finished_at FROM mui_image_scans WHERE digest=$1 AND platform=$2`,
+			`SELECT status,finished_at,error FROM mui_image_scans WHERE digest=$1 AND platform=$2`,
 			digest, platform,
-		).Scan(&status, &finishedMs)
+		).Scan(&status, &finishedMs, &errMsg)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -188,7 +198,7 @@ func (s *Store) EnqueueImageScan(digest, platform, imageRef string, now time.Tim
 				enqueued = true
 				return nil
 			case shared.ImageScanStatusFailed:
-				if finishedMs > 0 && now.UTC().Sub(time.UnixMilli(finishedMs).UTC()) < imageScanFailedBackoff {
+				if finishedMs > 0 && now.UTC().Sub(time.UnixMilli(finishedMs).UTC()) < imageScanFailedBackoffForError(errMsg) {
 					return nil
 				}
 			}
