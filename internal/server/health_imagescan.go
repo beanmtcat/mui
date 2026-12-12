@@ -26,7 +26,43 @@ const (
 	maxImageScanOutBytes  = 64 << 20 // 64 MiB
 	minImageScanFreeBytes = 2 << 30  // 2 GiB
 	imageScanDBStaleAge   = 3 * 24 * time.Hour
+
+	imageUnsupportedLocalBuild         = "local_build"
+	imageUnsupportedUnknownSource      = "unknown_source"
+	imageUnsupportedRetagged           = "retagged"
+	imageUnsupportedNoRepoDigest       = "no_repo_digest"
+	imageUnsupportedRegistryNotAllowed = "registry_not_allowed"
+	imageUnsupportedPlatform           = "platform"
+	imageUnsupportedInvalidRef         = "invalid_ref"
 )
+
+func imageUnsupportedKindLabel(kind string) string {
+	switch kind {
+	case imageUnsupportedLocalBuild:
+		return "本地构建"
+	case imageUnsupportedUnknownSource:
+		return "来源未知"
+	case imageUnsupportedRetagged:
+		return "重打标签"
+	case imageUnsupportedNoRepoDigest:
+		return "未推送"
+	case imageUnsupportedRegistryNotAllowed:
+		return "仓库不在范围"
+	case imageUnsupportedPlatform:
+		return "平台信息缺失"
+	case imageUnsupportedInvalidRef:
+		return "引用无效"
+	default:
+		return "其他"
+	}
+}
+
+func classifyRepoParseReasonKind(err error) string {
+	if err != nil && strings.Contains(err.Error(), "不在可扫描范围内") {
+		return imageUnsupportedRegistryNotAllowed
+	}
+	return imageUnsupportedInvalidRef
+}
 
 // allowedImageRegistryHosts is the strict SSRF allowlist of public OCI
 // registries the panel is allowed to contact when scanning container images.
@@ -69,6 +105,7 @@ type resolvedContainerImageTarget struct {
 	Exposure      containerExposureInfo
 	Supported     bool
 	Reason        string // populated when !Supported
+	ReasonKind    string // enum kind populated when !Supported
 	RegistryHost  string // canonical host when Supported
 	ImageRef      string // normalized "<host>/<repo>@sha256:..." when Supported
 	Digest        string // "sha256:..." (or synthetic unsupported key when recording unsupported rows)
@@ -381,12 +418,14 @@ func resolveContainerImageTarget(c shared.HealthDockerContainer, facts shared.He
 
 	if len(c.RepoDigests) == 0 {
 		out.Reason = "本地构建或未推送镜像，无 RepoDigests"
+		out.ReasonKind = imageUnsupportedNoRepoDigest
 		return out
 	}
 
 	imgRepoKey, _, isBareID, imgErr := extractContainerImageRepo(c.Image)
 	if imgErr != nil {
 		out.Reason = imgErr.Error()
+		out.ReasonKind = imageUnsupportedInvalidRef
 		return out
 	}
 
@@ -426,10 +465,12 @@ func resolveContainerImageTarget(c shared.HealthDockerContainer, facts shared.He
 		if !isBareID {
 			if _, _, err := parseNormalizedRepo(imgRepoKey); err != nil {
 				out.Reason = err.Error()
+				out.ReasonKind = classifyRepoParseReasonKind(err)
 				return out
 			}
 		}
 		out.Reason = "无匹配的 RepoDigests（本地重打标签或未推送镜像）"
+		out.ReasonKind = imageUnsupportedRetagged
 		return out
 	}
 
@@ -453,13 +494,16 @@ func resolveContainerImageTarget(c shared.HealthDockerContainer, facts shared.He
 			}
 			if matchedRepoKey == "" || !pullKeys[matchedRepoKey] {
 				out.Reason = "镜像来源仓库与 RepoDigests 不一致（可能为本地重打标签）"
+				out.ReasonKind = imageUnsupportedRetagged
 				return out
 			}
 		} else if c.ImageSource == "build" {
 			out.Reason = "本地构建镜像，未从镜像仓库拉取，不支持远程扫描"
+			out.ReasonKind = imageUnsupportedLocalBuild
 			return out
 		} else {
 			out.Reason = "无法确认镜像来源（可能为 docker load 导入或本地构建），重新从仓库拉取后可扫描"
+			out.ReasonKind = imageUnsupportedUnknownSource
 			return out
 		}
 	}
@@ -472,6 +516,7 @@ func resolveContainerImageTarget(c shared.HealthDockerContainer, facts shared.He
 			out.Digest = d
 		}
 		out.Reason = firstMatchErr.Error()
+		out.ReasonKind = classifyRepoParseReasonKind(firstMatchErr)
 		return out
 	}
 	out.Digest = parsed.Digest
@@ -480,6 +525,7 @@ func resolveContainerImageTarget(c shared.HealthDockerContainer, facts shared.He
 
 	if platErr != nil {
 		out.Reason = platErr.Error()
+		out.ReasonKind = imageUnsupportedPlatform
 		return out
 	}
 	out.Supported = true

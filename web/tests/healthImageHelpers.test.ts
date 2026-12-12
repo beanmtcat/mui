@@ -6,8 +6,11 @@ import {
   formatImageScanDBStatus,
   formatImageScanStatusBadge,
   formatImageScanStatusLine,
+  formatImageUnsupportedSummary,
   formatImageVulnExposureBadge,
   formatImageVulnFooterParts,
+  imageUnsupportedKindLabel,
+  imageUnsupportedRowsToTable,
   isImageScanPollTimedOut,
   shouldShowImageVulnTable,
   sortImageVulnRows,
@@ -224,6 +227,64 @@ test("shouldShowImageVulnTable falls back to actual when rows are absent or empt
     }),
     true,
   );
+});
+
+test("imageUnsupportedKindLabel maps all 7 kinds and falls back to 其他", () => {
+  assert.equal(imageUnsupportedKindLabel("local_build"), "本地构建");
+  assert.equal(imageUnsupportedKindLabel("unknown_source"), "来源未知");
+  assert.equal(imageUnsupportedKindLabel("retagged"), "重打标签");
+  assert.equal(imageUnsupportedKindLabel("no_repo_digest"), "未推送");
+  assert.equal(imageUnsupportedKindLabel("registry_not_allowed"), "仓库不在范围");
+  assert.equal(imageUnsupportedKindLabel("platform"), "平台信息缺失");
+  assert.equal(imageUnsupportedKindLabel("invalid_ref"), "引用无效");
+  assert.equal(imageUnsupportedKindLabel("something_else"), "其他");
+});
+
+test("formatImageUnsupportedSummary counts, orders descending, handles unknown kind and truncation", () => {
+  const rows = [
+    { container: "emby", image: "amilys/embyserver", kind: "unknown_source", reason: "r" },
+    { container: "ip", image: "ip:latest", kind: "unknown_source", reason: "r" },
+    ...Array.from({ length: 10 }, (_, i) => ({
+      container: `local-${i}`,
+      image: `local-${i}:latest`,
+      kind: "local_build",
+      reason: "本地构建",
+    })),
+  ];
+  assert.equal(
+    formatImageUnsupportedSummary(rows),
+    "另有 12 个镜像不支持远程扫描（本地构建 10、来源未知 2）",
+  );
+  assert.equal(
+    formatImageUnsupportedSummary(
+      [{ container: "x", image: "x:1", kind: "future_kind", reason: "r" }],
+    ),
+    "另有 1 个镜像不支持远程扫描（其他 1）",
+  );
+  assert.equal(
+    formatImageUnsupportedSummary(rows, 80),
+    "另有 80 个镜像不支持远程扫描（本地构建 10、来源未知 2、仅显示前 12 项）",
+  );
+  assert.equal(formatImageUnsupportedSummary([]), "");
+});
+
+test("imageUnsupportedRowsToTable reuses generic table structure with truncated image and title", () => {
+  const longImg = "aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36";
+  const tbl = imageUnsupportedRowsToTable(
+    [{ container: "c1", image: longImg, kind: "local_build", reason: "本地构建镜像" }],
+    70,
+  );
+  assert.deepEqual(
+    tbl.columns.map((c) => c.label),
+    ["容器", "镜像", "类型", "原因"],
+  );
+  assert.equal(tbl.rows.length, 1);
+  assert.equal(tbl.rows[0][0].text, "c1");
+  assert.equal(tbl.rows[0][1].text, "aquasec/trivy:0.77.0@sha256:6c905f…");
+  assert.equal(tbl.rows[0][1].title, longImg);
+  assert.equal(tbl.rows[0][2].text, "本地构建");
+  assert.equal(tbl.rows[0][2].tone, "muted");
+  assert.equal(tbl.rowsTotal, 70);
 });
 
 test("isImageScanPollTimedOut enforces the 20-minute continuous polling cap", () => {

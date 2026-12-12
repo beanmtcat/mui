@@ -386,6 +386,61 @@ func populateImageVulnTableFields(res *shared.HealthCheckResult, vulnItems []eva
 	}
 }
 
+func imageUnsupportedKindRank(kind string) int {
+	switch kind {
+	case imageUnsupportedRetagged:
+		return 0
+	case imageUnsupportedRegistryNotAllowed:
+		return 1
+	case imageUnsupportedPlatform:
+		return 2
+	case imageUnsupportedInvalidRef:
+		return 3
+	case imageUnsupportedNoRepoDigest:
+		return 4
+	case imageUnsupportedUnknownSource:
+		return 5
+	case imageUnsupportedLocalBuild:
+		return 7
+	default:
+		return 6
+	}
+}
+
+func populateImageUnsupportedFields(res *shared.HealthCheckResult, unsupportedItems []evaluatedContainerImage) {
+	if len(unsupportedItems) == 0 {
+		return
+	}
+	rows := make([]shared.HealthImageUnsupportedRow, 0, len(unsupportedItems))
+	for _, it := range unsupportedItems {
+		reason := strings.TrimSpace(it.View.Error)
+		if reason == "" {
+			reason = "不支持扫描"
+		}
+		rows = append(rows, shared.HealthImageUnsupportedRow{
+			Container: shared.SanitizeHealthField(it.View.ContainerName, 128),
+			Image:     shared.SanitizeHealthField(it.View.Image, 256),
+			Kind:      it.Target.ReasonKind,
+			Reason:    shared.SanitizeHealthField(reason, 256),
+		})
+	}
+	slices.SortFunc(rows, func(a, b shared.HealthImageUnsupportedRow) int {
+		if c := cmp.Compare(imageUnsupportedKindRank(a.Kind), imageUnsupportedKindRank(b.Kind)); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Container, b.Container); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Image, b.Image)
+	})
+	total := len(rows)
+	if len(rows) > maxImageVulnRows {
+		rows = rows[:maxImageVulnRows]
+		res.ImageUnsupportedTotal = total
+	}
+	res.ImageUnsupportedRows = rows
+}
+
 // evalImageVuln evaluates container image vulnerabilities across all running
 // containers on a server (Section 5 of Phase E).
 func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.HealthCheckResult {
@@ -401,6 +456,7 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 
 	items, pendingCount := resolveServerImageContainerScans(facts, ctx)
 	var vulnItems []evaluatedContainerImage
+	var unsupportedItems []evaluatedContainerImage
 	var doneLines []string
 	var pendingNames []string
 	var notQueuedNames []string
@@ -414,6 +470,10 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 	for _, it := range items {
 		if it.Pending {
 			pendingNames = append(pendingNames, it.View.ContainerName)
+			continue
+		}
+		if it.View.Status == shared.ImageScanStatusUnsupported {
+			unsupportedItems = append(unsupportedItems, it)
 			continue
 		}
 		if it.View.Status == shared.ImageScanStatusNotQueued {
@@ -469,6 +529,7 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 		}
 		res.Actual = appendExposureNotes(strings.Join(actualParts, "；"), anyCritPublishedPort, critHostNotes)
 		populateImageVulnTableFields(&res, vulnItems, doneCount, pendingNames)
+		populateImageUnsupportedFields(&res, unsupportedItems)
 		res.Risk = "容器镜像内的系统包或应用依赖存在已知且已有修复版本的严重或高危漏洞，及时重建升级镜像可消除此类已知风险。"
 		res.Remediation = buildImageVulnRemediation(vulnItems, effectiveVersionSnapshot(ctx))
 		return res
@@ -489,6 +550,7 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 		}
 		res.Actual = strings.Join(parts, "；")
 		populateImageVulnTableFields(&res, vulnItems, doneCount, pendingNames)
+		populateImageUnsupportedFields(&res, unsupportedItems)
 		return res
 	}
 
@@ -504,6 +566,7 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 		}
 		parts = append(parts, fmt.Sprintf("尚未加入扫描队列（%s）：%s", imageScanNotQueuedReason, strings.Join(notQueuedNames, "、")))
 		res.Actual = strings.Join(parts, "；")
+		populateImageUnsupportedFields(&res, unsupportedItems)
 		return res
 	}
 
@@ -512,20 +575,23 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 		res.Status = shared.HealthStatusUnknown
 		res.Summary = "运行中的容器均未能完成镜像漏洞扫描"
 		res.Actual = "请查看「容器镜像扫描失败」检查项了解具体原因"
+		populateImageUnsupportedFields(&res, unsupportedItems)
 		return res
 	}
 
-	// 4. All scanned containers have zero fixable critical/high vulnerabilities -> pass.
+	// 5. All scanned containers have zero fixable critical/high vulnerabilities -> pass.
 	res.Status = shared.HealthStatusPass
 	res.Summary = fmt.Sprintf("已扫描 %d 个容器镜像，未发现有修复版本的严重或高危漏洞", doneCount)
 	if len(doneLines) > 0 {
 		res.Actual = strings.Join(doneLines, "；")
 	}
+	populateImageUnsupportedFields(&res, unsupportedItems)
 	return res
 }
 
-// evalImageScanFailed reports containers whose image could not be scanned
-// (either unsupported or scan failed) at info severity.
+// evalImageScanFailed reports containers whose remote image scan actually failed
+// at info severity. Unsupported images are reported separately as scan coverage
+// on image.vuln and do not trigger image.scan_failed.
 func evalImageScanFailed(facts shared.HealthFacts, ctx healthEvalContext) shared.HealthCheckResult {
 	res := shared.HealthCheckResult{
 		ID:       "image.scan_failed",
@@ -538,30 +604,59 @@ func evalImageScanFailed(facts shared.HealthFacts, ctx healthEvalContext) shared
 	}
 
 	items, pendingCount := resolveServerImageContainerScans(facts, ctx)
+	type failedScanItem struct {
+		container string
+		image     string
+		reason    string
+	}
 	var failedLines []string
+	var failedItems []failedScanItem
 	doneCount := 0
+	unsupportedCount := 0
 	for _, it := range items {
 		switch it.View.Status {
-		case shared.ImageScanStatusFailed, shared.ImageScanStatusUnsupported:
+		case shared.ImageScanStatusFailed:
 			reason := strings.TrimSpace(it.View.Error)
 			if reason == "" {
-				if it.View.Status == shared.ImageScanStatusUnsupported {
-					reason = "不支持扫描"
-				} else {
-					reason = "扫描失败"
-				}
+				reason = "扫描失败"
 			}
 			failedLines = append(failedLines, fmt.Sprintf("%s（%s）：%s", it.View.ContainerName, it.View.Image, reason))
+			failedItems = append(failedItems, failedScanItem{
+				container: it.View.ContainerName,
+				image:     it.View.Image,
+				reason:    reason,
+			})
+		case shared.ImageScanStatusUnsupported:
+			unsupportedCount++
 		case shared.ImageScanStatusDone:
 			doneCount++
 		}
 	}
 
-	if len(failedLines) > 0 {
+	if len(failedItems) > 0 {
 		res.Status = shared.HealthStatusFail
 		res.Severity = shared.HealthSeverityInfo
-		res.Summary = fmt.Sprintf("%d 个容器镜像未能完成漏洞扫描", len(failedLines))
+		res.Summary = fmt.Sprintf("%d 个容器镜像扫描失败", len(failedItems))
 		res.Actual = strings.Join(failedLines, "；")
+		slices.SortFunc(failedItems, func(a, b failedScanItem) int {
+			if c := strings.Compare(a.container, b.container); c != 0 {
+				return c
+			}
+			return strings.Compare(a.image, b.image)
+		})
+		tbl := newHealthTable(
+			shared.HealthTableColumn{Label: "容器", Kind: shared.HealthTableColText},
+			shared.HealthTableColumn{Label: "镜像", Kind: shared.HealthTableColMono},
+			shared.HealthTableColumn{Label: "原因", Kind: shared.HealthTableColText},
+		)
+		for _, it := range failedItems {
+			tbl.Add(
+				shared.HealthTableCell{Text: it.container},
+				shared.HealthTableCell{Text: it.image, Title: it.image},
+				shared.HealthTableCell{Text: it.reason},
+			)
+		}
+		res.Table = tbl
 		return res
 	}
 	if pendingCount > 0 {
@@ -570,7 +665,11 @@ func evalImageScanFailed(facts shared.HealthFacts, ctx healthEvalContext) shared
 		return res
 	}
 	res.Status = shared.HealthStatusPass
-	res.Summary = fmt.Sprintf("全部 %d 个容器镜像均已完成漏洞扫描", doneCount)
+	if unsupportedCount > 0 {
+		res.Summary = fmt.Sprintf("全部 %d 个可扫描镜像均已完成漏洞扫描（另有 %d 个镜像不支持远程扫描）", doneCount, unsupportedCount)
+	} else {
+		res.Summary = fmt.Sprintf("全部 %d 个容器镜像均已完成漏洞扫描", doneCount)
+	}
 	return res
 }
 

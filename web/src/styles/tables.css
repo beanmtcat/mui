@@ -1599,6 +1599,53 @@ td .menuList button {
   font-size: 12px;
   line-height: 1.45;
 }
+.healthGenericTable {
+  min-width: 560px;
+}
+.healthGenericTable th,
+.healthGenericTable td {
+  padding: 7px 10px;
+}
+.healthGenericMono {
+  font-size: 12px;
+  color: var(--text);
+  white-space: nowrap;
+}
+.healthTableToneDanger {
+  font-weight: 600;
+  color: var(--bad);
+}
+.healthTableToneWarn {
+  font-weight: 600;
+  color: #c2410c;
+}
+:root[data-theme="dark"] .healthTableToneWarn {
+  color: #fb923c;
+}
+.healthTableToneOk {
+  font-weight: 600;
+  color: var(--good);
+}
+.healthTableNotes {
+  display: grid;
+  gap: 3px;
+}
+.healthGenericNestedBlock {
+  padding-top: 0;
+}
+.healthUnsupportedBlock {
+  display: grid;
+  gap: 6px;
+  padding-top: 4px;
+}
+.healthUnsupportedHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+}
 .healthSwNameCell {
   display: flex;
   flex-direction: column;

@@ -976,3 +976,114 @@ func TestExecTrivyRunner_ClassifyBeforeTruncateAndRedactSecrets(t *testing.T) {
 		t.Fatalf("Scan(minioStderr) = %v, want %q", err, wantDenied)
 	}
 }
+
+func TestResolveContainerImageTarget_AllSevenReasonKinds(t *testing.T) {
+	d := testDigestA
+	cases := []struct {
+		name       string
+		container  shared.HealthDockerContainer
+		wantKind   string
+		wantLabel  string
+		wantReason string
+	}{
+		{
+			name: "local_build",
+			container: shared.HealthDockerContainer{
+				Name: "web", Image: "mui-web:latest", RepoDigests: []string{"mui-web@" + d},
+				ImageOS: "linux", ImageArch: "amd64", ImageStore: "containerd", ImageSource: "build",
+			},
+			wantKind:   imageUnsupportedLocalBuild,
+			wantLabel:  "本地构建",
+			wantReason: "本地构建镜像，未从镜像仓库拉取，不支持远程扫描",
+		},
+		{
+			name: "unknown_source",
+			container: shared.HealthDockerContainer{
+				Name: "ip", Image: "ip:latest", RepoDigests: []string{"ip@" + d},
+				ImageOS: "linux", ImageArch: "amd64", ImageStore: "containerd", ImageSource: "unknown",
+			},
+			wantKind:   imageUnsupportedUnknownSource,
+			wantLabel:  "来源未知",
+			wantReason: "无法确认镜像来源（可能为 docker load 导入或本地构建），重新从仓库拉取后可扫描",
+		},
+		{
+			name: "retagged_pull_mismatch",
+			container: shared.HealthDockerContainer{
+				Name: "nginx", Image: "nginx:latest", RepoDigests: []string{"nginx@" + d},
+				ImageOS: "linux", ImageArch: "amd64", ImageStore: "containerd", ImageSource: "pull",
+				ImagePullRepos: []string{"docker.io/someone/other"},
+			},
+			wantKind:   imageUnsupportedRetagged,
+			wantLabel:  "重打标签",
+			wantReason: "镜像来源仓库与 RepoDigests 不一致（可能为本地重打标签）",
+		},
+		{
+			name: "retagged_no_matching_rd",
+			container: shared.HealthDockerContainer{
+				Name: "nginx", Image: "nginx:latest", RepoDigests: []string{"other/repo@" + d},
+				ImageOS: "linux", ImageArch: "amd64", ImageStore: "classic",
+			},
+			wantKind:   imageUnsupportedRetagged,
+			wantLabel:  "重打标签",
+			wantReason: "无匹配的 RepoDigests（本地重打标签或未推送镜像）",
+		},
+		{
+			name: "no_repo_digest",
+			container: shared.HealthDockerContainer{
+				Name: "local", Image: "mybuild:dev", ImageOS: "linux", ImageArch: "amd64", ImageStore: "classic",
+			},
+			wantKind:   imageUnsupportedNoRepoDigest,
+			wantLabel:  "未推送",
+			wantReason: "本地构建或未推送镜像，无 RepoDigests",
+		},
+		{
+			name: "registry_not_allowed",
+			container: shared.HealthDockerContainer{
+				Name: "priv", Image: "registry.internal.corp/team/app:1.0",
+				RepoDigests: []string{"registry.internal.corp/team/app@" + d},
+				ImageOS:     "linux", ImageArch: "amd64", ImageStore: "classic",
+			},
+			wantKind:   imageUnsupportedRegistryNotAllowed,
+			wantLabel:  "仓库不在范围",
+			wantReason: "镜像仓库不在可扫描范围内（registry.internal.corp）",
+		},
+		{
+			name: "platform",
+			container: shared.HealthDockerContainer{
+				Name: "no-arch", Image: "postgres:15", RepoDigests: []string{"postgres@" + d},
+				ImageOS: "linux", ImageArch: "", ImageStore: "classic",
+			},
+			wantKind:   imageUnsupportedPlatform,
+			wantLabel:  "平台信息缺失",
+			wantReason: "容器平台信息缺失",
+		},
+		{
+			name: "invalid_ref",
+			container: shared.HealthDockerContainer{
+				Name: "bad", Image: "", RepoDigests: []string{"postgres@" + d},
+				ImageOS: "linux", ImageArch: "amd64", ImageStore: "classic",
+			},
+			wantKind:   imageUnsupportedInvalidRef,
+			wantLabel:  "引用无效",
+			wantReason: "镜像名称为空",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveContainerImageTarget(tc.container, shared.HealthFacts{}, shared.Server{})
+			if got.Supported {
+				t.Fatalf("expected Supported=false, got %+v", got)
+			}
+			if got.ReasonKind != tc.wantKind {
+				t.Fatalf("ReasonKind=%q, want %q (reason=%q)", got.ReasonKind, tc.wantKind, got.Reason)
+			}
+			if got.Reason != tc.wantReason {
+				t.Fatalf("Reason=%q, want %q", got.Reason, tc.wantReason)
+			}
+			if lbl := imageUnsupportedKindLabel(got.ReasonKind); lbl != tc.wantLabel {
+				t.Fatalf("imageUnsupportedKindLabel(%q)=%q, want %q", got.ReasonKind, lbl, tc.wantLabel)
+			}
+		})
+	}
+}

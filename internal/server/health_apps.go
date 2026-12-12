@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"fmt"
 	"net"
 	"net/netip"
@@ -13,6 +14,10 @@ import (
 
 	"mui/internal/shared"
 )
+
+func newHealthTable(cols ...shared.HealthTableColumn) *shared.HealthResultTable {
+	return shared.NewHealthTable(cols...)
+}
 
 const dockerStaleImageAge = 180 * 24 * time.Hour
 
@@ -543,7 +548,14 @@ func evalDockerStaleImage(facts shared.HealthFacts, ctx healthEvalContext) share
 	}
 
 	now := evalNow(ctx)
+	type staleItem struct {
+		name      string
+		image     string
+		createdAt time.Time
+		days      int
+	}
 	var flagged []string
+	var staleItems []staleItem
 	var firstName string
 	for _, c := range facts.Docker.Containers {
 		if c.ImageCreatedAt == nil || c.ImageCreatedAt.IsZero() {
@@ -560,6 +572,12 @@ func evalDockerStaleImage(facts shared.HealthFacts, ctx healthEvalContext) share
 				firstName = name
 			}
 			flagged = append(flagged, fmt.Sprintf("%s（%s，%d 天前构建）", name, c.Image, days))
+			staleItems = append(staleItems, staleItem{
+				name:      name,
+				image:     c.Image,
+				createdAt: c.ImageCreatedAt.UTC(),
+				days:      days,
+			})
 		}
 	}
 
@@ -567,6 +585,34 @@ func evalDockerStaleImage(facts shared.HealthFacts, ctx healthEvalContext) share
 		res.Status = shared.HealthStatusFail
 		res.Summary = fmt.Sprintf("发现 %d 个容器使用的镜像构建时间超过 180 天", len(flagged))
 		res.Actual = strings.Join(flagged, "；")
+		slices.SortFunc(staleItems, func(a, b staleItem) int {
+			if c := cmp.Compare(b.days, a.days); c != 0 {
+				return c
+			}
+			if c := strings.Compare(a.name, b.name); c != 0 {
+				return c
+			}
+			return strings.Compare(a.image, b.image)
+		})
+		tbl := newHealthTable(
+			shared.HealthTableColumn{Label: "容器", Kind: shared.HealthTableColText},
+			shared.HealthTableColumn{Label: "镜像", Kind: shared.HealthTableColMono},
+			shared.HealthTableColumn{Label: "构建日期", Kind: shared.HealthTableColMono},
+			shared.HealthTableColumn{Label: "距今", Kind: shared.HealthTableColNum},
+		)
+		for _, it := range staleItems {
+			tone := shared.HealthTableToneWarn
+			if it.days > 365 {
+				tone = shared.HealthTableToneDanger
+			}
+			tbl.Add(
+				shared.HealthTableCell{Text: it.name},
+				shared.HealthTableCell{Text: it.image, Title: it.image},
+				shared.HealthTableCell{Text: it.createdAt.Format("2006-01-02")},
+				shared.HealthTableCell{Text: fmt.Sprintf("%d 天", it.days), Tone: tone},
+			)
+		}
+		res.Table = tbl
 		res.Risk = "超过 180 天未更新的基础镜像通常包含未修补的系统库（如 OpenSSL、glibc）与运行时安全漏洞。"
 		cmd := fmt.Sprintf("docker inspect --format '{{.Config.Image}} {{.Created}}' %s", safeDockerNameArg(firstName))
 		res.Remediation = &shared.HealthRemediation{
@@ -644,7 +690,14 @@ func evalDockerLatestTag(facts shared.HealthFacts) shared.HealthCheckResult {
 		return res
 	}
 
+	type latestTagItem struct {
+		name        string
+		image       string
+		tagMissing  bool
+		imageSource string
+	}
 	var flagged []string
+	var tagItems []latestTagItem
 	var firstName string
 	for _, c := range facts.Docker.Containers {
 		if c.InspectError != "" && c.Image == "" {
@@ -663,6 +716,12 @@ func evalDockerLatestTag(facts shared.HealthFacts) shared.HealthCheckResult {
 				firstName = name
 			}
 			flagged = append(flagged, fmt.Sprintf("%s（%s）", name, c.Image))
+			tagItems = append(tagItems, latestTagItem{
+				name:        name,
+				image:       c.Image,
+				tagMissing:  tag == "",
+				imageSource: c.ImageSource,
+			})
 		}
 	}
 
@@ -670,6 +729,51 @@ func evalDockerLatestTag(facts shared.HealthFacts) shared.HealthCheckResult {
 		res.Status = shared.HealthStatusFail
 		res.Summary = fmt.Sprintf("发现 %d 个容器使用 latest 或未指定标签且无版本变量", len(flagged))
 		res.Actual = strings.Join(flagged, "；")
+		slices.SortFunc(tagItems, func(a, b latestTagItem) int {
+			ra := 1
+			if a.imageSource == "pull" {
+				ra = 0
+			}
+			rb := 1
+			if b.imageSource == "pull" {
+				rb = 0
+			}
+			if c := cmp.Compare(ra, rb); c != 0 {
+				return c
+			}
+			if c := strings.Compare(a.name, b.name); c != 0 {
+				return c
+			}
+			return strings.Compare(a.image, b.image)
+		})
+		tbl := newHealthTable(
+			shared.HealthTableColumn{Label: "容器", Kind: shared.HealthTableColText},
+			shared.HealthTableColumn{Label: "镜像", Kind: shared.HealthTableColMono},
+			shared.HealthTableColumn{Label: "标签问题", Kind: shared.HealthTableColBadge},
+			shared.HealthTableColumn{Label: "镜像来源", Kind: shared.HealthTableColBadge},
+		)
+		for _, it := range tagItems {
+			tagIssue := "latest"
+			if it.tagMissing {
+				tagIssue = "未指定标签"
+			}
+			srcLabel := "—"
+			switch it.imageSource {
+			case "pull":
+				srcLabel = "仓库拉取"
+			case "build":
+				srcLabel = "本地构建"
+			case "unknown":
+				srcLabel = "来源未知"
+			}
+			tbl.Add(
+				shared.HealthTableCell{Text: it.name},
+				shared.HealthTableCell{Text: it.image, Title: it.image},
+				shared.HealthTableCell{Text: tagIssue, Tone: shared.HealthTableToneWarn},
+				shared.HealthTableCell{Text: srcLabel, Tone: shared.HealthTableToneMuted},
+			)
+		}
+		res.Table = tbl
 		res.Risk = "使用 latest 或省略标签会导致无法明确追踪当前运行的软件版本，且重拉镜像时可能引入非预期的破坏性升级。"
 		cmd := fmt.Sprintf("docker inspect --format '{{.Config.Image}}' %s", safeDockerNameArg(firstName))
 		res.Remediation = &shared.HealthRemediation{
@@ -762,6 +866,57 @@ func evalAppUnmanaged(facts shared.HealthFacts) shared.HealthCheckResult {
 			res.Summary = fmt.Sprintf("发现 %d 个不属于系统包、容器或面板组件的监听程序", len(unmanaged))
 		}
 		res.Actual = strings.Join(details, "；")
+		sortedUnmanaged := slices.Clone(unmanaged)
+		slices.SortFunc(sortedUnmanaged, func(a, b shared.HealthListenerProcess) int {
+			if a.Deleted != b.Deleted {
+				if a.Deleted {
+					return -1
+				}
+				return 1
+			}
+			pa, pb := a.Path, b.Path
+			if pa == "" {
+				pa = "(未知路径)"
+			}
+			if pb == "" {
+				pb = "(未知路径)"
+			}
+			if c := strings.Compare(pa, pb); c != 0 {
+				return c
+			}
+			return strings.Compare(a.Process, b.Process)
+		})
+		tbl := newHealthTable(
+			shared.HealthTableColumn{Label: "程序路径", Kind: shared.HealthTableColMono},
+			shared.HealthTableColumn{Label: "进程", Kind: shared.HealthTableColMono},
+			shared.HealthTableColumn{Label: "端口", Kind: shared.HealthTableColMono},
+			shared.HealthTableColumn{Label: "状态", Kind: shared.HealthTableColBadge},
+		)
+		for _, l := range sortedUnmanaged {
+			p := l.Path
+			if p == "" {
+				p = "(未知路径)"
+			}
+			proc := l.Process
+			if proc == "" {
+				proc = "—"
+			}
+			ports := formatPortList(l.Ports)
+			if ports == "" {
+				ports = "—"
+			}
+			statusCell := shared.HealthTableCell{Text: "—", Tone: shared.HealthTableToneMuted}
+			if l.Deleted {
+				statusCell = shared.HealthTableCell{Text: "可执行文件已删除", Tone: shared.HealthTableToneDanger}
+			}
+			tbl.Add(
+				shared.HealthTableCell{Text: p, Title: l.Path},
+				shared.HealthTableCell{Text: proc},
+				shared.HealthTableCell{Text: ports},
+				statusCell,
+			)
+		}
+		res.Table = tbl
 		res.Risk = "手动安装或未纳入包管理器的对外监听服务不会收到发行版安全更新；若非预期部署，也可能是入侵者留下的后门监听程序。"
 
 		firstPath := unmanaged[0].Path

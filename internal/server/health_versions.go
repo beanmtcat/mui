@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"path"
@@ -662,6 +663,121 @@ func evalAppEOL(facts shared.HealthFacts, ctx healthEvalContext) shared.HealthCh
 			details = append(details, fmt.Sprintf("%s（%s，当前 %s，大版本 %s，%s%s）", f.target.DisplayName, f.target.SourceLabel, f.target.Version, f.cycle.Cycle, eolDesc, expTag))
 		}
 		res.Actual = appendExposureNotes(strings.Join(details, "；"), anyPublishedPort, hostNotes)
+		today := time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 0, 0, 0, 0, time.UTC)
+		eolExposureCell := func(exp containerExposureInfo) (text, tone, title string, rank int) {
+			title = strings.TrimPrefix(containerExposureInlineTag(exp), "，")
+			if !exp.Exposed {
+				return "否", shared.HealthTableToneMuted, title, 4
+			}
+			switch exp.Kind {
+			case containerExposurePublishedPort:
+				return "公网端口", shared.HealthTableToneDanger, title, 0
+			case containerExposurePublishedPortProxy:
+				return "反代", shared.HealthTableToneWarn, title, 1
+			case containerExposurePublishedPortUncertain:
+				return "无法确认", shared.HealthTableToneWarn, title, 2
+			case containerExposureHostNetworkListener, containerExposureHostNetworkIncomplete:
+				return "宿主机网络", shared.HealthTableToneWarn, title, 3
+			default:
+				return "否", shared.HealthTableToneMuted, title, 4
+			}
+		}
+		eolSourceName := func(t appVersionTarget) string {
+			if t.ContainerName != "" {
+				return t.ContainerName
+			}
+			return "Docker Engine"
+		}
+		sortedEOL := slices.Clone(eolFindings)
+		slices.SortFunc(sortedEOL, func(a, b eolFinding) int {
+			_, _, _, ra := eolExposureCell(a.target.Exposure)
+			_, _, _, rb := eolExposureCell(b.target.Exposure)
+			if c := cmp.Compare(ra, rb); c != 0 {
+				return c
+			}
+			if a.eolDate != b.eolDate {
+				if a.eolDate == "" {
+					return 1
+				}
+				if b.eolDate == "" {
+					return -1
+				}
+				return strings.Compare(a.eolDate, b.eolDate)
+			}
+			if c := strings.Compare(eolSourceName(a.target), eolSourceName(b.target)); c != 0 {
+				return c
+			}
+			return strings.Compare(a.target.DisplayName, b.target.DisplayName)
+		})
+		tbl := newHealthTable(
+			shared.HealthTableColumn{Label: "软件", Kind: shared.HealthTableColText},
+			shared.HealthTableColumn{Label: "来源", Kind: shared.HealthTableColText},
+			shared.HealthTableColumn{Label: "当前版本", Kind: shared.HealthTableColMono},
+			shared.HealthTableColumn{Label: "大版本", Kind: shared.HealthTableColMono},
+			shared.HealthTableColumn{Label: "停止维护", Kind: shared.HealthTableColMono},
+			shared.HealthTableColumn{Label: "暴露", Kind: shared.HealthTableColBadge},
+		)
+		type groupedNote struct {
+			note    string
+			sources []string
+			seenSrc map[string]bool
+		}
+		noteOrder := make([]*groupedNote, 0)
+		noteByText := make(map[string]*groupedNote)
+		addGroupedNote := func(src, note string) {
+			note = strings.TrimSpace(note)
+			if note == "" {
+				return
+			}
+			g, ok := noteByText[note]
+			if !ok {
+				g = &groupedNote{note: note, seenSrc: make(map[string]bool)}
+				noteByText[note] = g
+				noteOrder = append(noteOrder, g)
+			}
+			if src != "" && !g.seenSrc[src] {
+				g.seenSrc[src] = true
+				g.sources = append(g.sources, src)
+			}
+		}
+		for _, f := range sortedEOL {
+			src := eolSourceName(f.target)
+			eolCellText := "已停止维护"
+			if f.eolDate != "" {
+				if eolT, err := time.Parse("2006-01-02", f.eolDate); err == nil {
+					elapsed := int(today.Sub(eolT) / (24 * time.Hour))
+					if elapsed < 0 {
+						elapsed = 0
+					}
+					eolCellText = fmt.Sprintf("%s（已过 %d 天）", f.eolDate, elapsed)
+				} else {
+					eolCellText = f.eolDate
+				}
+			}
+			expText, expTone, expTitle, _ := eolExposureCell(f.target.Exposure)
+			tbl.Add(
+				shared.HealthTableCell{Text: f.target.DisplayName},
+				shared.HealthTableCell{Text: src},
+				shared.HealthTableCell{Text: f.target.Version},
+				shared.HealthTableCell{Text: f.cycle.Cycle},
+				shared.HealthTableCell{Text: eolCellText, Tone: shared.HealthTableToneDanger},
+				shared.HealthTableCell{Text: expText, Tone: expTone, Title: expTitle},
+			)
+			if f.target.Exposure.Kind == containerExposurePublishedPort {
+				addGroupedNote(src, "Docker 发布的非回环端口直接写入 iptables，会绕过 UFW 规则，视为对公网开放")
+			}
+			if f.target.Exposure.Note != "" {
+				addGroupedNote(src, f.target.Exposure.Note)
+			}
+		}
+		for _, g := range noteOrder {
+			if len(g.sources) > 0 {
+				tbl.AddNote(fmt.Sprintf("%s：%s", strings.Join(g.sources, "、"), g.note))
+			} else {
+				tbl.AddNote("端口暴露说明：" + g.note)
+			}
+		}
+		res.Table = tbl
 		res.Risk = "已停止维护的大版本不再获得上游安全补丁，新披露的高危漏洞将长期存在风险；对外暴露的容器端口还会绕过 UFW 直接面向公网。"
 
 		first := eolFindings[0]

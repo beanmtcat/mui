@@ -8,9 +8,11 @@ import {
   type HealthCounts,
   type HealthGrade,
   type HealthImageContainerScan,
+  type HealthImageUnsupportedRow,
   type HealthImageVulnRow,
   type HealthLoginUserFinding,
   type HealthPackageUpdate,
+  type HealthResultTable,
   type HealthSSHKeyFileIssue,
   type HealthSSHKeyFinding,
   type Operation,
@@ -26,14 +28,25 @@ import {
   formatImageScanDBStatus,
   formatImageScanStatusBadge,
   formatImageScanStatusLine,
+  formatImageUnsupportedSummary,
   formatImageVulnExposureBadge,
   formatImageVulnFooterParts,
+  imageUnsupportedRowsToTable,
   isImageScanPollTimedOut,
   shouldShowImageVulnTable,
   sortImageVulnRows,
   truncateImageRef,
   vulnerabilityAdvisoryURL,
 } from "./healthImageHelpers";
+import {
+  HEALTH_TABLE_COLLAPSE_LIMIT,
+  computeTableCollapse,
+  formatTableTruncationNote,
+  normalizeTableColumnKind,
+  shouldShowResultTable,
+  tableBadgeClass,
+  tableTextToneClass,
+} from "./healthTableHelpers";
 import {
   runConfirmHealthBaseline,
   runRemoveHealthIgnore,
@@ -298,6 +311,160 @@ function ImageVulnTable({
       {footerParts.length > 0 && (
         <div className="hint healthVulnFooter">{footerParts.join(" · ")}</div>
       )}
+    </div>
+  );
+}
+
+function HealthResultTableBlock({
+  table,
+  hideHead = false,
+}: {
+  table: HealthResultTable;
+  hideHead?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const rows = table.rows || [];
+  const cols = table.columns || [];
+  const totalCount = table.rowsTotal && table.rowsTotal > rows.length ? table.rowsTotal : rows.length;
+  const { canCollapse, visibleCount, hiddenCount } = computeTableCollapse(
+    rows.length,
+    expanded,
+    HEALTH_TABLE_COLLAPSE_LIMIT,
+  );
+  const visibleRows = rows.slice(0, visibleCount);
+  const truncNote = formatTableTruncationNote(rows.length, table.rowsTotal);
+  const notes = table.notes || [];
+
+  return (
+    <div className={`healthDetailListBlock healthVulnBlock${hideHead ? " healthGenericNestedBlock" : ""}`}>
+      {!hideHead && (
+        <div className="healthDetailListHead">
+          <span className="healthFieldLabel">实际值</span>
+          <span className="hint">共 {totalCount} 项</span>
+        </div>
+      )}
+      <div className="healthVulnTableWrap">
+        <table className="healthSwTable healthGenericTable">
+          <thead>
+            <tr>
+              {cols.map((col, ci) => {
+                const kind = normalizeTableColumnKind(col.kind);
+                return (
+                  <th key={`${col.label}:${ci}`} className={kind === "num" ? "healthVulnNum" : undefined}>
+                    {col.label}
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {visibleRows.map((row, ri) => (
+              <tr key={ri}>
+                {cols.map((col, ci) => {
+                  const cell = row[ci] || { text: "" };
+                  const kind = normalizeTableColumnKind(col.kind);
+                  const text = (cell.text || "").trim();
+                  const title = cell.title || undefined;
+
+                  if (!text) {
+                    return (
+                      <td key={ci} className={kind === "num" ? "healthVulnNum" : undefined} title={title}>
+                        <span className="hint">—</span>
+                      </td>
+                    );
+                  }
+                  if (kind === "badge") {
+                    if (text === "—") {
+                      return (
+                        <td key={ci} title={title}>
+                          <span className="hint">—</span>
+                        </td>
+                      );
+                    }
+                    return (
+                      <td key={ci} title={title}>
+                        <span className={tableBadgeClass(cell.tone)}>{text}</span>
+                      </td>
+                    );
+                  }
+                  if (kind === "mono") {
+                    const toneCls = tableTextToneClass(cell.tone);
+                    const display = title && text === title && text.length > 48 && text.includes("@sha256:")
+                      ? truncateImageRef(text)
+                      : text;
+                    return (
+                      <td key={ci} title={title}>
+                        <code className={`mono healthGenericMono${toneCls ? ` ${toneCls}` : ""}`}>{display}</code>
+                      </td>
+                    );
+                  }
+                  if (kind === "num") {
+                    const toneCls = tableTextToneClass(cell.tone);
+                    return (
+                      <td key={ci} className="mono healthVulnNum" title={title}>
+                        <span className={toneCls || undefined}>{text}</span>
+                      </td>
+                    );
+                  }
+                  const toneCls = tableTextToneClass(cell.tone);
+                  return (
+                    <td key={ci} className={toneCls || undefined} title={title}>
+                      {text}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {canCollapse && (
+        <button
+          type="button"
+          className="textButton healthListToggle"
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {expanded ? "收起列表" : `展开其余 ${hiddenCount} 个`}
+        </button>
+      )}
+      {(truncNote || notes.length > 0) && (
+        <div className="healthTableNotes">
+          {truncNote && <div className="hint healthVulnFooter">{truncNote}</div>}
+          {notes.map((note, idx) => (
+            <div key={idx} className="hint healthVulnFooter">{note}</div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ImageUnsupportedBlock({
+  rows,
+  total,
+}: {
+  rows: HealthImageUnsupportedRow[];
+  total?: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const summary = formatImageUnsupportedSummary(rows, total);
+  const table = useMemo(() => imageUnsupportedRowsToTable(rows, total), [rows, total]);
+  if (!summary) return null;
+
+  return (
+    <div className="healthUnsupportedBlock">
+      <div className="healthUnsupportedHead">
+        <span className="hint">{summary}</span>
+        <button
+          type="button"
+          className="textButton healthListToggle"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? "收起" : "展开"}
+        </button>
+      </div>
+      {open && <HealthResultTableBlock table={table} hideHead />}
     </div>
   );
 }
@@ -1437,6 +1604,8 @@ export default function ServerHealthTab({
                               cleanCount={check.imageVulnCleanCount}
                               pending={check.imageVulnPending}
                             />
+                          ) : shouldShowResultTable(check) ? (
+                            <HealthResultTableBlock table={check.table!} />
                           ) : (
                             check.actual && (
                               <div className="healthFieldRow">
@@ -1444,6 +1613,12 @@ export default function ServerHealthTab({
                                 <span className="mono healthActualValue">{check.actual}</span>
                               </div>
                             )
+                          )}
+                          {check.imageUnsupportedRows && check.imageUnsupportedRows.length > 0 && (
+                            <ImageUnsupportedBlock
+                              rows={check.imageUnsupportedRows}
+                              total={check.imageUnsupportedTotal}
+                            />
                           )}
                           {check.id === "patch.reboot" && typeof check.rebootDays === "number" && (
                             <div className="healthFieldRow">
@@ -1694,8 +1869,16 @@ export default function ServerHealthTab({
                           cleanCount={c.imageVulnCleanCount}
                           pending={c.imageVulnPending}
                         />
+                      ) : shouldShowResultTable(c) ? (
+                        <HealthResultTableBlock table={c.table!} />
                       ) : (
                         c.actual && <p className="mono hint">{c.actual}</p>
+                      )}
+                      {c.imageUnsupportedRows && c.imageUnsupportedRows.length > 0 && (
+                        <ImageUnsupportedBlock
+                          rows={c.imageUnsupportedRows}
+                          total={c.imageUnsupportedTotal}
+                        />
                       )}
                     </li>
                   ))}
@@ -1715,6 +1898,12 @@ export default function ServerHealthTab({
                         <code className="healthCheckId mono">{c.id}</code>
                       </div>
                       {c.actual && <p className="mono hint">{c.actual}</p>}
+                      {c.imageUnsupportedRows && c.imageUnsupportedRows.length > 0 && (
+                        <ImageUnsupportedBlock
+                          rows={c.imageUnsupportedRows}
+                          total={c.imageUnsupportedTotal}
+                        />
+                      )}
                     </li>
                   ))}
                 </ul>

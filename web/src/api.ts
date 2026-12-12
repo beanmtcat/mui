@@ -317,6 +317,29 @@ export type HealthOverviewResponse = {
   servers: ServerHealthSummary[];
   batch?: HealthBatchStatus;
 };
+export type HealthTableColumnKind = "text" | "mono" | "num" | "badge" | string;
+export type HealthTableTone = "" | "danger" | "warn" | "muted" | "ok" | string;
+export type HealthTableColumn = {
+  label: string;
+  kind?: HealthTableColumnKind;
+};
+export type HealthTableCell = {
+  text: string;
+  tone?: HealthTableTone;
+  title?: string;
+};
+export type HealthResultTable = {
+  columns: HealthTableColumn[];
+  rows: HealthTableCell[][];
+  rowsTotal?: number;
+  notes?: string[];
+};
+export type HealthImageUnsupportedRow = {
+  container: string;
+  image: string;
+  kind: string;
+  reason: string;
+};
 export type HealthImageVulnExposure = "published" | "proxy" | "uncertain" | "host" | "none" | string;
 export type HealthImageVulnRow = {
   container: string;
@@ -362,6 +385,9 @@ export type HealthCheckResult = {
   imageVulnRowsTotal?: number;
   imageVulnCleanCount?: number;
   imageVulnPending?: string[];
+  imageUnsupportedRows?: HealthImageUnsupportedRow[];
+  imageUnsupportedTotal?: number;
+  table?: HealthResultTable;
 };
 export type HealthScanRef = {
   id: string;

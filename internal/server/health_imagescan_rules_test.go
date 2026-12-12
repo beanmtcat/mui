@@ -144,7 +144,8 @@ func TestEvalImageVuln_SeverityExposurePendingAndRemediation(t *testing.T) {
 		t.Fatalf("partial finished with vuln want fail/medium, got %s/%s", resPartial.Status, resPartial.Severity)
 	}
 
-	// 7. image.scan_failed: one failed + one unsupported -> fail/info with reasons; all done -> pass.
+	// 7. image.scan_failed: one failed + one unsupported -> fail/info with ONLY failed item;
+	//    unsupported item moves to image.vuln.ImageUnsupportedRows; all done -> pass.
 	cLocal := shared.HealthDockerContainer{Name: "custom-local", Image: "mybuild:dev", ImageOS: "linux", ImageArch: "amd64"}
 	ctxFail := baseCtx
 	ctxFail.ImageScans = map[imageScanKey]storedImageScan{
@@ -156,8 +157,11 @@ func TestEvalImageVuln_SeverityExposurePendingAndRemediation(t *testing.T) {
 	if resScanFail.Status != shared.HealthStatusFail || resScanFail.Severity != shared.HealthSeverityInfo {
 		t.Fatalf("image.scan_failed want fail/info, got %s/%s", resScanFail.Status, resScanFail.Severity)
 	}
-	if !strings.Contains(resScanFail.Actual, "web（nginx:1.26.2）：镜像仓库拒绝访问") || !strings.Contains(resScanFail.Actual, "custom-local（mybuild:dev）") {
-		t.Fatalf("unexpected image.scan_failed Actual: %q", resScanFail.Actual)
+	if resScanFail.Summary != "1 个容器镜像扫描失败" {
+		t.Fatalf("unexpected image.scan_failed Summary: %q", resScanFail.Summary)
+	}
+	if !strings.Contains(resScanFail.Actual, "web（nginx:1.26.2）：镜像仓库拒绝访问") || strings.Contains(resScanFail.Actual, "custom-local") {
+		t.Fatalf("unexpected image.scan_failed Actual (must exclude unsupported): %q", resScanFail.Actual)
 	}
 	resScanOK := evalImageScanFailed(makeFacts(cPub), ctx)
 	if resScanOK.Status != shared.HealthStatusPass {
@@ -1697,5 +1701,181 @@ func TestComputeHealthReportVersion_UnchangedByImageVulnRows(t *testing.T) {
 	vAfter := computeHealthReportVersion(rep, []shared.HealthCheckResult{withRows})
 	if vBefore == "" || vBefore != vAfter {
 		t.Fatalf("computeHealthReportVersion must not change when adding imageVulnRows: before=%q after=%q", vBefore, vAfter)
+	}
+}
+
+func TestEvalImageScanFailedAndVuln_UnsupportedSplit_MmcatHk6Fixture(t *testing.T) {
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+
+	// Build realistic mmcat-hk-6 container mix:
+	// - 10 local builds (containerd, source=build)
+	// - 2 unknown source (embyserver, ip)
+	// - 1 failed remote scan (minio)
+	// - 10 completed remote scans
+	makeLocal := func(i int) shared.HealthDockerContainer {
+		dig := testDigestHex(1000 + i)
+		name := fmt.Sprintf("local-%02d", i+1)
+		return shared.HealthDockerContainer{
+			Name: name, Image: name + ":latest", RepoDigests: []string{name + "@" + dig},
+			ImageOS: "linux", ImageArch: "amd64", ImageStore: "containerd", ImageSource: "build",
+		}
+	}
+	cEmby := shared.HealthDockerContainer{
+		Name: "embyserver", Image: "amilys/embyserver", RepoDigests: []string{"amilys/embyserver@" + testDigestHex(1100)},
+		ImageOS: "linux", ImageArch: "amd64", ImageStore: "containerd", ImageSource: "unknown",
+	}
+	cIP := shared.HealthDockerContainer{
+		Name: "ip", Image: "ip:latest", RepoDigests: []string{"ip@" + testDigestHex(1101)},
+		ImageOS: "linux", ImageArch: "amd64", ImageStore: "containerd", ImageSource: "unknown",
+	}
+	dMinio := testDigestHex(1200)
+	cMinio := shared.HealthDockerContainer{
+		Name: "minio", Image: "minio/minio", RepoDigests: []string{"minio/minio@" + dMinio},
+		ImageOS: "linux", ImageArch: "amd64", ImageStore: "containerd", ImageSource: "pull",
+		ImagePullRepos: []string{"docker.io/minio/minio"},
+	}
+
+	var doneContainers []shared.HealthDockerContainer
+	scans := map[imageScanKey]storedImageScan{
+		{Digest: dMinio, Platform: "linux/amd64"}: {
+			Digest: dMinio, Platform: "linux/amd64", Status: shared.ImageScanStatusFailed, FinishedAt: now,
+			Error: "镜像仓库拒绝访问（可能为私有镜像、凭据无效，或 Docker Hub 上该仓库已不存在）",
+		},
+	}
+	for i := 0; i < 10; i++ {
+		d := testDigestHex(1300 + i)
+		name := fmt.Sprintf("svc-%02d", i+1)
+		doneContainers = append(doneContainers, shared.HealthDockerContainer{
+			Name: name, Image: "postgres:15.20-bookworm", RepoDigests: []string{"postgres@" + d},
+			ImageOS: "linux", ImageArch: "amd64", ImageStore: "containerd", ImageSource: "pull",
+			ImagePullRepos: []string{"docker.io/library/postgres"},
+		})
+		res := &shared.HealthImageScanResult{Medium: 1, Total: 1, JavaDBSkipped: true}
+		if i == 0 {
+			res.CriticalFixable = 1
+		}
+		scans[imageScanKey{Digest: d, Platform: "linux/amd64"}] = storedImageScan{
+			Digest: d, Platform: "linux/amd64", Status: shared.ImageScanStatusDone, FinishedAt: now, Result: res,
+		}
+	}
+
+	var allWithFailed []shared.HealthDockerContainer
+	for i := 0; i < 10; i++ {
+		allWithFailed = append(allWithFailed, makeLocal(i))
+	}
+	allWithFailed = append(allWithFailed, cEmby, cIP, cMinio)
+	allWithFailed = append(allWithFailed, doneContainers...)
+
+	ctx := healthEvalContext{Now: now, TrivyConfigured: true, ImageScanEnabled: true, ImageScans: scans}
+
+	// 1. image.scan_failed: 1 failed (minio) + 12 unsupported -> fail, only minio listed, 3-col table.
+	sfFail := evalImageScanFailed(shared.HealthFacts{Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: allWithFailed}}, ctx)
+	if sfFail.Status != shared.HealthStatusFail || sfFail.Severity != shared.HealthSeverityInfo {
+		t.Fatalf("want fail/info, got %s/%s", sfFail.Status, sfFail.Severity)
+	}
+	if sfFail.Summary != "1 个容器镜像扫描失败" {
+		t.Fatalf("Summary=%q, want '1 个容器镜像扫描失败'", sfFail.Summary)
+	}
+	if !strings.Contains(sfFail.Actual, "minio（minio/minio）") || strings.Contains(sfFail.Actual, "local-01") || strings.Contains(sfFail.Actual, "embyserver") {
+		t.Fatalf("Actual must list only minio: %q", sfFail.Actual)
+	}
+	if sfFail.Table == nil || len(sfFail.Table.Columns) != 3 || len(sfFail.Table.Rows) != 1 || sfFail.Table.Rows[0][0].Text != "minio" {
+		t.Fatalf("expected 3-col 1-row table with minio, got %+v", sfFail.Table)
+	}
+
+	// 2. image.scan_failed: 0 failed + 12 unsupported + 10 done -> pass with coverage summary, no info count!
+	var noFailed []shared.HealthDockerContainer
+	for i := 0; i < 10; i++ {
+		noFailed = append(noFailed, makeLocal(i))
+	}
+	noFailed = append(noFailed, cEmby, cIP)
+	noFailed = append(noFailed, doneContainers...)
+	sfPassWithUnsup := evalImageScanFailed(shared.HealthFacts{Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: noFailed}}, ctx)
+	if sfPassWithUnsup.Status != shared.HealthStatusPass || sfPassWithUnsup.Table != nil {
+		t.Fatalf("0 failed + 12 unsupported want pass & nil table, got %+v", sfPassWithUnsup)
+	}
+	wantSummary := "全部 10 个可扫描镜像均已完成漏洞扫描（另有 12 个镜像不支持远程扫描）"
+	if sfPassWithUnsup.Summary != wantSummary {
+		t.Fatalf("Summary=%q, want %q", sfPassWithUnsup.Summary, wantSummary)
+	}
+	_, counts, _ := computeHealthGrade([]shared.HealthCheckResult{sfPassWithUnsup})
+	if counts.Info != 0 || counts.Pass != 1 {
+		t.Fatalf("unsupported-only scan_failed must not increment counts.Info: %+v", counts)
+	}
+
+	// 3. image.scan_failed: 0 failed + 0 unsupported + 10 done -> original pass wording preserved.
+	sfAllDone := evalImageScanFailed(shared.HealthFacts{Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: doneContainers}}, ctx)
+	if sfAllDone.Status != shared.HealthStatusPass || sfAllDone.Summary != "全部 10 个容器镜像均已完成漏洞扫描" {
+		t.Fatalf("0 failed + 0 unsupported want original pass wording, got %+v", sfAllDone)
+	}
+
+	// 4. evalImageVuln in fail, pass, and unknown (scanning) states carries ImageUnsupportedRows
+	//    with unknown_source before local_build, and does not change Status/Severity/Summary/Actual.
+	ivFailWithUnsup := evalImageVuln(shared.HealthFacts{Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: noFailed}}, ctx)
+	ivFailOnlyDone := evalImageVuln(shared.HealthFacts{Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: doneContainers}}, ctx)
+	if ivFailWithUnsup.Status != ivFailOnlyDone.Status || ivFailWithUnsup.Severity != ivFailOnlyDone.Severity || ivFailWithUnsup.Summary != ivFailOnlyDone.Summary || ivFailWithUnsup.Actual != ivFailOnlyDone.Actual {
+		t.Fatalf("unsupported rows must not alter image.vuln verdict/summary/actual:\nwith: %+v\nonly: %+v", ivFailWithUnsup, ivFailOnlyDone)
+	}
+	if len(ivFailWithUnsup.ImageUnsupportedRows) != 12 || ivFailWithUnsup.ImageUnsupportedTotal != 0 {
+		t.Fatalf("want 12 unsupported rows (total 0), got len=%d total=%d", len(ivFailWithUnsup.ImageUnsupportedRows), ivFailWithUnsup.ImageUnsupportedTotal)
+	}
+	// unknown_source (embyserver, ip) must precede local_build (local-01..local-10).
+	if ivFailWithUnsup.ImageUnsupportedRows[0].Container != "embyserver" || ivFailWithUnsup.ImageUnsupportedRows[0].Kind != imageUnsupportedUnknownSource || ivFailWithUnsup.ImageUnsupportedRows[1].Container != "ip" || ivFailWithUnsup.ImageUnsupportedRows[2].Kind != imageUnsupportedLocalBuild {
+		t.Fatalf("unexpected unsupported sort order: %+v", ivFailWithUnsup.ImageUnsupportedRows[:3])
+	}
+
+	// Pass branch carries ImageUnsupportedRows too.
+	cleanScans := map[imageScanKey]storedImageScan{}
+	for k, v := range scans {
+		cp := v
+		if cp.Result != nil {
+			cp.Result = &shared.HealthImageScanResult{Medium: 1, Total: 1, JavaDBSkipped: true}
+		}
+		cleanScans[k] = cp
+	}
+	ctxClean := ctx
+	ctxClean.ImageScans = cleanScans
+	ivPass := evalImageVuln(shared.HealthFacts{Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: noFailed}}, ctxClean)
+	if ivPass.Status != shared.HealthStatusPass || len(ivPass.ImageUnsupportedRows) != 12 {
+		t.Fatalf("pass branch want pass + 12 unsupported rows, got status=%s len=%d", ivPass.Status, len(ivPass.ImageUnsupportedRows))
+	}
+
+	// Scanning (unknown) branch carries ImageUnsupportedRows too.
+	dPending := testDigestHex(1400)
+	cPending := shared.HealthDockerContainer{
+		Name: "scanning-one", Image: "redis:7", RepoDigests: []string{"redis@" + dPending},
+		ImageOS: "linux", ImageArch: "amd64", ImageStore: "containerd", ImageSource: "pull",
+		ImagePullRepos: []string{"docker.io/library/redis"},
+	}
+	ctxPending := ctxClean
+	ctxPending.ImageScans = map[imageScanKey]storedImageScan{
+		{Digest: dPending, Platform: "linux/amd64"}: {Digest: dPending, Platform: "linux/amd64", Status: shared.ImageScanStatusRunning},
+	}
+	ivPending := evalImageVuln(shared.HealthFacts{Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: []shared.HealthDockerContainer{makeLocal(0), cEmby, cPending}}}, ctxPending)
+	if ivPending.Status != shared.HealthStatusUnknown || !ivPending.ImageScanPending || len(ivPending.ImageUnsupportedRows) != 2 {
+		t.Fatalf("scanning branch want unknown+pending+2 unsupported rows, got %+v", ivPending)
+	}
+
+	// Precheck failure (Trivy unconfigured or disabled) must NOT attach ImageUnsupportedRows.
+	ctxOff := ctx
+	ctxOff.TrivyConfigured = false
+	if ivOff := evalImageVuln(shared.HealthFacts{Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: noFailed}}, ctxOff); len(ivOff.ImageUnsupportedRows) != 0 {
+		t.Fatalf("unconfigured Trivy must not attach ImageUnsupportedRows")
+	}
+	ctxDisabled := ctx
+	ctxDisabled.ImageScanEnabled = false
+	if ivDis := evalImageVuln(shared.HealthFacts{Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: noFailed}}, ctxDisabled); len(ivDis.ImageUnsupportedRows) != 0 {
+		t.Fatalf("disabled image scan must not attach ImageUnsupportedRows")
+	}
+
+	// Truncation at 64 unsupported rows sets ImageUnsupportedTotal.
+	manyUnsup := make([]shared.HealthDockerContainer, 0, 71)
+	for i := 0; i < 70; i++ {
+		manyUnsup = append(manyUnsup, makeLocal(i))
+	}
+	manyUnsup = append(manyUnsup, doneContainers[0])
+	ivTrunc := evalImageVuln(shared.HealthFacts{Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: manyUnsup}}, ctx)
+	if len(ivTrunc.ImageUnsupportedRows) != 64 || ivTrunc.ImageUnsupportedTotal != 70 {
+		t.Fatalf("want 64 truncated unsupported rows with total=70, got len=%d total=%d", len(ivTrunc.ImageUnsupportedRows), ivTrunc.ImageUnsupportedTotal)
 	}
 }

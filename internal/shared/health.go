@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -84,6 +85,18 @@ const (
 	ImageVulnExposureUncertain = "uncertain"
 	ImageVulnExposureHost      = "host"
 	ImageVulnExposureNone      = "none"
+
+	HealthTableColText  = "text"
+	HealthTableColMono  = "mono"
+	HealthTableColNum   = "num"
+	HealthTableColBadge = "badge"
+
+	HealthTableToneDanger = "danger"
+	HealthTableToneWarn   = "warn"
+	HealthTableToneMuted  = "muted"
+	HealthTableToneOK     = "ok"
+
+	MaxHealthTableRows = 64
 )
 
 // DockerAllowedVersionEnvVars lists the ONLY container/image environment
@@ -669,6 +682,88 @@ type HealthSSHKeyFinding struct {
 	Reason      string   `json:"reason,omitempty"`
 }
 
+// HealthTableColumn defines one column in a generic HealthResultTable.
+type HealthTableColumn struct {
+	Label string `json:"label"`
+	Kind  string `json:"kind,omitempty"` // "text" (default) | "mono" | "num" | "badge"
+}
+
+// HealthTableCell defines one cell in a generic HealthResultTable row.
+type HealthTableCell struct {
+	Text  string `json:"text"`
+	Tone  string `json:"tone,omitempty"`  // "" | "danger" | "warn" | "muted" | "ok"
+	Title string `json:"title,omitempty"` // hover tooltip, e.g. full image name
+}
+
+// HealthResultTable is a generic structured table attached to a HealthCheckResult
+// for readable display of multi-item findings without altering Actual.
+type HealthResultTable struct {
+	Columns   []HealthTableColumn `json:"columns"`
+	Rows      [][]HealthTableCell `json:"rows"`                // len(row) == len(Columns)
+	RowsTotal int                 `json:"rowsTotal,omitempty"` // set only when truncated beyond MaxHealthTableRows
+	Notes     []string            `json:"notes,omitempty"`     // deduplicated supplementary lines below table
+}
+
+// NewHealthTable initializes a HealthResultTable with sanitized column headers.
+func NewHealthTable(cols ...HealthTableColumn) *HealthResultTable {
+	outCols := make([]HealthTableColumn, len(cols))
+	for i, c := range cols {
+		outCols[i] = HealthTableColumn{
+			Label: SanitizeHealthField(c.Label, 64),
+			Kind:  c.Kind,
+		}
+	}
+	return &HealthResultTable{Columns: outCols}
+}
+
+// Add appends one sanitized row to the table, panicking if the cell count does
+// not match the column count. Rows beyond MaxHealthTableRows are truncated and
+// counted in RowsTotal.
+func (t *HealthResultTable) Add(cells ...HealthTableCell) {
+	if len(cells) != len(t.Columns) {
+		panic(fmt.Sprintf("HealthResultTable.Add: got %d cells for %d columns", len(cells), len(t.Columns)))
+	}
+	if len(t.Rows) >= MaxHealthTableRows {
+		if t.RowsTotal == 0 {
+			t.RowsTotal = len(t.Rows)
+		}
+		t.RowsTotal++
+		return
+	}
+	row := make([]HealthTableCell, len(cells))
+	for i, c := range cells {
+		row[i] = HealthTableCell{
+			Text:  SanitizeHealthField(c.Text, 256),
+			Tone:  c.Tone,
+			Title: SanitizeHealthField(c.Title, 256),
+		}
+	}
+	t.Rows = append(t.Rows, row)
+}
+
+// AddNote appends a sanitized, deduplicated supplementary note below the table.
+func (t *HealthResultTable) AddNote(note string) {
+	clean := SanitizeHealthField(note, 300)
+	if clean == "" {
+		return
+	}
+	for _, existing := range t.Notes {
+		if existing == clean {
+			return
+		}
+	}
+	t.Notes = append(t.Notes, clean)
+}
+
+// HealthImageUnsupportedRow describes one container image skipped from remote
+// vulnerability scanning (displayed as scan coverage below image.vuln).
+type HealthImageUnsupportedRow struct {
+	Container string `json:"container"`
+	Image     string `json:"image"`
+	Kind      string `json:"kind"`   // local_build | unknown_source | retagged | no_repo_digest | registry_not_allowed | platform | invalid_ref
+	Reason    string `json:"reason"` // original Chinese reason
+}
+
 // HealthImageVulnRow describes one container with fixable critical/high
 // image vulnerabilities for structured table display in image.vuln.
 type HealthImageVulnRow struct {
@@ -713,10 +808,13 @@ type HealthCheckResult struct {
 	IgnoreExpiredBySeverity        bool                     `json:"ignoreExpiredBySeverity,omitempty"`
 	IgnorePausedByReenroll         bool                     `json:"ignorePausedByReenroll,omitempty"`
 	ImageScanPending               bool                     `json:"imageScanPending,omitempty"`
-	ImageVulnRows                  []HealthImageVulnRow     `json:"imageVulnRows,omitempty"`
-	ImageVulnRowsTotal             int                      `json:"imageVulnRowsTotal,omitempty"`
-	ImageVulnCleanCount            int                      `json:"imageVulnCleanCount,omitempty"`
-	ImageVulnPending               []string                 `json:"imageVulnPending,omitempty"`
+	ImageVulnRows                  []HealthImageVulnRow        `json:"imageVulnRows,omitempty"`
+	ImageVulnRowsTotal             int                         `json:"imageVulnRowsTotal,omitempty"`
+	ImageVulnCleanCount            int                         `json:"imageVulnCleanCount,omitempty"`
+	ImageVulnPending               []string                    `json:"imageVulnPending,omitempty"`
+	ImageUnsupportedRows           []HealthImageUnsupportedRow `json:"imageUnsupportedRows,omitempty"`
+	ImageUnsupportedTotal          int                         `json:"imageUnsupportedTotal,omitempty"`
+	Table                          *HealthResultTable          `json:"table,omitempty"`
 }
 
 // HealthScanRef describes an in-flight or most recently failed health.scan job.

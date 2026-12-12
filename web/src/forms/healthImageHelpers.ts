@@ -1,4 +1,10 @@
-import type { HealthCheckResult, HealthImageContainerScan, HealthImageVulnRow } from "../api.ts";
+import type {
+  HealthCheckResult,
+  HealthImageContainerScan,
+  HealthImageUnsupportedRow,
+  HealthImageVulnRow,
+  HealthResultTable,
+} from "../api.ts";
 
 const CVE_ID_RE = /^CVE-\d{4}-\d+$/;
 const GHSA_ID_RE = /^GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}$/;
@@ -206,4 +212,72 @@ export function formatImageVulnFooterParts(opts: {
     parts.push(`仅显示前 ${opts.shownCount} 个`);
   }
   return parts;
+}
+
+export function imageUnsupportedKindLabel(kind: string): string {
+  switch (kind) {
+    case "local_build":
+      return "本地构建";
+    case "unknown_source":
+      return "来源未知";
+    case "retagged":
+      return "重打标签";
+    case "no_repo_digest":
+      return "未推送";
+    case "registry_not_allowed":
+      return "仓库不在范围";
+    case "platform":
+      return "平台信息缺失";
+    case "invalid_ref":
+      return "引用无效";
+    default:
+      return "其他";
+  }
+}
+
+export function formatImageUnsupportedSummary(
+  rows: HealthImageUnsupportedRow[],
+  total?: number,
+): string {
+  const count = total && total > rows.length ? total : rows.length;
+  if (count <= 0) {
+    return "";
+  }
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const label = imageUnsupportedKindLabel(row.kind);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  const ordered = [...counts.entries()].sort((a, b) => {
+    if (b[1] !== a[1]) return b[1] - a[1];
+    return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+  });
+  const detailParts = ordered.map(([label, n]) => `${label} ${n}`);
+  if (total && total > rows.length) {
+    detailParts.push(`仅显示前 ${rows.length} 项`);
+  }
+  return detailParts.length > 0
+    ? `另有 ${count} 个镜像不支持远程扫描（${detailParts.join("、")}）`
+    : `另有 ${count} 个镜像不支持远程扫描`;
+}
+
+export function imageUnsupportedRowsToTable(
+  rows: HealthImageUnsupportedRow[],
+  total?: number,
+): HealthResultTable {
+  return {
+    columns: [
+      { label: "容器", kind: "mono" },
+      { label: "镜像", kind: "mono" },
+      { label: "类型", kind: "badge" },
+      { label: "原因", kind: "text" },
+    ],
+    rows: rows.map((row) => [
+      { text: row.container },
+      { text: truncateImageRef(row.image), title: row.image },
+      { text: imageUnsupportedKindLabel(row.kind), tone: "muted" },
+      { text: row.reason },
+    ]),
+    rowsTotal: total && total > rows.length ? total : undefined,
+  };
 }
