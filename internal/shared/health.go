@@ -512,7 +512,15 @@ type HealthRiskyPort struct {
 type HealthSettings struct {
 	RefreshIndex     bool              `json:"refreshIndex"`
 	FetchVersionData bool              `json:"fetchVersionData"`
+	ImageScanEnabled bool              `json:"imageScanEnabled"`
 	RiskyPorts       []HealthRiskyPort `json:"riskyPorts"`
+}
+
+// HealthDockerHubStatus exposes only whether Docker Hub credentials are
+// configured and the saved username; passwords/tokens are never returned.
+type HealthDockerHubStatus struct {
+	Configured bool   `json:"configured"`
+	Username   string `json:"username,omitempty"`
 }
 
 // HealthVersionDataProductStatus describes the cached / built-in status of one tracked version-data product.
@@ -541,9 +549,12 @@ type HealthVersionDataStatus struct {
 type HealthSettingsResponse struct {
 	RefreshIndex      bool                     `json:"refreshIndex"`
 	FetchVersionData  bool                     `json:"fetchVersionData"`
+	ImageScanEnabled  bool                     `json:"imageScanEnabled"`
 	RiskyPorts        []HealthRiskyPort        `json:"riskyPorts"`
 	DefaultRiskyPorts []HealthRiskyPort        `json:"defaultRiskyPorts"`
 	VersionData       *HealthVersionDataStatus `json:"versionData,omitempty"`
+	DockerHub         *HealthDockerHubStatus   `json:"dockerHub,omitempty"`
+	Trivy             *HealthTrivyStatus       `json:"trivy,omitempty"`
 }
 
 // HealthIgnoreInfo describes an ignore rule attached to a health check item.
@@ -623,6 +634,7 @@ type HealthCheckResult struct {
 	Ignore                         *HealthIgnoreInfo        `json:"ignore,omitempty"`
 	IgnoreExpiredBySeverity        bool                     `json:"ignoreExpiredBySeverity,omitempty"`
 	IgnorePausedByReenroll         bool                     `json:"ignorePausedByReenroll,omitempty"`
+	ImageScanPending               bool                     `json:"imageScanPending,omitempty"`
 }
 
 // HealthScanRef describes an in-flight or most recently failed health.scan job.
@@ -731,9 +743,14 @@ type ServerHealthReport struct {
 	AgentVersion         string                  `json:"agentVersion,omitempty"`
 	VersionDataStale     bool                    `json:"versionDataStale,omitempty"`
 	VersionDataUpdatedAt string                  `json:"versionDataUpdatedAt,omitempty"`
-	Checks            []HealthCheckResult     `json:"checks"`
-	SoftwareVersions  []HealthSoftwareVersion `json:"softwareVersions,omitempty"`
-	Errors            map[string]string       `json:"errors,omitempty"`
+	Checks                  []HealthCheckResult        `json:"checks"`
+	SoftwareVersions        []HealthSoftwareVersion    `json:"softwareVersions,omitempty"`
+	ImageScans              []HealthImageContainerScan `json:"imageScans,omitempty"`
+	ImageScanPendingCount   int                        `json:"imageScanPendingCount,omitempty"`
+	ImageScanDBUpdatedAt    *time.Time                 `json:"imageScanDbUpdatedAt,omitempty"`
+	ImageScanDBStale        bool                       `json:"imageScanDbStale,omitempty"`
+	ImageScanDisabledReason string                     `json:"imageScanDisabledReason,omitempty"`
+	Errors                  map[string]string          `json:"errors,omitempty"`
 	ActiveScan        *HealthScanRef          `json:"activeScan,omitempty"`
 	LastFailedScan    *HealthScanRef          `json:"lastFailedScan,omitempty"`
 }

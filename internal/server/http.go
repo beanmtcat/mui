@@ -228,6 +228,8 @@ func NewApp(s *Store, publicURL string) (*App, error) {
 		imageScanRunner:        newExecTrivyRunner(),
 		imageScanWake:          make(chan struct{}, 1),
 	}
+	app.imageScanOnComplete = app.reconcileImageScanWriteback
+	app.imageScanDockerHubCreds = app.loadDockerHubCredsForScan
 	if reset {
 		app.notifySecurityEvent("管理员凭据已重置", "", "MUI_ADMIN_RESET 已生效，密码已重置且双因素认证已清除")
 	}

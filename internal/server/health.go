@@ -400,6 +400,40 @@ func (s *Store) SaveHealthEvaluation(
 	return tx.Commit()
 }
 
+// UpdateHealthCheckResultsTx atomically upserts a subset of evaluated checks
+// (such as image.vuln and image.scan_failed on async scan writeback) inside a
+// single transaction so GET /api/health, reportVersion, and ignores stay
+// consistent with stored results.
+func (s *Store) UpdateHealthCheckResultsTx(serverID string, updated []shared.HealthCheckResult) error {
+	if len(updated) == 0 {
+		return nil
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, r := range updated {
+		var firstFailedMs int64
+		if r.Status == shared.HealthStatusFail && r.FirstFailedAt != nil && !r.FirstFailedAt.IsZero() {
+			firstFailedMs = r.FirstFailedAt.UTC().UnixMilli()
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO mui_health_results(server_id,check_id,status,severity,detail,first_failed_at)
+			 VALUES($1,$2,$3,$4,$5,$6)
+			 ON CONFLICT(server_id,check_id) DO UPDATE SET
+			   status=excluded.status,
+			   severity=excluded.severity,
+			   detail=excluded.detail,
+			   first_failed_at=excluded.first_failed_at`,
+			serverID, r.ID, r.Status, r.Severity, Marshal(r), firstFailedMs,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) DeleteServerHealthTx(tx *sql.Tx, serverID string) error {
 	for _, stmt := range []string{
 		`DELETE FROM mui_health_reports WHERE server_id=$1`,
@@ -831,6 +865,49 @@ func (a *App) buildServerHealthReport(server shared.Server) (shared.ServerHealth
 	out.ReportVersion = computeHealthReportVersion(rep, checks)
 	out.SoftwareVersions = buildServerSoftwareVersions(server, &rep.Facts, a.releaseVersion, snap, now)
 	out.VersionDataStale, out.VersionDataUpdatedAt = snap.stalenessForProducts(consultedVersionProducts(server, &rep.Facts), now)
+	if rep.Facts.Docker != nil && rep.Facts.Docker.DockerPresent && len(rep.Facts.Docker.Containers) > 0 {
+		healthCfg, cfgErr := a.Store.loadHealthSettings()
+		if cfgErr != nil {
+			healthCfg = defaultHealthSettings()
+		}
+		if !a.trivyConfigured() {
+			out.ImageScanDisabledReason = imageScanNotDeployedSummary
+		} else if !healthCfg.ImageScanEnabled {
+			out.ImageScanDisabledReason = imageScanDisabledSummary
+		} else {
+			imageScans, scanErr := a.Store.LoadImageScansByKeys(collectImageScanKeysForFacts(rep.Facts))
+			if scanErr == nil {
+				evalItems, pendingCount := resolveServerImageContainerScans(rep.Facts, healthEvalContext{
+					Now:              now,
+					TrivyConfigured:  true,
+					ImageScanEnabled: true,
+					ImageScans:       imageScans,
+				})
+				views := make([]shared.HealthImageContainerScan, 0, len(evalItems))
+				var latestDB time.Time
+				for _, it := range evalItems {
+					views = append(views, it.View)
+					if it.View.DBUpdatedAt != nil && it.View.DBUpdatedAt.After(latestDB) {
+						latestDB = *it.View.DBUpdatedAt
+					}
+				}
+				if latestDB.IsZero() {
+					latestDB = readTrivyDBUpdatedAt(a.effectiveTrivyCacheDir())
+				}
+				out.ImageScans = views
+				if !isHealthReportStaleAfterReenroll(server, rep.EnrollGeneration) {
+					out.ImageScanPendingCount = pendingCount
+				}
+				if !latestDB.IsZero() {
+					dt := latestDB.UTC()
+					out.ImageScanDBUpdatedAt = &dt
+					if now.UTC().Sub(dt) > imageScanDBStaleAge {
+						out.ImageScanDBStale = true
+					}
+				}
+			}
+		}
+	}
 	if isHealthReportStaleAfterReenroll(server, rep.EnrollGeneration) {
 		out.StaleAfterReenroll = true
 		if supported {
@@ -933,8 +1010,16 @@ func (a *App) evaluateAndSaveHealth(opts healthEvalSaveOpts) ([]shared.HealthChe
 		return nil, err
 	}
 
-	// Read cached/built-in version data strictly offline (never initiate network I/O here).
+	// Read cached/built-in version data and image scans strictly offline (never initiate network I/O here).
 	versionSnap := a.loadVersionDataSnapshot()
+	var imageScans map[imageScanKey]storedImageScan
+	if a.trivyConfigured() && healthCfg.ImageScanEnabled {
+		if loadedScans, scanErr := a.Store.LoadImageScansByKeys(collectImageScanKeysForFacts(opts.Facts)); scanErr != nil {
+			log.Printf("health load image scans %s: %v", serverID, scanErr)
+		} else {
+			imageScans = loadedScans
+		}
+	}
 
 	evalCtx := healthEvalContext{
 		Server:                    server,
@@ -950,6 +1035,10 @@ func (a *App) evaluateAndSaveHealth(opts healthEvalSaveOpts) ([]shared.HealthChe
 		SSHKeyBaselineInitialized: sshKeyBaselineInitialized,
 		RiskyServicePorts:         buildRiskyServicePortMap(healthCfg.RiskyPorts),
 		VersionData:               versionSnap,
+		TrivyConfigured:           a.trivyConfigured(),
+		ImageScanEnabled:          healthCfg.ImageScanEnabled,
+		ImageScans:                imageScans,
+		ImageScanPendingOnExpired: opts.AllowInitBaselines,
 	}
 	results, currentLoginUsers, currentSSHKeys := evaluateHealthChecks(opts.Facts, evalCtx)
 
@@ -1057,8 +1146,13 @@ func (a *App) agentHealth(w http.ResponseWriter, r *http.Request) {
 	serverID := r.Header.Get("X-Server-ID")
 	unlock := a.lockServer(serverID)
 	refillQueue := false
+	var enqueueContainers []shared.HealthDockerContainer
+	var enqueueAt time.Time
 	defer func() {
 		unlock()
+		if len(enqueueContainers) > 0 {
+			a.enqueueServerContainerImageScans(enqueueContainers, enqueueAt)
+		}
 		if refillQueue {
 			a.ProcessHealthScanQueue()
 		}
@@ -1138,6 +1232,10 @@ func (a *App) agentHealth(w http.ResponseWriter, r *http.Request) {
 	if err := a.Store.FinishJob(in.JobID, "success", ""); err != nil {
 		errorJSON(w, 500, err.Error())
 		return
+	}
+	if in.Facts.Docker != nil && in.Facts.Docker.DockerPresent && len(in.Facts.Docker.Containers) > 0 {
+		enqueueContainers = in.Facts.Docker.Containers
+		enqueueAt = now
 	}
 	refillQueue = true
 	writeJSON(w, 200, map[string]bool{"ok": true})

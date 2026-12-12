@@ -99,6 +99,10 @@ type healthEvalContext struct {
 	SSHKeyBaselineInitialized bool
 	RiskyServicePorts         map[int]riskyServiceSpec
 	VersionData               *versionDataSnapshot
+	TrivyConfigured           bool
+	ImageScanEnabled          bool
+	ImageScans                map[imageScanKey]storedImageScan
+	ImageScanPendingOnExpired bool
 }
 
 type riskyServiceSpec struct {
@@ -148,6 +152,8 @@ var healthCheckOrder = []string{
 	"docker.host_root",
 	"docker.stale_image",
 	"docker.latest_tag",
+	"image.vuln",
+	"image.scan_failed",
 	"app.unmanaged",
 	"sys.time_sync",
 	"sys.agent_version",
@@ -188,6 +194,8 @@ func evaluateHealthChecks(facts shared.HealthFacts, ctx healthEvalContext) ([]sh
 		evalDockerHostRoot(facts),
 		evalDockerStaleImage(facts, ctx),
 		evalDockerLatestTag(facts),
+		evalImageVuln(facts, ctx),
+		evalImageScanFailed(facts, ctx),
 		evalAppUnmanaged(facts),
 		evalSysTimeSync(facts),
 		evalSysAgentVersion(ctx),
@@ -225,6 +233,7 @@ func isCriticalHealthCheckID(id string) bool {
 func computeHealthGrade(checks []shared.HealthCheckResult) (grade string, counts shared.HealthCounts, incompleteReason string) {
 	counts.Total = len(checks)
 	sshNotStartedUnknown := 0
+	imageScanPendingUnknown := 0
 	var unknownCriticalTitles []string
 	allCriticalUnknownSSHNotStarted := true
 	for _, c := range checks {
@@ -237,6 +246,10 @@ func computeHealthGrade(checks []shared.HealthCheckResult) (grade string, counts
 			counts.Pass++
 		case shared.HealthStatusUnknown:
 			counts.Unknown++
+			if c.ID == "image.vuln" && c.ImageScanPending {
+				imageScanPendingUnknown++
+				continue
+			}
 			sshNotStarted := isSSHNotStartedUnknownCheck(c)
 			if sshNotStarted {
 				sshNotStartedUnknown++
@@ -277,16 +290,17 @@ func computeHealthGrade(checks []shared.HealthCheckResult) (grade string, counts
 	case counts.Medium > 0:
 		grade = shared.HealthGradeMedium
 	default:
-		applicable := counts.Total - counts.NA - counts.Ignored
-		tooManyUnknown := counts.Total == 0 || (applicable == 0 && counts.Ignored == 0) || (applicable > 0 && counts.Unknown*3 > applicable)
+		applicable := counts.Total - counts.NA - counts.Ignored - imageScanPendingUnknown
+		effectiveUnknown := counts.Unknown - imageScanPendingUnknown
+		tooManyUnknown := counts.Total == 0 || (applicable == 0 && counts.Ignored == 0 && imageScanPendingUnknown == 0) || (applicable > 0 && effectiveUnknown*3 > applicable)
 		criticalUnknown := len(unknownCriticalTitles) > 0
 		if tooManyUnknown || criticalUnknown {
 			grade = shared.HealthGradeIncomplete
 			if tooManyUnknown {
-				if applicable > 0 && sshNotStartedUnknown > 0 && (counts.Unknown-sshNotStartedUnknown)*3 <= applicable && (!criticalUnknown || allCriticalUnknownSSHNotStarted) {
+				if applicable > 0 && sshNotStartedUnknown > 0 && (effectiveUnknown-sshNotStartedUnknown)*3 <= applicable && (!criticalUnknown || allCriticalUnknownSSHNotStarted) {
 					incompleteReason = sshNotStartedReason
 				} else {
-					incompleteReason = fmt.Sprintf("共有 %d / %d 项检查未能获取有效结果（超过三分之一），请检查宿主机日志或重试体检", counts.Unknown, applicable)
+					incompleteReason = fmt.Sprintf("共有 %d / %d 项检查未能获取有效结果（超过三分之一），请检查宿主机日志或重试体检", effectiveUnknown, applicable)
 				}
 			} else if allCriticalUnknownSSHNotStarted && sshNotStartedUnknown > 0 {
 				incompleteReason = sshNotStartedReason
