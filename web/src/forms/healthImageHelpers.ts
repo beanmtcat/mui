@@ -1,4 +1,4 @@
-import type { HealthImageContainerScan } from "../api.ts";
+import type { HealthCheckResult, HealthImageContainerScan, HealthImageVulnRow } from "../api.ts";
 
 const CVE_ID_RE = /^CVE-\d{4}-\d+$/;
 const GHSA_ID_RE = /^GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}$/;
@@ -106,4 +106,104 @@ export function formatImageScanDBStatus(dbUpdatedAt?: string, dbStale?: boolean,
     text: `漏洞库更新于 ${formatted}`,
     stale: !!dbStale,
   };
+}
+
+export const IMAGE_VULN_COLLAPSE_LIMIT = 10;
+export const IMAGE_NAME_MAX_DISPLAY_LEN = 48;
+
+export function shouldShowImageVulnTable(check: Pick<HealthCheckResult, "imageVulnRows">): boolean {
+  return Array.isArray(check.imageVulnRows) && check.imageVulnRows.length > 0;
+}
+
+function imageVulnExposureRank(exposure: string): number {
+  switch (exposure) {
+    case "published":
+      return 0;
+    case "proxy":
+      return 1;
+    case "uncertain":
+      return 2;
+    case "host":
+      return 3;
+    default:
+      return 4;
+  }
+}
+
+export function sortImageVulnRows(rows: HealthImageVulnRow[]): HealthImageVulnRow[] {
+  return [...rows].sort((a, b) => {
+    const expDiff = imageVulnExposureRank(a.exposure) - imageVulnExposureRank(b.exposure);
+    if (expDiff !== 0) return expDiff;
+    if (b.criticalFixable !== a.criticalFixable) return b.criticalFixable - a.criticalFixable;
+    if (b.highFixable !== a.highFixable) return b.highFixable - a.highFixable;
+    if (a.container !== b.container) return a.container < b.container ? -1 : 1;
+    if (a.image !== b.image) return a.image < b.image ? -1 : 1;
+    return 0;
+  });
+}
+
+export function formatImageVulnExposureBadge(exposure: string): ImageScanStatusBadge | null {
+  switch (exposure) {
+    case "published":
+      return { label: "绕过 UFW", cls: "pill bad healthMiniPill" };
+    case "proxy":
+      return { label: "UFW 放行", cls: "pill orange healthMiniPill" };
+    case "uncertain":
+      return { label: "无法确认", cls: "pill neutral healthMiniPill" };
+    case "host":
+      return { label: "宿主机网络", cls: "pill orange healthMiniPill" };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Truncates long container image references for single-line table cells.
+ * When exceeding maxLen and containing an @sha256: digest, keeps the leading
+ * repo/tag and shortens the digest (e.g. aquasec/trivy:0.77.0@sha256:6c905f…).
+ */
+export function truncateImageRef(image: string, maxLen = IMAGE_NAME_MAX_DISPLAY_LEN): string {
+  const s = image || "";
+  if (s.length <= maxLen || maxLen < 8) {
+    return s;
+  }
+  const digestMarker = "@sha256:";
+  const idx = s.indexOf(digestMarker);
+  if (idx >= 0) {
+    const prefix = s.slice(0, idx);
+    const digest = s.slice(idx + digestMarker.length);
+    const shortDigest = digest.slice(0, 6);
+    const suffix = `${digestMarker}${shortDigest}…`;
+    if (prefix.length + suffix.length <= maxLen) {
+      return `${prefix}${suffix}`;
+    }
+    const avail = maxLen - suffix.length - 1;
+    if (avail >= 4) {
+      const headLen = Math.ceil(avail / 2);
+      const tailLen = Math.floor(avail / 2);
+      return `${prefix.slice(0, headLen)}…${prefix.slice(prefix.length - tailLen)}${suffix}`;
+    }
+  }
+  const headLen = Math.ceil((maxLen - 1) / 2);
+  const tailLen = Math.floor((maxLen - 1) / 2);
+  return `${s.slice(0, headLen)}…${s.slice(s.length - tailLen)}`;
+}
+
+export function formatImageVulnFooterParts(opts: {
+  shownCount: number;
+  totalCount?: number;
+  cleanCount?: number;
+  pending?: string[];
+}): string[] {
+  const parts: string[] = [];
+  if (opts.cleanCount && opts.cleanCount > 0) {
+    parts.push(`另有 ${opts.cleanCount} 个镜像无可修复的严重 / 高危漏洞`);
+  }
+  if (opts.pending && opts.pending.length > 0) {
+    parts.push(`扫描中：${opts.pending.join("、")}`);
+  }
+  if (opts.totalCount && opts.totalCount > opts.shownCount) {
+    parts.push(`仅显示前 ${opts.shownCount} 个`);
+  }
+  return parts;
 }

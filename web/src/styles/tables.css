@@ -1535,6 +1535,70 @@ td .menuList button {
   background: var(--surface-2, var(--bg));
   white-space: nowrap;
 }
+.healthVulnBlock {
+  padding-top: 2px;
+  border-top: 0;
+}
+.healthVulnTableWrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.healthVulnTable {
+  min-width: 680px;
+}
+.healthVulnTable th,
+.healthVulnTable td {
+  padding: 7px 10px;
+}
+.healthVulnTable th.healthVulnNum,
+.healthVulnTable td.healthVulnNum {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.healthVulnContainer {
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+.healthVulnImage {
+  font-size: 12px;
+  color: var(--text);
+  white-space: nowrap;
+}
+.healthVulnExpCell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+.healthVulnExpNote {
+  font-size: 11px;
+  line-height: 1.35;
+  max-width: 240px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.healthVulnCrit {
+  font-weight: 700;
+  color: var(--bad);
+}
+.healthVulnHigh {
+  font-weight: 700;
+  color: #c2410c;
+}
+:root[data-theme="dark"] .healthVulnHigh {
+  color: #fb923c;
+}
+.healthVulnFooter {
+  font-size: 12px;
+  line-height: 1.45;
+}
 .healthSwNameCell {
   display: flex;
   flex-direction: column;

@@ -8,6 +8,7 @@ import {
   type HealthCounts,
   type HealthGrade,
   type HealthImageContainerScan,
+  type HealthImageVulnRow,
   type HealthLoginUserFinding,
   type HealthPackageUpdate,
   type HealthSSHKeyFileIssue,
@@ -20,11 +21,17 @@ import { useApp } from "../app/context";
 import { setNotice } from "../app/feedback";
 import { supportsGitHubUpgrade } from "../app/helpers";
 import {
+  IMAGE_VULN_COLLAPSE_LIMIT,
   formatImageRescanningNote,
   formatImageScanDBStatus,
   formatImageScanStatusBadge,
   formatImageScanStatusLine,
+  formatImageVulnExposureBadge,
+  formatImageVulnFooterParts,
   isImageScanPollTimedOut,
+  shouldShowImageVulnTable,
+  sortImageVulnRows,
+  truncateImageRef,
   vulnerabilityAdvisoryURL,
 } from "./healthImageHelpers";
 import {
@@ -182,6 +189,114 @@ function PatchPackagesBlock({
             ? "收起可升级包列表"
             : `展开其余 ${packages.length - PATCH_PKG_COLLAPSE_LIMIT} 个包（共 ${totalCount} 个）`}
         </button>
+      )}
+    </div>
+  );
+}
+
+function ImageVulnTable({
+  rows,
+  total,
+  cleanCount,
+  pending,
+}: {
+  rows: HealthImageVulnRow[];
+  total?: number;
+  cleanCount?: number;
+  pending?: string[];
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const sorted = useMemo(() => sortImageVulnRows(rows), [rows]);
+  const canCollapse = sorted.length > IMAGE_VULN_COLLAPSE_LIMIT;
+  const visible = canCollapse && !expanded ? sorted.slice(0, IMAGE_VULN_COLLAPSE_LIMIT) : sorted;
+  const footerParts = formatImageVulnFooterParts({
+    shownCount: sorted.length,
+    totalCount: total,
+    cleanCount,
+    pending,
+  });
+
+  return (
+    <div className="healthDetailListBlock healthVulnBlock">
+      <div className="healthDetailListHead">
+        <span className="healthFieldLabel">实际值</span>
+        <span className="hint">共 {total && total > sorted.length ? total : sorted.length} 个存在可修复严重/高危漏洞的容器</span>
+      </div>
+      <div className="healthVulnTableWrap">
+        <table className="healthSwTable healthVulnTable">
+          <thead>
+            <tr>
+              <th>容器</th>
+              <th>镜像</th>
+              <th>暴露</th>
+              <th className="healthVulnNum">严重（可修）</th>
+              <th className="healthVulnNum">高危（可修）</th>
+              <th className="healthVulnNum">严重 / 高危（无修复）</th>
+              <th className="healthVulnNum">中 / 低</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((row, idx) => {
+              const badge = formatImageVulnExposureBadge(row.exposure);
+              const unfixableZero = row.criticalUnfixable === 0 && row.highUnfixable === 0;
+              const medLowZero = row.medium === 0 && row.low === 0;
+              return (
+                <tr key={`${row.container}:${row.image}:${idx}`}>
+                  <td>
+                    <code className="mono healthVulnContainer">{row.container}</code>
+                  </td>
+                  <td>
+                    <code className="mono healthVulnImage" title={row.image}>
+                      {truncateImageRef(row.image)}
+                    </code>
+                  </td>
+                  <td>
+                    <div className="healthVulnExpCell" title={row.exposureNote || undefined}>
+                      {badge ? (
+                        <span className={badge.cls}>{badge.label}</span>
+                      ) : (
+                        <span className="hint">—</span>
+                      )}
+                      {row.exposureNote && (
+                        <span className="hint healthVulnExpNote">{row.exposureNote}</span>
+                      )}
+                    </div>
+                  </td>
+                  <td className="mono healthVulnNum">
+                    <span className={row.criticalFixable > 0 ? "healthVulnCrit" : "hint"}>
+                      {row.criticalFixable}
+                    </span>
+                  </td>
+                  <td className="mono healthVulnNum">
+                    <span className={row.highFixable > 0 ? "healthVulnHigh" : "hint"}>
+                      {row.highFixable}
+                    </span>
+                  </td>
+                  <td className={`mono healthVulnNum${unfixableZero ? " hint" : ""}`}>
+                    {row.criticalUnfixable} / {row.highUnfixable}
+                  </td>
+                  <td className={`mono healthVulnNum${medLowZero ? " hint" : ""}`}>
+                    {row.medium} / {row.low}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {canCollapse && (
+        <button
+          type="button"
+          className="textButton healthListToggle"
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {expanded
+            ? "收起容器列表"
+            : `展开其余 ${sorted.length - IMAGE_VULN_COLLAPSE_LIMIT} 个`}
+        </button>
+      )}
+      {footerParts.length > 0 && (
+        <div className="hint healthVulnFooter">{footerParts.join(" · ")}</div>
       )}
     </div>
   );
@@ -1315,11 +1430,20 @@ export default function ServerHealthTab({
                               </span>
                             </div>
                           )}
-                          {check.actual && (
-                            <div className="healthFieldRow">
-                              <span className="healthFieldLabel">实际值</span>
-                              <span className="mono healthActualValue">{check.actual}</span>
-                            </div>
+                          {shouldShowImageVulnTable(check) ? (
+                            <ImageVulnTable
+                              rows={check.imageVulnRows!}
+                              total={check.imageVulnRowsTotal}
+                              cleanCount={check.imageVulnCleanCount}
+                              pending={check.imageVulnPending}
+                            />
+                          ) : (
+                            check.actual && (
+                              <div className="healthFieldRow">
+                                <span className="healthFieldLabel">实际值</span>
+                                <span className="mono healthActualValue">{check.actual}</span>
+                              </div>
+                            )
                           )}
                           {check.id === "patch.reboot" && typeof check.rebootDays === "number" && (
                             <div className="healthFieldRow">
@@ -1563,7 +1687,16 @@ export default function ServerHealthTab({
                       </div>
                       <p>{c.summary}</p>
                       {c.risk && <p className="hint">{c.risk}</p>}
-                      {c.actual && <p className="mono hint">{c.actual}</p>}
+                      {shouldShowImageVulnTable(c) ? (
+                        <ImageVulnTable
+                          rows={c.imageVulnRows!}
+                          total={c.imageVulnRowsTotal}
+                          cleanCount={c.imageVulnCleanCount}
+                          pending={c.imageVulnPending}
+                        />
+                      ) : (
+                        c.actual && <p className="mono hint">{c.actual}</p>
+                      )}
                     </li>
                   ))}
                 </ul>

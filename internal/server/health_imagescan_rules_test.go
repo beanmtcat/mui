@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1201,5 +1203,499 @@ func TestImageScanMissingRecordPendingVsNotQueuedAndLateTrivyEnable(t *testing.T
 	}
 	if len(rep.ImageScans) != 1 || rep.ImageScans[0].Status != shared.ImageScanStatusNotQueued || rep.ImageScans[0].Error != imageScanNotQueuedReason {
 		t.Fatalf("late-enabled trivy report expected notQueued scan view, got %+v", rep.ImageScans)
+	}
+}
+
+func testDigestHex(i int) string {
+	return fmt.Sprintf("sha256:%064x", i+1)
+}
+
+func TestEvalImageVuln_StructuredRowsScreenshotAndActualSnapshot(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	boolFalse := false
+	boolTrue := true
+
+	// Build 10 vulnerable containers (qbit placed last to prove exposure sorting puts it first)
+	// plus 3 clean containers with zero fixable critical/high vulnerabilities.
+	containers := make([]shared.HealthDockerContainer, 0, 13)
+	scans := make(map[imageScanKey]storedImageScan, 13)
+
+	// 9 internal (loopback-only) vulnerable containers.
+	for i := 0; i < 9; i++ {
+		name := fmt.Sprintf("app-%02d", i+1)
+		img := fmt.Sprintf("ghcr.io/example/%s:1.%d.0", name, i)
+		dig := testDigestHex(100 + i)
+		containers = append(containers, testDockerContainer(name, img, dig, false))
+		scans[imageScanKey{Digest: dig, Platform: "linux/amd64"}] = storedImageScan{
+			Digest: dig, Platform: "linux/amd64", Status: shared.ImageScanStatusDone, FinishedAt: now,
+			Result: &shared.HealthImageScanResult{
+				CriticalFixable: (i % 3) + 1,
+				HighFixable:     i + 2,
+				CriticalUnfixed: i % 2,
+				HighUnfixed:     1,
+				Medium:          5 + i,
+				Low:             2 + i,
+				Total:           20,
+				JavaDBSkipped:   true,
+			},
+		}
+	}
+	// 3 clean containers (only unfixed/medium/low).
+	for i := 0; i < 3; i++ {
+		name := fmt.Sprintf("clean-%02d", i+1)
+		img := fmt.Sprintf("alpine:3.2%d", i)
+		dig := testDigestHex(200 + i)
+		containers = append(containers, testDockerContainer(name, img, dig, false))
+		scans[imageScanKey{Digest: dig, Platform: "linux/amd64"}] = storedImageScan{
+			Digest: dig, Platform: "linux/amd64", Status: shared.ImageScanStatusDone, FinishedAt: now,
+			Result: &shared.HealthImageScanResult{
+				CriticalUnfixed: 1,
+				HighUnfixed:     2,
+				Medium:          3,
+				Low:             4,
+				Total:           10,
+				JavaDBSkipped:   true,
+			},
+		}
+	}
+	// qbit: Docker iptables=false + userland-proxy=true + UFW allows 8081/tcp -> proxy + ExposureNote.
+	qbitDig := testDigestHex(300)
+	qbit := shared.HealthDockerContainer{
+		ID:          "cid-qbit",
+		Name:        "qbit",
+		Image:       "lscr.io/linuxserver/qbittorrent:5.0.3",
+		RepoDigests: []string{"lscr.io/linuxserver/qbittorrent@" + qbitDig},
+		ImageOS:     "linux",
+		ImageArch:   "amd64",
+		Ports:       []shared.HealthDockerPort{{HostIP: "0.0.0.0", HostPort: 8081, ContainerPort: 8081, Proto: "tcp"}},
+	}
+	containers = append(containers, qbit)
+	scans[imageScanKey{Digest: qbitDig, Platform: "linux/amd64"}] = storedImageScan{
+		Digest: qbitDig, Platform: "linux/amd64", Status: shared.ImageScanStatusDone, FinishedAt: now,
+		Result: &shared.HealthImageScanResult{
+			CriticalFixable: 1,
+			HighFixable:     0,
+			CriticalUnfixed: 2,
+			HighUnfixed:     3,
+			Medium:          4,
+			Low:             5,
+			Total:           15,
+			JavaDBSkipped:   true,
+		},
+	}
+
+	facts := shared.HealthFacts{
+		Docker: &shared.HealthDockerFacts{
+			DockerPresent: true,
+			Version:       "27.3.1",
+			Containers:    containers,
+			Firewall: &shared.HealthDockerFirewallFacts{
+				Checked:            true,
+				DaemonConfigRead:   true,
+				IPTables:           &boolFalse,
+				UserlandProxy:      &boolTrue,
+				NATChecked4:        true,
+				DockerUserChecked4: true,
+			},
+		},
+		Exposure: &shared.HealthExposureFacts{
+			UFWInstalled:       true,
+			UFWStatus:          "active",
+			UFWDefaultIncoming: "deny",
+			UFWRules: []shared.HealthUFWRule{
+				{
+					RuleNumber: 1,
+					To:         "8081/tcp",
+					Action:     "ALLOW",
+					Direction:  "IN",
+					From:       "Anywhere",
+					PortFrom:   8081,
+					PortTo:     8081,
+					Protos:     []string{"tcp"},
+				},
+			},
+		},
+	}
+	ctx := healthEvalContext{
+		Now:              now,
+		TrivyConfigured:  true,
+		ImageScanEnabled: true,
+		ImageScans:       scans,
+		VersionData:      buildVersionDataSnapshot(nil, loadBuiltinVersionData()),
+	}
+
+	// Snapshot the exact pre-change Actual string produced by the original formatting logic.
+	expectedActual := strings.Join([]string{
+		"app-01（ghcr.io/example/app-01:1.0.0）：有修复版本 严重 1 / 高危 2，无修复版本 严重 0 / 高危 1，中危 5 / 低危 2",
+		"app-02（ghcr.io/example/app-02:1.1.0）：有修复版本 严重 2 / 高危 3，无修复版本 严重 1 / 高危 1，中危 6 / 低危 3",
+		"app-03（ghcr.io/example/app-03:1.2.0）：有修复版本 严重 3 / 高危 4，无修复版本 严重 0 / 高危 1，中危 7 / 低危 4",
+		"app-04（ghcr.io/example/app-04:1.3.0）：有修复版本 严重 1 / 高危 5，无修复版本 严重 1 / 高危 1，中危 8 / 低危 5",
+		"app-05（ghcr.io/example/app-05:1.4.0）：有修复版本 严重 2 / 高危 6，无修复版本 严重 0 / 高危 1，中危 9 / 低危 6",
+		"app-06（ghcr.io/example/app-06:1.5.0）：有修复版本 严重 3 / 高危 7，无修复版本 严重 1 / 高危 1，中危 10 / 低危 7",
+		"app-07（ghcr.io/example/app-07:1.6.0）：有修复版本 严重 1 / 高危 8，无修复版本 严重 0 / 高危 1，中危 11 / 低危 8",
+		"app-08（ghcr.io/example/app-08:1.7.0）：有修复版本 严重 2 / 高危 9，无修复版本 严重 1 / 高危 1，中危 12 / 低危 9",
+		"app-09（ghcr.io/example/app-09:1.8.0）：有修复版本 严重 3 / 高危 10，无修复版本 严重 0 / 高危 1，中危 13 / 低危 10",
+		"clean-01（alpine:3.20）：有修复版本 严重 0 / 高危 0，无修复版本 严重 1 / 高危 2，中危 3 / 低危 4",
+		"clean-02（alpine:3.21）：有修复版本 严重 0 / 高危 0，无修复版本 严重 1 / 高危 2，中危 3 / 低危 4",
+		"clean-03（alpine:3.22）：有修复版本 严重 0 / 高危 0，无修复版本 严重 1 / 高危 2，中危 3 / 低危 4",
+		"qbit（lscr.io/linuxserver/qbittorrent:5.0.3，对外发布端口）：有修复版本 严重 1 / 高危 0，无修复版本 严重 2 / 高危 3，中危 4 / 低危 5",
+	}, "；") + "。Docker 未直接写 iptables，端口经 docker-proxy 受 UFW 约束；本机 UFW 允许任意来源（可能对外开放：#1 8081/tcp ALLOW IN Anywhere）"
+
+	res := evalImageVuln(facts, ctx)
+	if res.Status != shared.HealthStatusFail || res.Severity != shared.HealthSeverityHigh {
+		t.Fatalf("want fail/high, got %s/%s", res.Status, res.Severity)
+	}
+	if res.Actual != expectedActual {
+		t.Fatalf("Actual changed unexpectedly:\ngot:  %s\nwant: %s", res.Actual, expectedActual)
+	}
+	if len(res.ImageVulnRows) != 10 || res.ImageVulnRowsTotal != 10 {
+		t.Fatalf("want 10 rows (total 10), got len=%d total=%d", len(res.ImageVulnRows), res.ImageVulnRowsTotal)
+	}
+	if res.ImageVulnCleanCount != 3 {
+		t.Fatalf("want ImageVulnCleanCount=3, got %d", res.ImageVulnCleanCount)
+	}
+	first := res.ImageVulnRows[0]
+	if first.Container != "qbit" || first.Exposure != shared.ImageVulnExposureProxy || first.ExposureNote == "" {
+		t.Fatalf("expected qbit first with proxy exposure and note, got %+v", first)
+	}
+	if first.CriticalFixable != 1 || first.HighFixable != 0 || first.CriticalUnfixable != 2 || first.HighUnfixable != 3 || first.Medium != 4 || first.Low != 5 {
+		t.Fatalf("unexpected qbit counts: %+v", first)
+	}
+	for _, row := range res.ImageVulnRows[1:] {
+		if row.Exposure != shared.ImageVulnExposureNone || row.ExposureNote != "" {
+			t.Fatalf("non-qbit row must have none exposure and empty note, got %+v", row)
+		}
+	}
+}
+
+func TestEvalImageVuln_RowsSortOrderAndStability(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	items := []evaluatedContainerImage{
+		{
+			Target: resolvedContainerImageTarget{Exposure: containerExposureInfo{Exposed: false, Kind: containerExposureNone}},
+			View: shared.HealthImageContainerScan{
+				ContainerName: "z-none", Image: "img:1", Exposed: false,
+				Result: &shared.HealthImageScanResult{CriticalFixable: 5, HighFixable: 1},
+			},
+		},
+		{
+			Target: resolvedContainerImageTarget{Exposure: containerExposureInfo{Exposed: false, Kind: containerExposureNone}},
+			View: shared.HealthImageContainerScan{
+				ContainerName: "a-none", Image: "img:1", Exposed: false,
+				Result: &shared.HealthImageScanResult{CriticalFixable: 5, HighFixable: 1},
+			},
+		},
+		{
+			Target: resolvedContainerImageTarget{Exposure: containerExposureInfo{Exposed: true, Kind: containerExposureHostNetworkListener, Note: "host note"}},
+			View: shared.HealthImageContainerScan{
+				ContainerName: "c-host", Image: "img:2", Exposed: true,
+				Result: &shared.HealthImageScanResult{CriticalFixable: 1, HighFixable: 0},
+			},
+		},
+		{
+			Target: resolvedContainerImageTarget{Exposure: containerExposureInfo{Exposed: true, Kind: containerExposurePublishedPortUncertain, Note: "uncertain note"}},
+			View: shared.HealthImageContainerScan{
+				ContainerName: "c-uncertain", Image: "img:3", Exposed: true,
+				Result: &shared.HealthImageScanResult{CriticalFixable: 1, HighFixable: 0},
+			},
+		},
+		{
+			Target: resolvedContainerImageTarget{Exposure: containerExposureInfo{Exposed: true, Kind: containerExposurePublishedPortProxy, Note: "proxy note"}},
+			View: shared.HealthImageContainerScan{
+				ContainerName: "c-proxy", Image: "img:4", Exposed: true,
+				Result: &shared.HealthImageScanResult{CriticalFixable: 1, HighFixable: 0},
+			},
+		},
+		{
+			Target: resolvedContainerImageTarget{Exposure: containerExposureInfo{Exposed: true, Kind: containerExposurePublishedPort}},
+			View: shared.HealthImageContainerScan{
+				ContainerName: "c-pub-low", Image: "img:5", Exposed: true,
+				Result: &shared.HealthImageScanResult{CriticalFixable: 1, HighFixable: 2},
+			},
+		},
+		{
+			Target: resolvedContainerImageTarget{Exposure: containerExposureInfo{Exposed: true, Kind: containerExposurePublishedPort}},
+			View: shared.HealthImageContainerScan{
+				ContainerName: "c-pub-high", Image: "img:6", Exposed: true,
+				Result: &shared.HealthImageScanResult{CriticalFixable: 1, HighFixable: 9},
+			},
+		},
+	}
+
+	wantOrder := []string{"c-pub-high", "c-pub-low", "c-proxy", "c-uncertain", "c-host", "a-none", "z-none"}
+	wantExposures := []string{"published", "published", "proxy", "uncertain", "host", "none", "none"}
+
+	for run := 0; run < 20; run++ {
+		perm := make([]evaluatedContainerImage, len(items))
+		for i := range items {
+			perm[i] = items[(i+run*3)%len(items)]
+		}
+		var res shared.HealthCheckResult
+		populateImageVulnTableFields(&res, perm, len(perm), nil)
+		if len(res.ImageVulnRows) != len(wantOrder) {
+			t.Fatalf("run %d: got %d rows, want %d", run, len(res.ImageVulnRows), len(wantOrder))
+		}
+		for i := range wantOrder {
+			if res.ImageVulnRows[i].Container != wantOrder[i] || res.ImageVulnRows[i].Exposure != wantExposures[i] {
+				t.Fatalf("run %d idx %d: got (%s,%s), want (%s,%s)",
+					run, i, res.ImageVulnRows[i].Container, res.ImageVulnRows[i].Exposure, wantOrder[i], wantExposures[i])
+			}
+		}
+	}
+	_ = now
+}
+
+func TestEvalImageVuln_RowsTruncatedAt64AndSanitized(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	containers := make([]shared.HealthDockerContainer, 0, 77)
+	scans := make(map[imageScanKey]storedImageScan, 77)
+
+	for i := 0; i < 75; i++ {
+		name := fmt.Sprintf("svc-%03d", i)
+		img := fmt.Sprintf("nginx:1.26.%d", i)
+		dig := testDigestHex(500 + i)
+		containers = append(containers, testDockerContainer(name, img, dig, false))
+		scans[imageScanKey{Digest: dig, Platform: "linux/amd64"}] = storedImageScan{
+			Digest: dig, Platform: "linux/amd64", Status: shared.ImageScanStatusDone, FinishedAt: now,
+			Result: &shared.HealthImageScanResult{CriticalFixable: 1, HighFixable: i, Total: i + 1, JavaDBSkipped: true},
+		}
+	}
+	for i := 0; i < 2; i++ {
+		dig := testDigestHex(700 + i)
+		containers = append(containers, testDockerContainer(fmt.Sprintf("clean-%d", i), "busybox:1.36", dig, false))
+		scans[imageScanKey{Digest: dig, Platform: "linux/amd64"}] = storedImageScan{
+			Digest: dig, Platform: "linux/amd64", Status: shared.ImageScanStatusDone, FinishedAt: now,
+			Result: &shared.HealthImageScanResult{Medium: 1, Total: 1, JavaDBSkipped: true},
+		}
+	}
+	facts := shared.HealthFacts{
+		Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: containers},
+	}
+	ctx := healthEvalContext{
+		Now:              now,
+		TrivyConfigured:  true,
+		ImageScanEnabled: true,
+		ImageScans:       scans,
+	}
+	res := evalImageVuln(facts, ctx)
+	if len(res.ImageVulnRows) != 64 {
+		t.Fatalf("want 64 truncated rows, got %d", len(res.ImageVulnRows))
+	}
+	if res.ImageVulnRowsTotal != 75 {
+		t.Fatalf("want ImageVulnRowsTotal=75, got %d", res.ImageVulnRowsTotal)
+	}
+	if res.ImageVulnCleanCount != 2 {
+		t.Fatalf("want ImageVulnCleanCount=2, got %d", res.ImageVulnCleanCount)
+	}
+	// Verify highest HighFixable (74) is first.
+	if res.ImageVulnRows[0].HighFixable != 74 {
+		t.Fatalf("expected highest HighFixable=74 first, got %+v", res.ImageVulnRows[0])
+	}
+	// Verify field sanitization caps (container <= 128, image <= 256, note <= 300).
+	var sanitizedRes shared.HealthCheckResult
+	populateImageVulnTableFields(&sanitizedRes, []evaluatedContainerImage{{
+		Target: resolvedContainerImageTarget{Exposure: containerExposureInfo{
+			Exposed: true, Kind: containerExposurePublishedPortProxy, Note: "\x1b[33m" + strings.Repeat("n", 340),
+		}},
+		View: shared.HealthImageContainerScan{
+			ContainerName: "\x1b[31m" + strings.Repeat("c", 160),
+			Image:         strings.Repeat("i", 300),
+			Exposed:       true,
+			Result:        &shared.HealthImageScanResult{CriticalFixable: 1},
+		},
+	}}, 1, []string{"\x1b[31m" + strings.Repeat("p", 150)})
+	got := sanitizedRes.ImageVulnRows[0]
+	if len([]rune(got.Container)) != 128 || strings.Contains(got.Container, "\x1b") {
+		t.Fatalf("container not sanitized/truncated to 128: len=%d", len([]rune(got.Container)))
+	}
+	if len([]rune(got.Image)) != 256 {
+		t.Fatalf("image not truncated to 256: len=%d", len([]rune(got.Image)))
+	}
+	if len([]rune(got.ExposureNote)) != 300 || strings.Contains(got.ExposureNote, "\x1b") {
+		t.Fatalf("note not sanitized/truncated to 300: len=%d", len([]rune(got.ExposureNote)))
+	}
+	if len(sanitizedRes.ImageVulnPending) != 1 || len([]rune(sanitizedRes.ImageVulnPending[0])) != 128 {
+		t.Fatalf("pending name not sanitized/truncated to 128: %+v", sanitizedRes.ImageVulnPending)
+	}
+}
+
+func TestEvalImageVuln_PendingAndUnknownBranches(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	cClean := testDockerContainer("clean-app", "alpine:3.20", testDigestA, false)
+	cPending1 := testDockerContainer("worker-1", "python:3.12", testDigestB, false)
+	cVuln := testDockerContainer("api", "node:20", testDigestHex(900), true)
+
+	// 1. Pure unknown (scanning in progress): clean container + pending container.
+	factsUnknown := shared.HealthFacts{
+		Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: []shared.HealthDockerContainer{cClean, cPending1}},
+	}
+	ctxUnknown := healthEvalContext{
+		Now:              now,
+		TrivyConfigured:  true,
+		ImageScanEnabled: true,
+		ImageScans: map[imageScanKey]storedImageScan{
+			{Digest: testDigestA, Platform: "linux/amd64"}: {
+				Digest: testDigestA, Platform: "linux/amd64", Status: shared.ImageScanStatusDone, FinishedAt: now,
+				Result: &shared.HealthImageScanResult{Medium: 1, Total: 1, JavaDBSkipped: true},
+			},
+			{Digest: testDigestB, Platform: "linux/amd64"}: {
+				Digest: testDigestB, Platform: "linux/amd64", Status: shared.ImageScanStatusRunning,
+			},
+		},
+	}
+	resUnknown := evalImageVuln(factsUnknown, ctxUnknown)
+	if resUnknown.Status != shared.HealthStatusUnknown || !resUnknown.ImageScanPending {
+		t.Fatalf("want unknown+ImageScanPending, got %+v", resUnknown)
+	}
+	if resUnknown.ImageVulnCleanCount != 1 {
+		t.Fatalf("want ImageVulnCleanCount=1 in unknown branch, got %d", resUnknown.ImageVulnCleanCount)
+	}
+	if !slices.Equal(resUnknown.ImageVulnPending, []string{"worker-1"}) {
+		t.Fatalf("want ImageVulnPending=[worker-1], got %+v", resUnknown.ImageVulnPending)
+	}
+	if len(resUnknown.ImageVulnRows) != 0 {
+		t.Fatalf("want 0 rows when no vulnerable container completed, got %+v", resUnknown.ImageVulnRows)
+	}
+
+	// 2. Partial fail while another image is still scanning: rows, clean count, and pending all populated.
+	factsPartial := shared.HealthFacts{
+		Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: []shared.HealthDockerContainer{cClean, cPending1, cVuln}},
+	}
+	ctxPartial := ctxUnknown
+	ctxPartial.ImageScans = map[imageScanKey]storedImageScan{
+		{Digest: testDigestA, Platform: "linux/amd64"}:    ctxUnknown.ImageScans[imageScanKey{Digest: testDigestA, Platform: "linux/amd64"}],
+		{Digest: testDigestB, Platform: "linux/amd64"}:    ctxUnknown.ImageScans[imageScanKey{Digest: testDigestB, Platform: "linux/amd64"}],
+		{Digest: testDigestHex(900), Platform: "linux/amd64"}: {
+			Digest: testDigestHex(900), Platform: "linux/amd64", Status: shared.ImageScanStatusDone, FinishedAt: now,
+			Result: &shared.HealthImageScanResult{CriticalFixable: 2, HighFixable: 3, Total: 5, JavaDBSkipped: true},
+		},
+	}
+	resPartial := evalImageVuln(factsPartial, ctxPartial)
+	if resPartial.Status != shared.HealthStatusFail || len(resPartial.ImageVulnRows) != 1 || resPartial.ImageVulnRowsTotal != 1 {
+		t.Fatalf("want fail with 1 row, got status=%s len=%d total=%d", resPartial.Status, len(resPartial.ImageVulnRows), resPartial.ImageVulnRowsTotal)
+	}
+	if resPartial.ImageVulnRows[0].Container != "api" || resPartial.ImageVulnCleanCount != 1 || !slices.Equal(resPartial.ImageVulnPending, []string{"worker-1"}) {
+		t.Fatalf("unexpected partial fail table metadata: %+v", resPartial)
+	}
+}
+
+func TestImageScanWriteback_PersistsImageVulnRows(t *testing.T) {
+	p := newTestMui(t)
+	now := time.Date(2026, 12, 12, 16, 30, 0, 0, time.UTC)
+	p.app.healthNow = func() time.Time { return now }
+	p.app.trivyURL = "http://mui-trivy:4954"
+
+	cPub := testDockerContainer("web", "nginx:1.26.2", testDigestA, true)
+	cClean := testDockerContainer("sidecar", "alpine:3.20", testDigestB, false)
+	facts := cleanPhaseCFacts(now)
+	facts.Docker = &shared.HealthDockerFacts{
+		DockerPresent: true,
+		Version:       "27.3.1",
+		Containers:    []shared.HealthDockerContainer{cPub, cClean},
+	}
+
+	// Upload initial report (scans queued/running).
+	srv := seedHealthServerAndUpload(t, p, "srv-writeback-rows", "tok-wb-rows", facts, now, "53000000000000000000000000000001")
+
+	// Complete both image scans in store and invoke writeback.
+	if _, err := p.store.EnqueueImageScan(testDigestA, "linux/amd64", "nginx@"+testDigestA, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.store.ClaimNextImageScan(now, 2); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := p.store.CompleteImageScan(testDigestA, "linux/amd64", shared.ImageScanStatusDone, "", "0.77.0", now,
+		&shared.HealthImageScanResult{CriticalFixable: 2, HighFixable: 4, CriticalUnfixed: 1, HighUnfixed: 3, Medium: 5, Low: 6, Total: 21, JavaDBSkipped: true}, now); err != nil || !ok {
+		t.Fatalf("complete digestA: ok=%v err=%v", ok, err)
+	}
+	if _, err := p.store.EnqueueImageScan(testDigestB, "linux/amd64", "alpine@"+testDigestB, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.store.ClaimNextImageScan(now, 2); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := p.store.CompleteImageScan(testDigestB, "linux/amd64", shared.ImageScanStatusDone, "", "0.77.0", now,
+		&shared.HealthImageScanResult{Medium: 1, Total: 1, JavaDBSkipped: true}, now); err != nil || !ok {
+		t.Fatalf("complete digestB: ok=%v err=%v", ok, err)
+	}
+
+	p.app.reconcileImageScanWriteback(testDigestA, "linux/amd64")
+
+	// 1. Verify direct store load preserves rows.
+	storedResults, err := p.store.LoadHealthResults(srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dbCheck *shared.HealthCheckResult
+	for i := range storedResults {
+		if storedResults[i].ID == "image.vuln" {
+			dbCheck = &storedResults[i]
+			break
+		}
+	}
+	if dbCheck == nil || len(dbCheck.ImageVulnRows) != 1 || dbCheck.ImageVulnRowsTotal != 1 || dbCheck.ImageVulnCleanCount != 1 {
+		t.Fatalf("expected persisted imageVulnRows from store, got %+v", dbCheck)
+	}
+	if dbCheck.ImageVulnRows[0].Container != "web" || dbCheck.ImageVulnRows[0].Exposure != shared.ImageVulnExposurePublished || dbCheck.ImageVulnRows[0].CriticalFixable != 2 || dbCheck.ImageVulnRows[0].HighFixable != 4 {
+		t.Fatalf("unexpected persisted row: %+v", dbCheck.ImageVulnRows[0])
+	}
+
+	// 2. Verify GET /api/servers/{id}/health returns rows intact.
+	code, body := healthAPICall(p, "GET", "/api/servers/"+srv.ID+"/health", nil)
+	if code != 200 {
+		t.Fatalf("GET health: %d %s", code, body)
+	}
+	var rep shared.ServerHealthReport
+	if err := json.Unmarshal([]byte(body), &rep); err != nil {
+		t.Fatal(err)
+	}
+	var apiCheck *shared.HealthCheckResult
+	for i := range rep.Checks {
+		if rep.Checks[i].ID == "image.vuln" {
+			apiCheck = &rep.Checks[i]
+			break
+		}
+	}
+	if apiCheck == nil || len(apiCheck.ImageVulnRows) != 1 || apiCheck.ImageVulnRows[0].Container != "web" || apiCheck.ImageVulnCleanCount != 1 {
+		t.Fatalf("expected imageVulnRows in API response, got %+v", apiCheck)
+	}
+}
+
+func TestComputeHealthReportVersion_UnchangedByImageVulnRows(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	rep := &storedHealthReport{
+		ServerID:         "srv-1",
+		ScannedAt:        now,
+		AgentVersion:     "0.6.40",
+		EnrollGeneration: 2,
+	}
+	baseCheck := shared.HealthCheckResult{
+		ID:       "image.vuln",
+		Status:   shared.HealthStatusFail,
+		Severity: shared.HealthSeverityHigh,
+		Summary:  "发现 1 个容器镜像存在有修复版本的严重/高危漏洞（含对外暴露容器）",
+		Actual:   "web（nginx:1.26.2，对外发布端口）：有修复版本 严重 1 / 高危 2，无修复版本 严重 0 / 高危 0，中危 3 / 低危 4",
+	}
+	withRows := baseCheck
+	withRows.ImageVulnRows = []shared.HealthImageVulnRow{
+		{
+			Container:       "web",
+			Image:           "nginx:1.26.2",
+			Exposure:        shared.ImageVulnExposurePublished,
+			ExposureNote:    "note",
+			CriticalFixable: 1,
+			HighFixable:     2,
+			Medium:          3,
+			Low:             4,
+		},
+	}
+	withRows.ImageVulnRowsTotal = 1
+	withRows.ImageVulnCleanCount = 3
+	withRows.ImageVulnPending = []string{"worker"}
+
+	vBefore := computeHealthReportVersion(rep, []shared.HealthCheckResult{baseCheck})
+	vAfter := computeHealthReportVersion(rep, []shared.HealthCheckResult{withRows})
+	if vBefore == "" || vBefore != vAfter {
+		t.Fatalf("computeHealthReportVersion must not change when adding imageVulnRows: before=%q after=%q", vBefore, vAfter)
 	}
 }

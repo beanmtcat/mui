@@ -78,6 +78,12 @@ const (
 	ImageScanStatusFailed      = "failed"
 	ImageScanStatusUnsupported = "unsupported"
 	ImageScanStatusNotQueued   = "notQueued"
+
+	ImageVulnExposurePublished = "published"
+	ImageVulnExposureProxy     = "proxy"
+	ImageVulnExposureUncertain = "uncertain"
+	ImageVulnExposureHost      = "host"
+	ImageVulnExposureNone      = "none"
 )
 
 // DockerAllowedVersionEnvVars lists the ONLY container/image environment
@@ -660,22 +666,37 @@ type HealthSSHKeyFinding struct {
 	Reason      string   `json:"reason,omitempty"`
 }
 
+// HealthImageVulnRow describes one container with fixable critical/high
+// image vulnerabilities for structured table display in image.vuln.
+type HealthImageVulnRow struct {
+	Container         string `json:"container"`
+	Image             string `json:"image"`
+	Exposure          string `json:"exposure"`               // published | proxy | uncertain | host | none
+	ExposureNote      string `json:"exposureNote,omitempty"` // per-container exposure explanation
+	CriticalFixable   int    `json:"criticalFixable"`
+	HighFixable       int    `json:"highFixable"`
+	CriticalUnfixable int    `json:"criticalUnfixable"`
+	HighUnfixable     int    `json:"highUnfixable"`
+	Medium            int    `json:"medium"`
+	Low               int    `json:"low"`
+}
+
 // HealthCheckResult is one evaluated check shown in GET /api/servers/{id}/health.
 type HealthCheckResult struct {
-	ID            string                `json:"id"`
-	Category      string                `json:"category"`
-	Title         string                `json:"title"`
-	Status        string                `json:"status"`
-	Severity      string                `json:"severity"`
-	Summary       string                `json:"summary"`
-	Actual        string                `json:"actual,omitempty"`
-	Risk          string                `json:"risk,omitempty"`
-	Remediation   *HealthRemediation    `json:"remediation,omitempty"`
-	SSHWarning    bool                  `json:"sshWarning,omitempty"`
-	CanUpgrade    bool                  `json:"canUpgrade,omitempty"`
-	Packages      []HealthPackageUpdate `json:"packages,omitempty"`
-	PackagesTotal int                   `json:"packagesTotal,omitempty"`
-	RebootDays    *int                  `json:"rebootDays,omitempty"`
+	ID                             string                   `json:"id"`
+	Category                       string                   `json:"category"`
+	Title                          string                   `json:"title"`
+	Status                         string                   `json:"status"`
+	Severity                       string                   `json:"severity"`
+	Summary                        string                   `json:"summary"`
+	Actual                         string                   `json:"actual,omitempty"`
+	Risk                           string                   `json:"risk,omitempty"`
+	Remediation                    *HealthRemediation       `json:"remediation,omitempty"`
+	SSHWarning                     bool                     `json:"sshWarning,omitempty"`
+	CanUpgrade                     bool                     `json:"canUpgrade,omitempty"`
+	Packages                       []HealthPackageUpdate    `json:"packages,omitempty"`
+	PackagesTotal                  int                      `json:"packagesTotal,omitempty"`
+	RebootDays                     *int                     `json:"rebootDays,omitempty"`
 	SSHKeys                        []HealthSSHKeyFinding    `json:"sshKeys,omitempty"`
 	SSHKeyIncompleteFiles          []HealthSSHKeyFileIssue  `json:"sshKeyIncompleteFiles,omitempty"`
 	SSHKeyIncompleteFilesTruncated bool                     `json:"sshKeyIncompleteFilesTruncated,omitempty"`
@@ -689,6 +710,10 @@ type HealthCheckResult struct {
 	IgnoreExpiredBySeverity        bool                     `json:"ignoreExpiredBySeverity,omitempty"`
 	IgnorePausedByReenroll         bool                     `json:"ignorePausedByReenroll,omitempty"`
 	ImageScanPending               bool                     `json:"imageScanPending,omitempty"`
+	ImageVulnRows                  []HealthImageVulnRow     `json:"imageVulnRows,omitempty"`
+	ImageVulnRowsTotal             int                      `json:"imageVulnRowsTotal,omitempty"`
+	ImageVulnCleanCount            int                      `json:"imageVulnCleanCount,omitempty"`
+	ImageVulnPending               []string                 `json:"imageVulnPending,omitempty"`
 }
 
 // HealthScanRef describes an in-flight or most recently failed health.scan job.

@@ -1,8 +1,10 @@
 package server
 
 import (
+	"cmp"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,6 +15,7 @@ const (
 	imageScanNotDeployedSummary = "面板未部署 mui-trivy，镜像漏洞扫描未启用"
 	imageScanDisabledSummary    = "已在设置中关闭"
 	imageScanNotQueuedReason    = "尚未加入扫描队列，下次体检时扫描"
+	maxImageVulnRows            = 64
 )
 
 type evaluatedContainerImage struct {
@@ -289,6 +292,100 @@ func formatContainerVulnSummaryLine(it evaluatedContainerImage) string {
 	)
 }
 
+func mapImageVulnExposure(it evaluatedContainerImage) string {
+	if !it.View.Exposed {
+		return shared.ImageVulnExposureNone
+	}
+	switch it.Target.Exposure.Kind {
+	case containerExposurePublishedPort:
+		return shared.ImageVulnExposurePublished
+	case containerExposurePublishedPortProxy:
+		return shared.ImageVulnExposureProxy
+	case containerExposurePublishedPortUncertain:
+		return shared.ImageVulnExposureUncertain
+	case containerExposureHostNetworkListener, containerExposureHostNetworkIncomplete:
+		return shared.ImageVulnExposureHost
+	default:
+		return shared.ImageVulnExposureNone
+	}
+}
+
+func imageVulnExposureRank(exp string) int {
+	switch exp {
+	case shared.ImageVulnExposurePublished:
+		return 0
+	case shared.ImageVulnExposureProxy:
+		return 1
+	case shared.ImageVulnExposureUncertain:
+		return 2
+	case shared.ImageVulnExposureHost:
+		return 3
+	default:
+		return 4
+	}
+}
+
+func populateImageVulnTableFields(res *shared.HealthCheckResult, vulnItems []evaluatedContainerImage, doneCount int, pendingNames []string) {
+	if len(vulnItems) > 0 {
+		rows := make([]shared.HealthImageVulnRow, 0, len(vulnItems))
+		for _, it := range vulnItems {
+			r := it.View.Result
+			if r == nil {
+				continue
+			}
+			rows = append(rows, shared.HealthImageVulnRow{
+				Container:         shared.SanitizeHealthField(it.View.ContainerName, 128),
+				Image:             shared.SanitizeHealthField(it.View.Image, 256),
+				Exposure:          mapImageVulnExposure(it),
+				ExposureNote:      shared.SanitizeHealthField(it.Target.Exposure.Note, 300),
+				CriticalFixable:   r.CriticalFixable,
+				HighFixable:       r.HighFixable,
+				CriticalUnfixable: r.CriticalUnfixed,
+				HighUnfixable:     r.HighUnfixed,
+				Medium:            r.Medium,
+				Low:               r.Low,
+			})
+		}
+		slices.SortFunc(rows, func(a, b shared.HealthImageVulnRow) int {
+			if c := cmp.Compare(imageVulnExposureRank(a.Exposure), imageVulnExposureRank(b.Exposure)); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(b.CriticalFixable, a.CriticalFixable); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(b.HighFixable, a.HighFixable); c != 0 {
+				return c
+			}
+			if c := strings.Compare(a.Container, b.Container); c != 0 {
+				return c
+			}
+			return strings.Compare(a.Image, b.Image)
+		})
+		total := len(rows)
+		if len(rows) > maxImageVulnRows {
+			rows = rows[:maxImageVulnRows]
+		}
+		if total > 0 {
+			res.ImageVulnRows = rows
+			res.ImageVulnRowsTotal = total
+		}
+	}
+	if cleanCount := doneCount - len(vulnItems); cleanCount > 0 {
+		res.ImageVulnCleanCount = cleanCount
+	}
+	if len(pendingNames) > 0 {
+		pending := make([]string, 0, len(pendingNames))
+		for _, name := range pendingNames {
+			if s := shared.SanitizeHealthField(name, 128); s != "" {
+				pending = append(pending, s)
+			}
+		}
+		if len(pending) > 0 {
+			res.ImageVulnPending = pending
+		}
+	}
+}
+
 // evalImageVuln evaluates container image vulnerabilities across all running
 // containers on a server (Section 5 of Phase E).
 func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.HealthCheckResult {
@@ -371,6 +468,7 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 			actualParts = append(actualParts, fmt.Sprintf("扫描中：%s", strings.Join(pendingNames, "、")))
 		}
 		res.Actual = appendExposureNotes(strings.Join(actualParts, "；"), anyCritPublishedPort, critHostNotes)
+		populateImageVulnTableFields(&res, vulnItems, doneCount, pendingNames)
 		res.Risk = "容器镜像内的系统包或应用依赖存在已知且已有修复版本的严重或高危漏洞，及时重建升级镜像可消除此类已知风险。"
 		res.Remediation = buildImageVulnRemediation(vulnItems, effectiveVersionSnapshot(ctx))
 		return res
@@ -390,6 +488,7 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 			parts = append(parts, fmt.Sprintf("扫描中：%s", strings.Join(pendingNames, "、")))
 		}
 		res.Actual = strings.Join(parts, "；")
+		populateImageVulnTableFields(&res, vulnItems, doneCount, pendingNames)
 		return res
 	}
 

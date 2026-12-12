@@ -6,7 +6,12 @@ import {
   formatImageScanDBStatus,
   formatImageScanStatusBadge,
   formatImageScanStatusLine,
+  formatImageVulnExposureBadge,
+  formatImageVulnFooterParts,
   isImageScanPollTimedOut,
+  shouldShowImageVulnTable,
+  sortImageVulnRows,
+  truncateImageRef,
   vulnerabilityAdvisoryURL,
 } from "../src/forms/healthImageHelpers.ts";
 
@@ -146,6 +151,78 @@ test("formatImageRescanningNote formats retained result notice during rescan", (
   assert.equal(
     formatImageRescanningNote({ rescanning: true }),
     "正在重新扫描（显示上次扫描的结果）",
+  );
+});
+
+test("sortImageVulnRows orders by exposure, criticalFixable, highFixable, container without mutating input", () => {
+  const input = [
+    { container: "z-none", image: "img:1", exposure: "none", criticalFixable: 5, highFixable: 1, criticalUnfixable: 0, highUnfixable: 0, medium: 0, low: 0 },
+    { container: "a-none", image: "img:1", exposure: "none", criticalFixable: 5, highFixable: 1, criticalUnfixable: 0, highUnfixable: 0, medium: 0, low: 0 },
+    { container: "host-1", image: "img:2", exposure: "host", criticalFixable: 1, highFixable: 0, criticalUnfixable: 0, highUnfixable: 0, medium: 0, low: 0 },
+    { container: "unc-1", image: "img:3", exposure: "uncertain", criticalFixable: 1, highFixable: 0, criticalUnfixable: 0, highUnfixable: 0, medium: 0, low: 0 },
+    { container: "qbit", image: "img:4", exposure: "proxy", criticalFixable: 1, highFixable: 0, criticalUnfixable: 0, highUnfixable: 0, medium: 0, low: 0 },
+    { container: "pub-b", image: "img:5", exposure: "published", criticalFixable: 1, highFixable: 2, criticalUnfixable: 0, highUnfixable: 0, medium: 0, low: 0 },
+    { container: "pub-a", image: "img:6", exposure: "published", criticalFixable: 2, highFixable: 0, criticalUnfixable: 0, highUnfixable: 0, medium: 0, low: 0 },
+  ];
+  const sorted = sortImageVulnRows(input);
+  assert.deepEqual(
+    sorted.map((r) => r.container),
+    ["pub-a", "pub-b", "qbit", "unc-1", "host-1", "a-none", "z-none"],
+  );
+  assert.equal(input[0].container, "z-none");
+});
+
+test("formatImageVulnExposureBadge maps all exposure kinds to expected label and color pill", () => {
+  assert.deepEqual(formatImageVulnExposureBadge("published"), { label: "绕过 UFW", cls: "pill bad healthMiniPill" });
+  assert.deepEqual(formatImageVulnExposureBadge("proxy"), { label: "UFW 放行", cls: "pill orange healthMiniPill" });
+  assert.deepEqual(formatImageVulnExposureBadge("uncertain"), { label: "无法确认", cls: "pill neutral healthMiniPill" });
+  assert.deepEqual(formatImageVulnExposureBadge("host"), { label: "宿主机网络", cls: "pill orange healthMiniPill" });
+  assert.equal(formatImageVulnExposureBadge("none"), null);
+  assert.equal(formatImageVulnExposureBadge(""), null);
+});
+
+test("truncateImageRef keeps short refs intact and abbreviates @sha256: digests or long refs", () => {
+  assert.equal(truncateImageRef("nginx:1.26.2"), "nginx:1.26.2");
+  const exact48 = "a".repeat(48);
+  assert.equal(truncateImageRef(exact48), exact48);
+
+  const trivyPinned = "aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36";
+  assert.equal(truncateImageRef(trivyPinned), "aquasec/trivy:0.77.0@sha256:6c905f…");
+
+  const longPrefixPinned = "registry.example.com/very-long-org/subproject/service:2026.12.12@sha256:abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890";
+  const truncLongPinned = truncateImageRef(longPrefixPinned);
+  assert.ok(truncLongPinned.length <= 48, `got len=${truncLongPinned.length}: ${truncLongPinned}`);
+  assert.ok(truncLongPinned.endsWith("@sha256:abcdef…"), truncLongPinned);
+
+  const longNoDigest = "registry.example.com/organization/namespace/service-name:v1.23.45-alpine";
+  const truncNoDigest = truncateImageRef(longNoDigest);
+  assert.ok(truncNoDigest.length <= 48, `got len=${truncNoDigest.length}: ${truncNoDigest}`);
+  assert.ok(truncNoDigest.includes("…"), truncNoDigest);
+  assert.ok(truncNoDigest.endsWith("-alpine"), truncNoDigest);
+});
+
+test("formatImageVulnFooterParts emits only non-empty summary items", () => {
+  assert.deepEqual(formatImageVulnFooterParts({ shownCount: 10 }), []);
+  assert.deepEqual(
+    formatImageVulnFooterParts({ shownCount: 64, totalCount: 80, cleanCount: 3, pending: ["a", "b"] }),
+    ["另有 3 个镜像无可修复的严重 / 高危漏洞", "扫描中：a、b", "仅显示前 64 个"],
+  );
+  assert.deepEqual(
+    formatImageVulnFooterParts({ shownCount: 10, totalCount: 10, cleanCount: 0, pending: [] }),
+    [],
+  );
+});
+
+test("shouldShowImageVulnTable falls back to actual when rows are absent or empty", () => {
+  assert.equal(shouldShowImageVulnTable({}), false);
+  assert.equal(shouldShowImageVulnTable({ imageVulnRows: [] }), false);
+  assert.equal(
+    shouldShowImageVulnTable({
+      imageVulnRows: [
+        { container: "qbit", image: "qbit:5", exposure: "proxy", criticalFixable: 1, highFixable: 0, criticalUnfixable: 0, highUnfixable: 0, medium: 0, low: 0 },
+      ],
+    }),
+    true,
   );
 });
 

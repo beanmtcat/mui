@@ -317,6 +317,19 @@ export type HealthOverviewResponse = {
   servers: ServerHealthSummary[];
   batch?: HealthBatchStatus;
 };
+export type HealthImageVulnExposure = "published" | "proxy" | "uncertain" | "host" | "none" | string;
+export type HealthImageVulnRow = {
+  container: string;
+  image: string;
+  exposure: HealthImageVulnExposure;
+  exposureNote?: string;
+  criticalFixable: number;
+  highFixable: number;
+  criticalUnfixable: number;
+  highUnfixable: number;
+  medium: number;
+  low: number;
+};
 export type HealthCheckResult = {
   id: string;
   category: "patch" | "ssh" | "account" | "exposure" | "app" | "system" | string;
@@ -345,6 +358,10 @@ export type HealthCheckResult = {
   ignoreExpiredBySeverity?: boolean;
   ignorePausedByReenroll?: boolean;
   imageScanPending?: boolean;
+  imageVulnRows?: HealthImageVulnRow[];
+  imageVulnRowsTotal?: number;
+  imageVulnCleanCount?: number;
+  imageVulnPending?: string[];
 };
 export type HealthScanRef = {
   id: string;
