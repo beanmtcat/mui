@@ -336,12 +336,12 @@ func buildPatchSecurityRemediation(
 	highRisk := hasHighRiskUpgradePackage(allUpdates) || hasHighRiskUpgradePackage(secPkgs) || incompleteSet
 	if highRisk {
 		return &shared.HealthRemediation{
-			Debian: "sudo apt-get update && sudo apt-get -s upgrade   # 整机升级涉及内核/引导/网络/SSH 或候选用包明细不完整：先演练确认不会卸载关键包、且有服务商 VNC 或快照后，再执行 sudo apt-get upgrade（避免盲目执行 dist-upgrade）",
+			Debian: "sudo apt-get update && sudo apt-get -s upgrade   # 整机升级涉及内核/引导/网络/SSH 或候选用包明细不完整：先演练确认不会卸载关键包、且有服务商 VNC 或快照后，再执行 sudo apt-get upgrade（避免盲目执行 dist-upgrade）；若输出提示 kept back（暂缓升级）的包，需用 sudo apt-get install <包名> 单独升级（同样建议先加 -s 演练）",
 			Alpine: "apk update && apk upgrade --simulate   # 整机升级涉及高风险包或候选用包明细不完整：先演练预览变更、且有服务商 VNC 或快照后，再执行 apk upgrade",
 		}, sshWarn
 	}
 	return &shared.HealthRemediation{
-		Debian: "sudo apt-get update && sudo apt-get -s upgrade   # 整机升级默认先演练确认全部待升级包（不会卸载关键包），核对无误后再执行 sudo apt-get upgrade（避免盲目执行 dist-upgrade）；仅升级单个包用 sudo apt-get install --only-upgrade <包名>",
+		Debian: "sudo apt-get update && sudo apt-get -s upgrade   # 整机升级默认先演练确认全部待升级包（不会卸载关键包），核对无误后再执行 sudo apt-get upgrade（避免盲目执行 dist-upgrade）；仅升级单个包用 sudo apt-get install --only-upgrade <包名>；若输出提示 kept back（暂缓升级）的包，需用 sudo apt-get install <包名> 单独升级（同样建议先加 -s 演练）",
 		Alpine: "apk update && apk upgrade --simulate   # 整机升级默认先演练预览变更，核对无误后再执行 apk upgrade；仅升级单个包用 apk upgrade <包名>",
 	}, sshWarn
 }

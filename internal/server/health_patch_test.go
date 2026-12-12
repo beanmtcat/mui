@@ -548,6 +548,9 @@ func TestPatchSecurityRemediationAvoidsDistUpgradeAndGuardsHighRisk(t *testing.T
 	if !strings.Contains(resMany.Remediation.Debian, "sudo apt-get update && sudo apt-get -s upgrade") {
 		t.Fatalf("expected dry-run whole-system apt-get -s upgrade command, got: %q", resMany.Remediation.Debian)
 	}
+	if !strings.Contains(resMany.Remediation.Debian, "kept back") {
+		t.Fatalf("expected kept back guidance in routine whole-system Debian remediation, got: %q", resMany.Remediation.Debian)
+	}
 
 	// 2. High-risk kernel/SSH updates (<=8): dry-run (-s / --simulate) + VNC guidance + SSH warning.
 	resHighRisk := evalPatchSecurity(shared.HealthFacts{
@@ -568,6 +571,9 @@ func TestPatchSecurityRemediationAvoidsDistUpgradeAndGuardsHighRisk(t *testing.T
 	}
 	if !strings.Contains(resHighRisk.Remediation.Debian, "apt-get -s install --only-upgrade") || !strings.Contains(resHighRisk.Remediation.Debian, "VNC") {
 		t.Fatalf("expected dry-run + VNC warning for high-risk packages, got: %q", resHighRisk.Remediation.Debian)
+	}
+	if strings.Contains(resHighRisk.Remediation.Debian, "kept back") {
+		t.Fatalf("targeted install --only-upgrade remediation should not append kept back note: %q", resHighRisk.Remediation.Debian)
 	}
 	if !strings.Contains(resHighRisk.Remediation.Alpine, "apk upgrade --simulate") {
 		t.Fatalf("expected Alpine simulate command for high-risk packages, got: %q", resHighRisk.Remediation.Alpine)
@@ -592,6 +598,9 @@ func TestPatchSecurityRemediationAvoidsDistUpgradeAndGuardsHighRisk(t *testing.T
 	}
 	if !strings.Contains(resManyRisk.Remediation.Debian, "sudo apt-get update && sudo apt-get -s upgrade") {
 		t.Fatalf("expected dry-run upgrade command for many+high-risk packages, got: %q", resManyRisk.Remediation.Debian)
+	}
+	if !strings.Contains(resManyRisk.Remediation.Debian, "kept back") {
+		t.Fatalf("expected kept back guidance in high-risk whole-system Debian remediation, got: %q", resManyRisk.Remediation.Debian)
 	}
 
 	// 4. patch.reboot remediation includes VNC/snapshot and /boot guidance.
