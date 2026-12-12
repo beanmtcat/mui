@@ -21,13 +21,14 @@ const (
 var allowedHealthIgnoreDays = []int{7, 30, 90, 180, 365}
 
 type storedHealthIgnore struct {
-	ServerID  string
-	CheckID   string
-	Reason    string
-	Severity  string
-	Until     time.Time
-	CreatedBy string
-	CreatedAt time.Time
+	ServerID         string
+	CheckID          string
+	Reason           string
+	Severity         string
+	Until            time.Time
+	CreatedBy        string
+	CreatedAt        time.Time
+	EnrollGeneration int64
 }
 
 func isKnownHealthCheckID(checkID string) bool {
@@ -57,7 +58,7 @@ func healthSeverityRank(severity string) int {
 
 func (s *Store) LoadHealthIgnores(serverID string) (map[string]storedHealthIgnore, error) {
 	rows, err := s.DB.Query(
-		`SELECT check_id,reason,severity,until,created_by,created_at FROM mui_health_ignores WHERE server_id=$1`,
+		`SELECT check_id,reason,severity,until,created_by,created_at,enroll_generation FROM mui_health_ignores WHERE server_id=$1`,
 		serverID,
 	)
 	if err != nil {
@@ -68,7 +69,7 @@ func (s *Store) LoadHealthIgnores(serverID string) (map[string]storedHealthIgnor
 	for rows.Next() {
 		var ig storedHealthIgnore
 		var untilMs, createdMs int64
-		if err := rows.Scan(&ig.CheckID, &ig.Reason, &ig.Severity, &untilMs, &ig.CreatedBy, &createdMs); err != nil {
+		if err := rows.Scan(&ig.CheckID, &ig.Reason, &ig.Severity, &untilMs, &ig.CreatedBy, &createdMs, &ig.EnrollGeneration); err != nil {
 			return nil, err
 		}
 		ig.ServerID = serverID
@@ -81,7 +82,7 @@ func (s *Store) LoadHealthIgnores(serverID string) (map[string]storedHealthIgnor
 
 func (s *Store) LoadAllHealthIgnores() (map[string]map[string]storedHealthIgnore, error) {
 	rows, err := s.DB.Query(
-		`SELECT server_id,check_id,reason,severity,until,created_by,created_at FROM mui_health_ignores`,
+		`SELECT server_id,check_id,reason,severity,until,created_by,created_at,enroll_generation FROM mui_health_ignores`,
 	)
 	if err != nil {
 		return nil, err
@@ -91,7 +92,7 @@ func (s *Store) LoadAllHealthIgnores() (map[string]map[string]storedHealthIgnore
 	for rows.Next() {
 		var ig storedHealthIgnore
 		var untilMs, createdMs int64
-		if err := rows.Scan(&ig.ServerID, &ig.CheckID, &ig.Reason, &ig.Severity, &untilMs, &ig.CreatedBy, &createdMs); err != nil {
+		if err := rows.Scan(&ig.ServerID, &ig.CheckID, &ig.Reason, &ig.Severity, &untilMs, &ig.CreatedBy, &createdMs, &ig.EnrollGeneration); err != nil {
 			return nil, err
 		}
 		ig.Until = time.UnixMilli(untilMs).UTC()
@@ -108,9 +109,9 @@ func (s *Store) GetHealthIgnore(serverID, checkID string) (*storedHealthIgnore, 
 	var ig storedHealthIgnore
 	var untilMs, createdMs int64
 	err := s.DB.QueryRow(
-		`SELECT reason,severity,until,created_by,created_at FROM mui_health_ignores WHERE server_id=$1 AND check_id=$2`,
+		`SELECT reason,severity,until,created_by,created_at,enroll_generation FROM mui_health_ignores WHERE server_id=$1 AND check_id=$2`,
 		serverID, checkID,
-	).Scan(&ig.Reason, &ig.Severity, &untilMs, &ig.CreatedBy, &createdMs)
+	).Scan(&ig.Reason, &ig.Severity, &untilMs, &ig.CreatedBy, &createdMs, &ig.EnrollGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -126,16 +127,17 @@ func (s *Store) GetHealthIgnore(serverID, checkID string) (*storedHealthIgnore, 
 
 func (s *Store) PutHealthIgnore(ig storedHealthIgnore) error {
 	_, err := s.DB.Exec(
-		`INSERT INTO mui_health_ignores(server_id,check_id,reason,severity,until,created_by,created_at)
-		 VALUES($1,$2,$3,$4,$5,$6,$7)
+		`INSERT INTO mui_health_ignores(server_id,check_id,reason,severity,until,created_by,created_at,enroll_generation)
+		 VALUES($1,$2,$3,$4,$5,$6,$7,$8)
 		 ON CONFLICT(server_id,check_id) DO UPDATE SET
 		   reason=excluded.reason,
 		   severity=excluded.severity,
 		   until=excluded.until,
 		   created_by=excluded.created_by,
-		   created_at=excluded.created_at`,
+		   created_at=excluded.created_at,
+		   enroll_generation=excluded.enroll_generation`,
 		ig.ServerID, ig.CheckID, ig.Reason, ig.Severity,
-		ig.Until.UTC().UnixMilli(), ig.CreatedBy, ig.CreatedAt.UTC().UnixMilli(),
+		ig.Until.UTC().UnixMilli(), ig.CreatedBy, ig.CreatedAt.UTC().UnixMilli(), ig.EnrollGeneration,
 	)
 	return err
 }
@@ -154,9 +156,12 @@ func (s *Store) DeleteHealthIgnore(serverID, checkID string) (bool, error) {
 
 // applyHealthIgnores applies active, non-expired ignores at read time.
 // Ignores whose time window has elapsed automatically stop taking effect without
-// requiring a background task or rescan. Ignores whose check severity has since
-// escalated are marked IgnoreExpiredBySeverity=true and counted normally again.
-func applyHealthIgnores(checks []shared.HealthCheckResult, ignores map[string]storedHealthIgnore, now time.Time) []shared.HealthCheckResult {
+// requiring a background task or rescan. Ignores created before the server's
+// latest re-enrollment (enroll_generation < serverEnrollGen) are paused by
+// default (IgnorePausedByReenroll=true) until explicitly re-approved or deleted.
+// Ignores whose check severity has since escalated are marked
+// IgnoreExpiredBySeverity=true and counted normally again.
+func applyHealthIgnores(checks []shared.HealthCheckResult, ignores map[string]storedHealthIgnore, now time.Time, serverEnrollGen int64) []shared.HealthCheckResult {
 	if len(checks) == 0 {
 		return checks
 	}
@@ -166,6 +171,7 @@ func applyHealthIgnores(checks []shared.HealthCheckResult, ignores map[string]st
 		c.Ignored = false
 		c.Ignore = nil
 		c.IgnoreExpiredBySeverity = false
+		c.IgnorePausedByReenroll = false
 		if !isBaselineOnlyHealthCheckID(c.ID) && c.Status == shared.HealthStatusFail && len(ignores) > 0 {
 			if ig, ok := ignores[c.ID]; ok && nowUTC.Before(ig.Until) {
 				info := &shared.HealthIgnoreInfo{
@@ -175,10 +181,14 @@ func applyHealthIgnores(checks []shared.HealthCheckResult, ignores map[string]st
 					CreatedBy: ig.CreatedBy,
 					CreatedAt: ig.CreatedAt.UTC(),
 				}
-				if healthSeverityRank(c.Severity) > healthSeverityRank(ig.Severity) {
+				switch {
+				case serverEnrollGen > 0 && ig.EnrollGeneration < serverEnrollGen:
+					c.IgnorePausedByReenroll = true
+					c.Ignore = info
+				case healthSeverityRank(c.Severity) > healthSeverityRank(ig.Severity):
 					c.IgnoreExpiredBySeverity = true
 					c.Ignore = info
-				} else {
+				default:
 					c.Ignored = true
 					c.Ignore = info
 				}
@@ -276,13 +286,14 @@ func (a *App) serverHealthIgnoreAdd(w http.ResponseWriter, r *http.Request) {
 	now := a.healthClockNow()
 	until := now.Add(time.Duration(days) * 24 * time.Hour)
 	ig := storedHealthIgnore{
-		ServerID:  id,
-		CheckID:   checkID,
-		Reason:    reason,
-		Severity:  target.Severity,
-		Until:     until,
-		CreatedBy: "admin",
-		CreatedAt: now,
+		ServerID:         id,
+		CheckID:          checkID,
+		Reason:           reason,
+		Severity:         target.Severity,
+		Until:            until,
+		CreatedBy:        "admin",
+		CreatedAt:        now,
+		EnrollGeneration: server.EnrollGeneration,
 	}
 	if err := a.Store.PutHealthIgnore(ig); err != nil {
 		unlock()

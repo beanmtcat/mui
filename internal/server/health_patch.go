@@ -807,6 +807,35 @@ func sshKeysAuditIncomplete(kf *shared.HealthSSHKeysFacts) bool {
 	return kf.Truncated || kf.IncompleteFilesTruncated || len(kf.IncompleteFiles) > 0
 }
 
+// sshKeysConfigIncomplete reports whether effective sshd configuration (global
+// or root Match context) could not be read reliably when auditing authorized_keys.
+// Both evalSSHKeys and baseline initialization/pruning share this predicate.
+func sshKeysConfigIncomplete(facts shared.HealthFacts) bool {
+	if facts.Errors["ssh"] != "" || facts.Errors["ssh_root"] != "" {
+		return true
+	}
+	return facts.SSH != nil && facts.SSH.Keys != nil && facts.SSH.Keys.RootPathsFallback
+}
+
+// sshKeyAuditIsComplete is the single source of truth shared between evalSSHKeys
+// and evaluateAndSaveHealth for deciding whether SSH authorized_keys coverage is
+// complete enough to initialize or prune the ssh_key baseline.
+func sshKeyAuditIsComplete(facts shared.HealthFacts) bool {
+	if facts.SSH == nil || facts.SSH.Keys == nil || !facts.SSH.Keys.Checked {
+		return false
+	}
+	if facts.Errors["ssh_keys"] != "" {
+		return false
+	}
+	if sshKeysAuditIncomplete(facts.SSH.Keys) || sshKeysConfigIncomplete(facts) {
+		return false
+	}
+	if facts.Accounts != nil && facts.Accounts.PasswdTruncated {
+		return false
+	}
+	return true
+}
+
 func sshKeyFileIssueOrder(reason string) int {
 	switch reason {
 	case shared.SSHKeyFileIssueOversized:
@@ -956,7 +985,8 @@ func evalSSHKeys(facts shared.HealthFacts, ctx healthEvalContext) (shared.Health
 		totalKeys = len(kf.Keys)
 	}
 	incomplete := sshKeysAuditIncomplete(kf)
-	sshConfigUnknown := kf.UsedDefaultPaths && (facts.Errors["ssh"] != "" || facts.Errors["ssh_root"] != "")
+	sshConfigUnknown := sshKeysConfigIncomplete(facts)
+	rootOnlyUnknown := sshConfigUnknown && facts.Errors["ssh"] == "" && !kf.UsedDefaultPaths
 	passwdTruncated := facts.Accounts != nil && facts.Accounts.PasswdTruncated
 
 	cmdNote := ""
@@ -995,6 +1025,8 @@ func evalSSHKeys(facts shared.HealthFacts, ctx healthEvalContext) (shared.Health
 		}
 		if kf.UsedDefaultPaths {
 			parts = append(parts, "sshd -T 不可用，按默认路径 .ssh/authorized_keys 审计")
+		} else if rootOnlyUnknown {
+			parts = append(parts, "root 生效 SSH 配置读取失败，仅按全局 AuthorizedKeysFile 审计 root 公钥")
 		}
 		if kf.HasAuthorizedKeysCommand {
 			parts = append(parts, "另有 AuthorizedKeysCommand，未纳入审计")
@@ -1093,7 +1125,9 @@ func evalSSHKeys(facts shared.HealthFacts, ctx healthEvalContext) (shared.Health
 			}
 		}
 		if incomplete || sshConfigUnknown || passwdTruncated {
-			if sshConfigUnknown {
+			if rootOnlyUnknown {
+				res.Actual += "；sshd -T -C user=root 读取失败，无法确认 root Match 块中的 AuthorizedKeysFile，暂不更新基线"
+			} else if sshConfigUnknown {
 				res.Actual += "；sshd -T 读取失败，无法确认自定义 AuthorizedKeysFile，暂不更新基线"
 			}
 			if passwdTruncated {
@@ -1107,9 +1141,14 @@ func evalSSHKeys(facts shared.HealthFacts, ctx healthEvalContext) (shared.Health
 	if sshConfigUnknown {
 		res.Status = shared.HealthStatusUnknown
 		res.SSHWarning = false
-		if !ctx.SSHKeyBaselineInitialized {
+		switch {
+		case rootOnlyUnknown && !ctx.SSHKeyBaselineInitialized:
+			res.Summary = "无法读取 root 生效的 SSH 配置（Match 块），暂未建立授权公钥基线" + cmdNote
+		case rootOnlyUnknown:
+			res.Summary = "无法读取 root 生效的 SSH 配置（Match 块），无法确认 root 授权公钥路径完整" + cmdNote
+		case !ctx.SSHKeyBaselineInitialized:
 			res.Summary = "sshd -T 不可用，仅按默认路径审计，暂未建立授权公钥基线" + cmdNote
-		} else {
+		default:
 			res.Summary = "sshd -T 不可用，仅按默认路径审计，无法确认自定义 AuthorizedKeysFile 覆盖完整" + cmdNote
 		}
 		res.Actual = buildActual()

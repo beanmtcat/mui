@@ -291,7 +291,7 @@ func (a *App) queueApplyLockedWithTx(serverID, kind string, extra func(tx *sql.T
 		if err := a.Store.SupersedeQueuedApplyTx(tx, serverID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE mui_servers SET data=$1 WHERE id=$2`, Marshal(server), serverID); err != nil {
+		if err := a.Store.PutServerTx(tx, server); err != nil {
 			return err
 		}
 		if extra != nil {
@@ -336,7 +336,7 @@ func (a *App) queueApplyLockedWithTx(serverID, kind string, extra func(tx *sql.T
 		if err := a.Store.SupersedeQueuedApplyTx(tx, serverID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE mui_servers SET data=$1 WHERE id=$2`, Marshal(nextServer), serverID); err != nil {
+		if err := a.Store.PutServerTx(tx, nextServer); err != nil {
 			return err
 		}
 	}

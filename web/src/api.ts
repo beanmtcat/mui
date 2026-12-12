@@ -326,6 +326,7 @@ export type HealthCheckResult = {
   ignored?: boolean;
   ignore?: HealthIgnoreInfo;
   ignoreExpiredBySeverity?: boolean;
+  ignorePausedByReenroll?: boolean;
 };
 export type HealthScanRef = {
   id: string;

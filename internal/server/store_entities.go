@@ -71,6 +71,15 @@ func (s *Store) PutServer(v shared.Server) error {
 	return err
 }
 
+// PutServerTx writes server metadata and keeps the standalone revision column
+// synchronized inside an active SQL transaction.
+func (s *Store) PutServerTx(tx *sql.Tx, v shared.Server) error {
+	v.CycleTraffic = nil
+	v.IDSSummary = nil
+	_, err := tx.Exec(`UPDATE mui_servers SET data=$1,revision=$2 WHERE id=$3`, Marshal(v), v.Revision, v.ID)
+	return err
+}
+
 // A previously copied installer must not keep its old core selection after
 // the server's role changes. Save the new role and revoke that one-time guide
 // in the same statement.

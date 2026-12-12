@@ -856,7 +856,7 @@ export default function ServerHealthTab({
     return "debian";
   }, [report?.osFamily, server?.os]);
 
-  const { failedByCategory, ignoredChecks, passedChecks, unknownChecks, naChecks } = useMemo(() => {
+  const { failedByCategory, ignoredChecks, pausedIgnoreCount, passedChecks, unknownChecks, naChecks } = useMemo(() => {
     const checks = report?.checks || [];
     const failed = checks
       .filter((c) => c.status === "fail" && !c.ignored)
@@ -868,6 +868,7 @@ export default function ServerHealthTab({
     return {
       failedByCategory: grouped,
       ignoredChecks: checks.filter((c) => !!c.ignored),
+      pausedIgnoreCount: checks.filter((c) => !!c.ignorePausedByReenroll).length,
       passedChecks: checks.filter((c) => c.status === "pass"),
       unknownChecks: checks.filter((c) => c.status === "unknown"),
       naChecks: checks.filter((c) => c.status === "na"),
@@ -977,7 +978,7 @@ export default function ServerHealthTab({
           <strong>重新接入后待体检：</strong>
           <span>
             {report.incompleteReason || "服务器已重新接入，下方展示的是重接入前的历史体检报告，不能代表当前主机状态。请先执行「立即体检」"}
-            {ignoredChecks.length > 0 ? `；当前仍有 ${ignoredChecks.length} 项此前设置的忽略记录，建议在下方「已忽略」列表中复核。` : "。"}
+            {pausedIgnoreCount > 0 ? `；原 ${pausedIgnoreCount} 项重接入前的忽略记录已自动暂停，新体检后需重新核准或清除。` : "。"}
           </span>
         </div>
       )}
@@ -1016,7 +1017,7 @@ export default function ServerHealthTab({
                       const prevIgnoreSev = check.ignore?.severity ? (SEVERITY_META[check.ignore.severity]?.label || check.ignore.severity) : "";
                       return (
                         <article
-                          className={check.ignoreExpiredBySeverity ? "healthCheckCard isExpiredIgnore" : "healthCheckCard"}
+                          className={check.ignoreExpiredBySeverity || check.ignorePausedByReenroll ? "healthCheckCard isExpiredIgnore" : "healthCheckCard"}
                           key={check.id}
                         >
                           <div className="healthCheckHead">
@@ -1034,11 +1035,28 @@ export default function ServerHealthTab({
                                     setIgnoreTarget(check);
                                   }}
                                 >
-                                  忽略
+                                  {check.ignorePausedByReenroll ? "重新忽略" : "忽略"}
                                 </button>
                               )}
                             </div>
                           </div>
+                          {check.ignorePausedByReenroll && (
+                            <div className="healthExpiredIgnoreBanner" role="note">
+                              <span className="pill warn healthMiniPill">重新接入后原忽略已暂停，请复核</span>
+                              <span>
+                                {check.ignore?.reason ? `原原因：${check.ignore.reason}` : "重接入前曾忽略该项"}
+                                {check.ignore?.until ? ` · 原到期：${new Date(check.ignore.until).toLocaleString()}` : ""}
+                              </span>
+                              <button
+                                type="button"
+                                className="ghost healthActionBtn healthRowAction"
+                                disabled={mutating}
+                                onClick={() => void removeIgnore(check)}
+                              >
+                                清除旧忽略
+                              </button>
+                            </div>
+                          )}
                           {check.ignoreExpiredBySeverity && (
                             <div className="healthExpiredIgnoreBanner" role="note">
                               <span className="pill bad healthMiniPill">等级已升高，忽略已失效</span>

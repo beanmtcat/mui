@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -362,15 +364,18 @@ func TestDockerBypassAndRiskyServiceWithUFWRemediation(t *testing.T) {
 	}
 
 	// 5. Item 9: Multiple host ports allowed by earlier UFW ALLOW rules ->
-	// list ALL ports and matching UFW rule numbers, NEVER emit bare "ufw deny <port>/tcp".
+	// list ALL ports and exact source RuleNumbers (and omit #N for legacy rules without RuleNumber),
+	// NEVER emit bare "ufw deny <port>/tcp", and avoid overclaiming external reachability.
 	multiHostFacts := shared.HealthFacts{
 		Exposure: &shared.HealthExposureFacts{
 			UFWInstalled:       true,
 			UFWStatus:          "active",
 			UFWDefaultIncoming: "deny",
 			UFWRules: []shared.HealthUFWRule{
-				{To: "3306/tcp", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 3306, PortTo: 3306, Protos: []string{"tcp"}},
-				{To: "6379/tcp", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 6379, PortTo: 6379, Protos: []string{"tcp"}},
+				{RuleNumber: 1, To: "80,443/tcp", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 80, PortTo: 80, Protos: []string{"tcp"}},
+				{RuleNumber: 1, To: "80,443/tcp", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 443, PortTo: 443, Protos: []string{"tcp"}},
+				{RuleNumber: 2, To: "3306/tcp", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 3306, PortTo: 3306, Protos: []string{"tcp"}},
+				{RuleNumber: 0, To: "6379/tcp", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 6379, PortTo: 6379, Protos: []string{"tcp"}},
 			},
 			ListenersChecked: true,
 			Listeners: []shared.IDSListenPort{
@@ -383,8 +388,16 @@ func TestDockerBypassAndRiskyServiceWithUFWRemediation(t *testing.T) {
 	if multiRes.Status != shared.HealthStatusFail {
 		t.Fatalf("want fail, got %+v", multiRes)
 	}
-	if !strings.Contains(multiRes.Actual, "#1 3306/tcp ALLOW IN Anywhere") || !strings.Contains(multiRes.Actual, "#2 6379/tcp ALLOW IN Anywhere") {
-		t.Fatalf("Actual must list all exposed ports and exact UFW rules: %q", multiRes.Actual)
+	// Rule 3306 is at array index 2 (3rd element) but its source RuleNumber is #2!
+	if !strings.Contains(multiRes.Actual, "#2 3306/tcp ALLOW IN Anywhere") {
+		t.Fatalf("Actual must report true source RuleNumber #2, got %q", multiRes.Actual)
+	}
+	// Rule 6379 has RuleNumber=0 (legacy payload) -> must NOT fabricate #4.
+	if strings.Contains(multiRes.Actual, "#4 6379/tcp") || !strings.Contains(multiRes.Actual, "6379/tcp ALLOW IN Anywhere") {
+		t.Fatalf("legacy rule without RuleNumber must omit #N, got %q", multiRes.Actual)
+	}
+	if strings.Contains(multiRes.Actual, "已确认公网可达") {
+		t.Fatalf("host firewall inference must not claim verified external reachability: %q", multiRes.Actual)
 	}
 	if strings.Contains(multiRes.Remediation.Debian, "sudo ufw deny 3306/tcp") {
 		t.Fatalf("Remediation must not suggest appending bare ufw deny after ALLOW rule: %q", multiRes.Remediation.Debian)
@@ -394,6 +407,330 @@ func TestDockerBypassAndRiskyServiceWithUFWRemediation(t *testing.T) {
 	}
 	if !isKnownHealthCheckID("net.docker_bypass") {
 		t.Fatal("net.docker_bypass must be registered in healthCheckOrder / isKnownHealthCheckID")
+	}
+}
+
+// Follow-up Item 1: Dual-stack listeners preserve address families so single-sided
+// IPv6-only or IPv4-only UFW allows are detected accurately.
+func TestDualStackSingleSidedUFWExposure(t *testing.T) {
+	ufwCtx := healthEvalContext{Server: shared.Server{FirewallMode: "ufw"}}
+	dualListeners := []shared.IDSListenPort{
+		{Proto: "tcp", Address: "0.0.0.0", Port: 5432, Process: "postgres"},
+		{Proto: "tcp6", Address: "::", Port: 5432, Process: "postgres"},
+	}
+
+	// IPv6-only allow while IPv4 is denied -> MUST fail!
+	v6Only := evalNetRiskyService(shared.HealthFacts{
+		Exposure: &shared.HealthExposureFacts{
+			UFWInstalled:       true,
+			UFWStatus:          "active",
+			UFWDefaultIncoming: "deny",
+			UFWRules: []shared.HealthUFWRule{
+				{RuleNumber: 1, To: "5432/tcp (v6)", Action: "ALLOW", Direction: "IN", From: "Anywhere (v6)", V6: true, PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+			},
+			ListenersChecked: true,
+			Listeners:        dualListeners,
+		},
+	}, ufwCtx)
+	if v6Only.Status != shared.HealthStatusFail || v6Only.Severity != shared.HealthSeverityHigh {
+		t.Fatalf("IPv6-only UFW allow on dual-stack listener must fail high, got %+v", v6Only)
+	}
+
+	// IPv4-only allow while IPv6 is denied -> MUST fail!
+	v4Only := evalNetRiskyService(shared.HealthFacts{
+		Exposure: &shared.HealthExposureFacts{
+			UFWInstalled:       true,
+			UFWStatus:          "active",
+			UFWDefaultIncoming: "deny",
+			UFWRules: []shared.HealthUFWRule{
+				{RuleNumber: 1, To: "5432/tcp", Action: "ALLOW", Direction: "IN", From: "Anywhere", V6: false, PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+			},
+			ListenersChecked: true,
+			Listeners:        dualListeners,
+		},
+	}, ufwCtx)
+	if v4Only.Status != shared.HealthStatusFail || v4Only.Severity != shared.HealthSeverityHigh {
+		t.Fatalf("IPv4-only UFW allow on dual-stack listener must fail high, got %+v", v4Only)
+	}
+}
+
+// Follow-up Item 2: When global sshd -T succeeds but root Match query (ssh_root) fails,
+// ssh.keys must return unknown, must NOT initialize baseline, and must NOT prune existing baseline.
+func TestSSHRootFailurePausesSSHKeyBaselineInitAndPruning(t *testing.T) {
+	p := newTestMui(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	p.app.healthNow = func() time.Time { return now }
+	token := "ssh-root-fail-token"
+
+	// Case A: First scan with global sshd OK + ssh_root error (UsedDefaultPaths=false!).
+	facts1 := cleanPhaseCFacts(now)
+	facts1.SSH.Root = nil
+	facts1.SSH.Keys = &shared.HealthSSHKeysFacts{
+		Checked:          true,
+		UsedDefaultPaths: false,
+		Keys: []shared.HealthAuthorizedKey{
+			{User: "root", Type: "ssh-ed25519", Fingerprint: "SHA256:KeyA111"},
+		},
+		TotalKeys: 1,
+	}
+	facts1.Errors = map[string]string{"ssh_root": "sshd -T -C user=root failed"}
+	srv := seedHealthServerAndUpload(t, p, "srv-ssh-root-fail", token, facts1, now, "50000000000000000000000000000001")
+
+	code, body := healthAPICall(p, "GET", "/api/servers/"+srv.ID+"/health", nil)
+	if code != 200 {
+		t.Fatalf("get report1: %d %s", code, body)
+	}
+	var rep1 shared.ServerHealthReport
+	_ = json.Unmarshal([]byte(body), &rep1)
+	if rep1.Grade != shared.HealthGradeIncomplete {
+		t.Fatalf("expected grade=incomplete on ssh_root failure, got %q", rep1.Grade)
+	}
+	for _, c := range rep1.Checks {
+		if c.ID == "ssh.keys" && c.Status != shared.HealthStatusUnknown {
+			t.Fatalf("expected ssh.keys unknown when ssh_root failed, got %+v", c)
+		}
+	}
+	if init, _ := p.store.LoadHealthBaselineState(srv.ID, shared.HealthBaselineSSHKey); init {
+		t.Fatal("ssh_key baseline MUST NOT initialize when ssh_root failed")
+	}
+
+	// Case B: Complete scan initializes baseline with KeyA111 + KeyB222;
+	// subsequent scan with ssh_root failure missing KeyB222 MUST NOT prune KeyB222!
+	now2 := now.Add(5 * time.Minute)
+	p.app.healthNow = func() time.Time { return now2 }
+	facts2 := cleanPhaseCFacts(now2)
+	facts2.SSH.Keys = &shared.HealthSSHKeysFacts{
+		Checked: true,
+		Keys: []shared.HealthAuthorizedKey{
+			{User: "root", Type: "ssh-ed25519", Fingerprint: "SHA256:KeyA111"},
+			{User: "root", Type: "ssh-ed25519", Fingerprint: "SHA256:KeyB222"},
+		},
+		TotalKeys: 2,
+	}
+	uploadHealthFactsForServer(t, p, srv.ID, token, facts2, now2, "50000000000000000000000000000002")
+	if init, _ := p.store.LoadHealthBaselineState(srv.ID, shared.HealthBaselineSSHKey); !init {
+		t.Fatal("expected ssh_key baseline initialized after complete scan")
+	}
+
+	now3 := now2.Add(5 * time.Minute)
+	p.app.healthNow = func() time.Time { return now3 }
+	facts3 := cleanPhaseCFacts(now3)
+	facts3.SSH.Root = nil
+	facts3.SSH.Keys = &shared.HealthSSHKeysFacts{
+		Checked:           true,
+		RootPathsFallback: true,
+		Keys: []shared.HealthAuthorizedKey{
+			{User: "root", Type: "ssh-ed25519", Fingerprint: "SHA256:KeyA111"},
+		},
+		TotalKeys: 1,
+	}
+	facts3.Errors = map[string]string{"ssh_root": "sshd -T -C user=root failed"}
+	uploadHealthFactsForServer(t, p, srv.ID, token, facts3, now3, "50000000000000000000000000000003")
+
+	base, _ := p.store.LoadHealthBaselines(srv.ID, shared.HealthBaselineSSHKey)
+	if !base["root:SHA256:KeyB222"] {
+		t.Fatalf("ssh_root failure MUST NOT prune existing baseline KeyB222: %+v", base)
+	}
+}
+
+// Follow-up Items 3 & 4: Re-enrollment cancels active health scans (unblocking immediate rescans),
+// blocks stale/cross-generation /agent/health uploads (401 old token, 409 stale generation),
+// and pauses historical ignores by default until explicitly re-approved.
+func TestReenrollCancelsActiveHealthScanAndPausesHistoricalIgnores(t *testing.T) {
+	p := newTestMui(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	p.app.healthNow = func() time.Time { return now }
+
+	id, auth := p.enroll("reenroll-scan-ignore-srv")
+	p.newAgent(auth)
+	srv, _ := p.store.Server(id)
+	srv.AgentVersion = "0.6.37"
+	srv.LastSeen = &now
+	_ = p.store.PutServer(srv)
+	oldToken := strings.TrimPrefix(auth["Authorization"], "Bearer ")
+
+	// 1. Initial scan with ssh.password_auth failing -> admin ignores it -> grade becomes good.
+	facts1 := cleanPhaseCFacts(now)
+	facts1.SSH.Global["passwordauthentication"] = "yes"
+	facts1.SSH.Keys.Keys = []shared.HealthAuthorizedKey{
+		{User: "root", Type: "ssh-ed25519", Fingerprint: "SHA256:OldKey1"},
+	}
+	facts1.SSH.Keys.TotalKeys = 1
+	uploadHealthFactsForServer(t, p, id, oldToken, facts1, now, "60000000000000000000000000000001")
+	if code, body := healthAPICall(p, "POST", "/api/servers/"+id+"/health/ignores", map[string]any{
+		"checkId": "ssh.password_auth",
+		"reason":  "pre-reinstall exception",
+		"days":    90,
+	}); code != 200 {
+		t.Fatalf("add ignore: %d %s", code, body)
+	}
+
+	// 2. Queue a health scan via batch API and claim it so it's actively running in both mui_operations & mui_health_scan_queue.
+	code, batchBody := healthAPICall(p, "POST", "/api/health/scan", map[string]any{"serverIds": []string{id}})
+	if code != 202 {
+		t.Fatalf("start batch scan: %d %s", code, batchBody)
+	}
+	p.app.ProcessHealthScanQueue()
+	oldJob, err := p.store.ClaimJob(id, true)
+	if err != nil || oldJob == nil || oldJob.Kind != "health.scan" {
+		t.Fatalf("claim old health.scan: job=%+v err=%v", oldJob, err)
+	}
+
+	// 3. Server re-enrolls while old health.scan is still running!
+	newAuth := reenrollTestServer(t, p, id)
+	srvAfter, _ := p.store.Server(id)
+	srvAfter.AgentVersion = "0.6.37"
+	now2 := now.Add(2 * time.Minute)
+	p.app.healthNow = func() time.Time { return now2 }
+	srvAfter.LastSeen = &now2
+	_ = p.store.PutServer(srvAfter)
+	newToken := strings.TrimPrefix(newAuth["Authorization"], "Bearer ")
+
+	// Old health.scan op must now be failed (not active) and queue row failed!
+	if active, err := p.store.ActiveHealthScanOp(id); err != nil || active != nil {
+		t.Fatalf("expected no active health.scan after reenroll, got op=%+v err=%v", active, err)
+	}
+	oldOpRow, err := p.store.Operation(oldJob.ID)
+	if err != nil || oldOpRow.Status != "failed" {
+		t.Fatalf("expected old health.scan marked failed after reenroll, got %+v err=%v", oldOpRow, err)
+	}
+	if qMap, err := p.store.ActiveQueuedHealthServers(); err != nil || len(qMap) != 0 {
+		t.Fatalf("expected active batch queue cleared on reenroll, got %+v err=%v", qMap, err)
+	}
+
+	// 4. Late upload from old token must be rejected (401), AND cross-generation upload with new token must be rejected (409).
+	staleUpload := shared.HealthScanUpload{
+		JobID:        oldJob.ID,
+		FencingToken: oldJob.FencingToken,
+		ScannedAt:    now2,
+		AgentVersion: "0.6.37",
+		Facts:        cleanPhaseCFacts(now2),
+	}
+	rawStale, _ := json.Marshal(staleUpload)
+	reqOldTok := httptest.NewRequest("POST", "/agent/health", bytes.NewReader(rawStale))
+	signHealthAgentRequest(reqOldTok, id, oldToken, rawStale, "60000000000000000000000000000002")
+	recOldTok := httptest.NewRecorder()
+	p.handler.ServeHTTP(recOldTok, reqOldTok)
+	if recOldTok.Code != 401 {
+		t.Fatalf("old agent token upload must return 401, got %d %s", recOldTok.Code, recOldTok.Body.String())
+	}
+
+	// Even if a stale-generation op were somehow still running in DB, generation check rejects it (409).
+	fakeRunningOldOp := shared.Operation{
+		ID:               ID(),
+		ServerID:         id,
+		Kind:             "health.scan",
+		Status:           "running",
+		EnrollGeneration: srv.EnrollGeneration,
+		FencingToken:     "tok-stale-gen",
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	if err := p.store.PutOperation(fakeRunningOldOp, shared.DesiredState{}); err != nil {
+		t.Fatal(err)
+	}
+	staleGenUpload := shared.HealthScanUpload{
+		JobID:        fakeRunningOldOp.ID,
+		FencingToken: fakeRunningOldOp.FencingToken,
+		ScannedAt:    now2,
+		AgentVersion: "0.6.37",
+		Facts:        cleanPhaseCFacts(now2),
+	}
+	rawStaleGen, _ := json.Marshal(staleGenUpload)
+	reqNewTokOldGen := httptest.NewRequest("POST", "/agent/health", bytes.NewReader(rawStaleGen))
+	signHealthAgentRequest(reqNewTokOldGen, id, newToken, rawStaleGen, "60000000000000000000000000000003")
+	recNewTokOldGen := httptest.NewRecorder()
+	p.handler.ServeHTTP(recNewTokOldGen, reqNewTokOldGen)
+	if recNewTokOldGen.Code != 409 {
+		t.Fatalf("cross-generation upload must return 409, got %d %s", recNewTokOldGen.Code, recNewTokOldGen.Body.String())
+	}
+	// Mark fake op finished so we can immediately start a clean fresh scan.
+	_ = p.store.FinishJob(fakeRunningOldOp.ID, "failed", "cleanup")
+
+	// 5. Admin can IMMEDIATELY trigger a fresh scan on the re-enrolled server!
+	// Without manually removing the pre-reenroll ignore, ssh.password_auth MUST NOT silently pass!
+	factsFresh := cleanPhaseCFacts(now2)
+	factsFresh.SSH.Global["passwordauthentication"] = "yes"
+	factsFresh.SSH.Keys.Keys = []shared.HealthAuthorizedKey{
+		{User: "root", Type: "ssh-ed25519", Fingerprint: "SHA256:OldKey1"},
+	}
+	factsFresh.SSH.Keys.TotalKeys = 1
+	uploadHealthFactsForServer(t, p, id, newToken, factsFresh, now2, "60000000000000000000000000000004")
+
+	code, body := healthAPICall(p, "GET", "/api/servers/"+id+"/health", nil)
+	if code != 200 {
+		t.Fatalf("get fresh report: %d %s", code, body)
+	}
+	var freshRep shared.ServerHealthReport
+	_ = json.Unmarshal([]byte(body), &freshRep)
+	if freshRep.StaleAfterReenroll {
+		t.Fatal("fresh scan after reenroll must not be staleAfterReenroll")
+	}
+	if freshRep.Grade == shared.HealthGradeGood {
+		t.Fatalf("historical pre-reenroll ignore MUST be paused by default so grade is not good, got %+v", freshRep)
+	}
+	if freshRep.Grade != shared.HealthGradeMedium {
+		t.Fatalf("expected medium grade with paused ssh.password_auth ignore, got %q", freshRep.Grade)
+	}
+	foundPaused := false
+	for _, c := range freshRep.Checks {
+		if c.ID == "ssh.password_auth" {
+			if c.Ignored || !c.IgnorePausedByReenroll || c.Ignore == nil || c.Ignore.Reason != "pre-reinstall exception" {
+				t.Fatalf("expected ssh.password_auth paused-by-reenroll with history intact, got %+v", c)
+			}
+			foundPaused = true
+		}
+	}
+	if !foundPaused {
+		t.Fatal("ssh.password_auth not found in fresh report")
+	}
+
+	// Re-approving the ignore under the new enrollment generation re-activates it -> grade returns to good.
+	if code, body = healthAPICall(p, "POST", "/api/servers/"+id+"/health/ignores", map[string]any{
+		"checkId": "ssh.password_auth",
+		"reason":  "re-approved after reinstall",
+		"days":    90,
+	}); code != 200 {
+		t.Fatalf("re-approve ignore: %d %s", code, body)
+	}
+	var reapproved shared.ServerHealthReport
+	_ = json.Unmarshal([]byte(body), &reapproved)
+	if reapproved.Grade != shared.HealthGradeGood {
+		t.Fatalf("expected grade=good after explicitly re-approving ignore, got %q", reapproved.Grade)
+	}
+}
+
+// Follow-up Item 8: Online and offline queueApply transactions must keep the standalone
+// mui_servers.revision column in sync with the JSON data revision.
+func TestQueueApplySyncsStandaloneRevisionColumn(t *testing.T) {
+	p := newTestMui(t)
+	// 1. Online server
+	idOnline, auth := p.enroll("rev-sync-online")
+	p.newAgent(auth)
+	if err := p.app.queueApply(idOnline, "nodes.apply"); err != nil {
+		t.Fatalf("online queueApply: %v", err)
+	}
+	srvOnline, _ := p.store.Server(idOnline)
+	var colRev int64
+	if err := p.store.DB.QueryRow(`SELECT revision FROM mui_servers WHERE id=$1`, idOnline).Scan(&colRev); err != nil {
+		t.Fatal(err)
+	}
+	if srvOnline.Revision == 0 || colRev != srvOnline.Revision {
+		t.Fatalf("online revision column out of sync: json=%d column=%d", srvOnline.Revision, colRev)
+	}
+
+	// 2. Offline-managed server
+	idOffline := createOfflineServer(p, "rev-sync-offline", "198.51.100.10")
+	if err := p.app.queueApply(idOffline, "nodes.apply"); err != nil {
+		t.Fatalf("offline queueApply: %v", err)
+	}
+	srvOffline, _ := p.store.Server(idOffline)
+	var colRevOffline int64
+	if err := p.store.DB.QueryRow(`SELECT revision FROM mui_servers WHERE id=$1`, idOffline).Scan(&colRevOffline); err != nil {
+		t.Fatal(err)
+	}
+	if srvOffline.Revision == 0 || colRevOffline != srvOffline.Revision {
+		t.Fatalf("offline revision column out of sync: json=%d column=%d", srvOffline.Revision, colRevOffline)
 	}
 }
 

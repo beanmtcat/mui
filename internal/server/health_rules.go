@@ -953,13 +953,18 @@ func formatDockerEndpoint(hostIP string, hostPort, containerPort int, proto stri
 	return fmt.Sprintf("%s:%d/%s", ip, hostPort, proto)
 }
 
-func collectDockerRiskyFindings(facts shared.HealthFacts, portMap map[int]riskyServiceSpec) ([]riskyExposureFinding, map[int]bool) {
+type dockerPortFamilyKey struct {
+	port int
+	v6   bool
+}
+
+func collectDockerRiskyFindings(facts shared.HealthFacts, portMap map[int]riskyServiceSpec) ([]riskyExposureFinding, map[dockerPortFamilyKey]bool) {
 	if facts.Docker == nil || !facts.Docker.DockerPresent {
 		return nil, nil
 	}
 	var out []riskyExposureFinding
 	seen := map[string]bool{}
-	dockerHostPorts := map[int]bool{}
+	dockerHostPortFamilies := map[dockerPortFamilyKey]bool{}
 	for _, c := range facts.Docker.Containers {
 		name := c.Name
 		if name == "" {
@@ -993,7 +998,13 @@ func collectDockerRiskyFindings(facts shared.HealthFacts, portMap map[int]riskyS
 				continue
 			}
 			seen[key] = true
-			dockerHostPorts[p.HostPort] = true
+			v4, v6 := listenerAddressFamilies(addr)
+			if v4 {
+				dockerHostPortFamilies[dockerPortFamilyKey{port: p.HostPort, v6: false}] = true
+			}
+			if v6 {
+				dockerHostPortFamilies[dockerPortFamilyKey{port: p.HostPort, v6: true}] = true
+			}
 			reason := "Docker 发布的非回环端口直接写 iptables 会绕过 UFW（可能对外开放）"
 			if isWildcardBindAddr(addr) {
 				reason = "Docker 绑定通配地址并直接写 iptables 绕过 UFW（可能对外开放）"
@@ -1012,7 +1023,21 @@ func collectDockerRiskyFindings(facts shared.HealthFacts, portMap map[int]riskyS
 			})
 		}
 	}
-	return out, dockerHostPorts
+	return out, dockerHostPortFamilies
+}
+
+func dockerCoversListener(lp shared.IDSListenPort, covered map[dockerPortFamilyKey]bool) bool {
+	if len(covered) == 0 {
+		return false
+	}
+	v4, v6 := listenerFamilies(lp)
+	if v4 && !covered[dockerPortFamilyKey{port: lp.Port, v6: false}] {
+		return false
+	}
+	if v6 && !covered[dockerPortFamilyKey{port: lp.Port, v6: true}] {
+		return false
+	}
+	return v4 || v6
 }
 
 // 11. net.risky_service
@@ -1060,8 +1085,9 @@ func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared
 				continue
 			}
 			// Avoid duplicating docker-proxy entries already represented with richer
-			// container metadata (and UFW bypass semantics) from Docker inspect.
-			if dockerHostPorts[lp.Port] && strings.EqualFold(strings.TrimSpace(lp.Process), "docker-proxy") {
+			// container metadata (and UFW bypass semantics) from Docker inspect for
+			// the exact same port and address family.
+			if dockerCoversListener(lp, dockerHostPorts) && strings.EqualFold(strings.TrimSpace(lp.Process), "docker-proxy") {
 				continue
 			}
 			hostRisky = append(hostRisky, lp)
@@ -1088,7 +1114,7 @@ func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared
 							Address: lp.Address,
 							Process: lp.Process,
 							Spec:    portMap[lp.Port],
-							Reason:  "已确认公网可达：UFW 未启用，任意来源均可访问",
+							Reason:  "本机策略允许任意来源（可能对外开放：UFW 未启用）",
 						})
 					}
 				}
@@ -1102,7 +1128,7 @@ func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared
 					for _, lp := range hostRisky {
 						allows, matchedRules := ufwAnalyzeAnySource(lp, defIn, facts.Exposure.UFWRules)
 						if allows {
-							reason := "已确认对任意来源放行（UFW：" + strings.Join(matchedRules, "、") + "）"
+							reason := "本机 UFW 允许任意来源（可能对外开放：" + strings.Join(matchedRules, "、") + "）"
 							hostExposed = append(hostExposed, riskyExposureFinding{
 								Port:    lp.Port,
 								Address: lp.Address,
@@ -1369,7 +1395,7 @@ func ufwAllowsAnySource(lp shared.IDSListenPort, defaultIncoming string, rules [
 }
 
 func ufwAnalyzeAnySource(lp shared.IDSListenPort, defaultIncoming string, rules []shared.HealthUFWRule) (bool, []string) {
-	checkV4, checkV6 := listenerAddressFamilies(lp.Address)
+	checkV4, checkV6 := listenerFamilies(lp)
 	var matched []string
 	if checkV4 {
 		if ok, desc := ufwFamilyAnalyzeAny(lp.Port, false, defaultIncoming, rules); ok {
@@ -1382,6 +1408,19 @@ func ufwAnalyzeAnySource(lp shared.IDSListenPort, defaultIncoming string, rules 
 		}
 	}
 	return len(matched) > 0, matched
+}
+
+func listenerFamilies(lp shared.IDSListenPort) (v4, v6 bool) {
+	if strings.EqualFold(strings.TrimSpace(lp.Proto), "tcp6") {
+		a := strings.TrimSpace(lp.Address)
+		if a == "" || a == "*" {
+			return false, true
+		}
+		if a == "0.0.0.0" {
+			return false, true
+		}
+	}
+	return listenerAddressFamilies(lp.Address)
 }
 
 func listenerAddressFamilies(addr string) (v4, v6 bool) {
@@ -1407,7 +1446,7 @@ func ufwFamilyAllowsAny(port int, v6 bool, defaultIncoming string, rules []share
 }
 
 func ufwFamilyAnalyzeAny(port int, v6 bool, defaultIncoming string, rules []shared.HealthUFWRule) (bool, string) {
-	for idx, r := range rules {
+	for _, r := range rules {
 		if r.V6 != v6 {
 			continue
 		}
@@ -1433,7 +1472,10 @@ func ufwFamilyAnalyzeAny(port int, v6 bool, defaultIncoming string, rules []shar
 			if from == "" {
 				from = "Anywhere"
 			}
-			return true, fmt.Sprintf("#%d %s %s IN %s", idx+1, to, r.Action, from)
+			if r.RuleNumber > 0 {
+				return true, fmt.Sprintf("#%d %s %s IN %s", r.RuleNumber, to, r.Action, from)
+			}
+			return true, fmt.Sprintf("%s %s IN %s", to, r.Action, from)
 		case "DENY", "REJECT":
 			return false, ""
 		}
@@ -1449,6 +1491,7 @@ func ufwFamilyAnalyzeAny(port int, v6 bool, defaultIncoming string, rules []shar
 
 func ufwFromIsAnywhere(from string) bool {
 	f := strings.ToLower(strings.TrimSpace(from))
+	f = strings.TrimSpace(strings.TrimSuffix(f, "(v6)"))
 	return f == "" || f == "anywhere" || f == "0.0.0.0/0" || f == "::/0" || f == "any"
 }
 

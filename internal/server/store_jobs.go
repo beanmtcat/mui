@@ -93,6 +93,57 @@ func (s *Store) SupersedeQueuedApplyTx(tx *sql.Tx, serverID string) error {
 	return nil
 }
 
+// CancelActiveHealthScansTx marks all queued or running health.scan operations
+// for serverID as failed inside tx and synchronizes any active batch queue rows
+// so re-enrollment immediately unblocks fresh scans and blocks stale uploads.
+func (s *Store) CancelActiveHealthScansTx(tx *sql.Tx, serverID, reason string, now time.Time) error {
+	rows, err := tx.Query(`SELECT id,data FROM mui_operations WHERE server_id=$1 AND claimed_at>=0`, serverID)
+	if err != nil {
+		return err
+	}
+	type active struct {
+		id string
+		op shared.Operation
+	}
+	var items []active
+	for rows.Next() {
+		var id, raw string
+		if err = rows.Scan(&id, &raw); err != nil {
+			break
+		}
+		var op shared.Operation
+		if err = json.Unmarshal([]byte(raw), &op); err != nil {
+			break
+		}
+		if op.Kind == "health.scan" && (op.Status == "queued" || op.Status == "running") {
+			items = append(items, active{id: id, op: op})
+		}
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	cleanReason := shared.SanitizeHealthField(reason, 240)
+	for _, item := range items {
+		item.op.Status = "failed"
+		item.op.Error = cleanReason
+		item.op.UpdatedAt = now.UTC()
+		if _, err = tx.Exec(`UPDATE mui_operations SET data=$1,state='',claimed_at=-1 WHERE id=$2 AND claimed_at>=0`, Marshal(item.op), item.id); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(
+		`UPDATE mui_health_scan_queue
+		 SET status=$1, reason=$2, updated_at=$3
+		 WHERE server_id=$4 AND status IN ('waiting','dispatching','running')`,
+		healthQueueStatusFailed, cleanReason, now.UTC().UnixMilli(), serverID,
+	)
+	return err
+}
+
 // ClaimJob hands the oldest claimable job to the agent. allowApply=false
 // (an agent that cannot apply firewall policies) skips *.apply jobs instead
 // of blocking the queue, so upgrade and init jobs behind them still flow.

@@ -483,10 +483,11 @@ type Operation struct {
 	ID          string `json:"id"`
 	ServerID    string `json:"serverId"`
 	Kind        string `json:"kind"`
-	Status      string `json:"status"`
-	Error       string `json:"error"`
-	Revision    int64  `json:"revision"`
-	TargetBuild string `json:"targetBuild,omitempty"`
+	Status           string `json:"status"`
+	Error            string `json:"error"`
+	Revision         int64  `json:"revision"`
+	EnrollGeneration int64  `json:"enrollGeneration,omitempty"`
+	TargetBuild      string `json:"targetBuild,omitempty"`
 	// FencingToken is issued at claim time; a report for this operation is
 	// accepted only when it carries the same token, so a stale claim cannot
 	// overwrite the result of a newer one.

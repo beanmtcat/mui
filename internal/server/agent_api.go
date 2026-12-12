@@ -391,6 +391,10 @@ func (a *App) agentEnroll(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 401, "接入令牌已使用")
 		return
 	}
+	if err := a.Store.CancelActiveHealthScansTx(tx, in.ServerID, "服务器已重新接入，原体检任务已取消", a.healthClockNow()); err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
 	if hasConfig {
 		if err := a.markServerConfigPendingAfterEnrollTx(tx, in.ServerID, server, nodes, forwards, rules); err != nil {
 			errorJSON(w, 500, err.Error())

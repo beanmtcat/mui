@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -548,13 +549,14 @@ func (a *App) queueHealthScan(serverID, ip string) (shared.Operation, bool, erro
 	}
 
 	op := shared.Operation{
-		ID:        ID(),
-		ServerID:  serverID,
-		Kind:      "health.scan",
-		Status:    "queued",
-		Revision:  server.Revision,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:               ID(),
+		ServerID:         serverID,
+		Kind:             "health.scan",
+		Status:           "queued",
+		Revision:         server.Revision,
+		EnrollGeneration: server.EnrollGeneration,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 	if err := a.Store.PutOperation(op, signedState); err != nil {
 		return shared.Operation{}, false, err
@@ -652,7 +654,7 @@ func (a *App) healthOverview(w http.ResponseWriter, r *http.Request) {
 			ActiveScan:        active,
 		}
 		rep, hasRep := reports[srv.ID]
-		checks := applyHealthIgnores(resultsByServer[srv.ID], ignoresByServer[srv.ID], now)
+		checks := applyHealthIgnores(resultsByServer[srv.ID], ignoresByServer[srv.ID], now, srv.EnrollGeneration)
 		if !hasRep {
 			if supported {
 				item.Grade = shared.HealthGradeUnscanned
@@ -753,7 +755,7 @@ func (a *App) buildServerHealthReport(server shared.Server) (shared.ServerHealth
 			}
 		}
 	}
-	checks = applyHealthIgnores(checks, ignores, now)
+	checks = applyHealthIgnores(checks, ignores, now, server.EnrollGeneration)
 
 	var activeRef *shared.HealthScanRef
 	if op, err := a.Store.ActiveHealthScanOp(id); err == nil && op != nil {
@@ -952,9 +954,7 @@ func (a *App) evaluateAndSaveHealth(opts healthEvalSaveOpts) ([]shared.HealthChe
 	}
 
 	loginAuditComplete := opts.Facts.Accounts != nil && opts.Facts.Accounts.PasswdRead && opts.Facts.Errors["passwd"] == "" && !opts.Facts.Accounts.PasswdTruncated
-	sshConfigUnknown := opts.Facts.SSH != nil && opts.Facts.SSH.Keys != nil && opts.Facts.SSH.Keys.UsedDefaultPaths && (opts.Facts.Errors["ssh"] != "" || opts.Facts.Errors["ssh_root"] != "")
-	passwdTruncated := opts.Facts.Accounts != nil && opts.Facts.Accounts.PasswdTruncated
-	sshKeyAuditComplete := opts.Facts.SSH != nil && opts.Facts.SSH.Keys != nil && opts.Facts.SSH.Keys.Checked && opts.Facts.Errors["ssh_keys"] == "" && !sshKeysAuditIncomplete(opts.Facts.SSH.Keys) && !sshConfigUnknown && !passwdTruncated
+	sshKeyAuditComplete := sshKeyAuditIsComplete(opts.Facts)
 
 	var initBaselines []healthBaselineInit
 	if opts.AllowInitBaselines {
@@ -1058,10 +1058,21 @@ func (a *App) agentHealth(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 403, "该服务器不接收在线上报")
 		return
 	}
+	// Re-verify the active agent credential under the per-server lock so an
+	// upload already in flight during re-enrollment cannot land under the new generation.
+	var currentHash string
+	if err := a.Store.DB.QueryRow(`SELECT agent_hash FROM mui_servers WHERE id=$1`, serverID).Scan(&currentHash); err != nil || !hmac.Equal([]byte(currentHash), []byte(Hash(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))) {
+		errorJSON(w, 401, "agent authentication failed")
+		return
+	}
 
 	op, err := a.Store.Operation(in.JobID)
 	if err != nil || op.ServerID != serverID || op.Kind != "health.scan" {
 		errorJSON(w, 404, "health scan job not found")
+		return
+	}
+	if op.EnrollGeneration != server.EnrollGeneration {
+		errorJSON(w, http.StatusConflict, "health scan job belongs to a previous enrollment")
 		return
 	}
 	if op.FencingToken != "" && in.FencingToken != op.FencingToken {
