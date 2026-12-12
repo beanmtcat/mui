@@ -1112,68 +1112,37 @@ func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared
 	}
 
 	if len(hostRisky) > 0 {
-		if errMsg := facts.Errors["ufw"]; errMsg != "" {
-			hostUnknownSummary = fmt.Sprintf("检测到 %d 个高危服务监听非回环地址，但无法读取 UFW 确认是否放行公网", len(hostRisky))
-			hostUnknownActual = formatRiskyListeners(hostRisky, portMap) + "；UFW 错误：" + errMsg
-			coverageLimits = append(coverageLimits, "UFW 状态读取失败："+errMsg)
-		} else {
-			manualFW := shared.ManualFirewall(ctx.Server.FirewallMode)
+		seenUncertain := map[string]bool{}
+		for _, lp := range hostRisky {
+			exposed, reason, uncertain := analyzeHostListenerPublicReach(lp, facts, ctx.Server)
+			if exposed {
+				hostExposed = append(hostExposed, riskyExposureFinding{
+					Port:    lp.Port,
+					Address: lp.Address,
+					Process: lp.Process,
+					Spec:    portMap[lp.Port],
+					Reason:  reason,
+				})
+			}
+			for _, u := range uncertain {
+				if u != "" && !seenUncertain[u] {
+					seenUncertain[u] = true
+					coverageLimits = append(coverageLimits, u)
+				}
+			}
+		}
+		if len(hostExposed) == 0 {
 			ufwActive := facts.Exposure.UFWInstalled && facts.Exposure.UFWStatus == "active"
-			if !ufwActive {
-				if manualFW {
-					hostUnknownSummary = fmt.Sprintf("检测到 %d 个高危服务监听非回环地址，手动防火墙模式下无法确认是否对公网放行", len(hostRisky))
-					hostUnknownActual = formatRiskyListeners(hostRisky, portMap)
-					coverageLimits = append(coverageLimits, "手动防火墙模式下无法确认宿主机高危监听是否放行公网")
-				} else {
-					for _, lp := range hostRisky {
-						hostExposed = append(hostExposed, riskyExposureFinding{
-							Port:    lp.Port,
-							Address: lp.Address,
-							Process: lp.Process,
-							Spec:    portMap[lp.Port],
-							Reason:  "本机策略允许任意来源（可能对外开放：UFW 未启用）",
-						})
-					}
-				}
-			} else {
-				defIn := strings.ToLower(strings.TrimSpace(facts.Exposure.UFWDefaultIncoming))
-				if defIn == "" {
-					hostUnknownSummary = "检测到高危服务监听非回环地址，但未能解析 UFW 默认入站策略"
-					hostUnknownActual = formatRiskyListeners(hostRisky, portMap)
-					coverageLimits = append(coverageLimits, "未能解析 UFW 默认入站策略")
-				} else {
-					seenUncertain := map[string]bool{}
-					for _, lp := range hostRisky {
-						allows, matchedRules, uncertain := ufwAnalyzeAnySource(lp, defIn, facts.Exposure.UFWRules)
-						if allows {
-							reason := "本机 UFW 允许任意来源（可能对外开放：" + strings.Join(matchedRules, "、") + "）"
-							hostExposed = append(hostExposed, riskyExposureFinding{
-								Port:    lp.Port,
-								Address: lp.Address,
-								Process: lp.Process,
-								Spec:    portMap[lp.Port],
-								Reason:  reason,
-							})
-						}
-						for _, u := range uncertain {
-							if u != "" && !seenUncertain[u] {
-								seenUncertain[u] = true
-								coverageLimits = append(coverageLimits, u)
-							}
-						}
-					}
-					if facts.Exposure.UFWRulesTruncated && len(hostExposed) < len(hostRisky) {
-						coverageLimits = append(coverageLimits, fmt.Sprintf("UFW 规则超过采集上限（仅保留前 %d 条），未命中规则的端口无法确认完整规则顺序", len(facts.Exposure.UFWRules)))
-					}
-					if facts.Exposure.UFWUnparsedRules > 0 {
-						coverageLimits = append(coverageLimits, fmt.Sprintf("UFW 包含 %d 条未能解析的入站规则，覆盖可能不完整", facts.Exposure.UFWUnparsedRules))
-					}
-					if len(hostExposed) < len(hostRisky) {
-						if unknownApps := collectUnresolvedUFWAppRules(hostRisky, facts.Exposure.UFWRules); len(unknownApps) > 0 {
-							coverageLimits = append(coverageLimits, "UFW 包含未知端口映射的应用规则（"+strings.Join(unknownApps, "、")+"），覆盖可能不完整")
-						}
-					}
-				}
+			switch {
+			case facts.Errors["ufw"] != "":
+				hostUnknownSummary = fmt.Sprintf("检测到 %d 个高危服务监听非回环地址，但无法读取 UFW 确认是否放行公网", len(hostRisky))
+				hostUnknownActual = formatRiskyListeners(hostRisky, portMap) + "；UFW 错误：" + facts.Errors["ufw"]
+			case !ufwActive && shared.ManualFirewall(ctx.Server.FirewallMode):
+				hostUnknownSummary = fmt.Sprintf("检测到 %d 个高危服务监听非回环地址，手动防火墙模式下无法确认是否对公网放行", len(hostRisky))
+				hostUnknownActual = formatRiskyListeners(hostRisky, portMap)
+			case ufwActive && strings.TrimSpace(facts.Exposure.UFWDefaultIncoming) == "":
+				hostUnknownSummary = "检测到高危服务监听非回环地址，但未能解析 UFW 默认入站策略"
+				hostUnknownActual = formatRiskyListeners(hostRisky, portMap)
 			}
 		}
 	}
@@ -1417,6 +1386,45 @@ func formatRiskyListeners(list []shared.IDSListenPort, portMap map[int]riskyServ
 		parts = append(parts, s)
 	}
 	return strings.Join(parts, "；")
+}
+
+// analyzeHostListenerPublicReach evaluates whether a host-network listening
+// port (either a host process in evalNetRiskyService or a network_mode: host
+// container listener in evaluateContainerExposure) is reachable from arbitrary
+// internet sources under the server's UFW state.
+func analyzeHostListenerPublicReach(lp shared.IDSListenPort, facts shared.HealthFacts, server shared.Server) (exposed bool, reason string, uncertain []string) {
+	if errMsg := facts.Errors["ufw"]; errMsg != "" {
+		return false, "", []string{"UFW 状态读取失败：" + errMsg}
+	}
+	manualFW := shared.ManualFirewall(server.FirewallMode)
+	ufwActive := facts.Exposure != nil && facts.Exposure.UFWInstalled && facts.Exposure.UFWStatus == "active"
+	if !ufwActive {
+		if manualFW {
+			return false, "", []string{"手动防火墙模式且 UFW 未启用"}
+		}
+		return true, "本机策略允许任意来源（可能对外开放：UFW 未启用）", nil
+	}
+	defIn := strings.ToLower(strings.TrimSpace(facts.Exposure.UFWDefaultIncoming))
+	if defIn == "" {
+		return false, "", []string{"未能解析 UFW 默认入站策略"}
+	}
+	allows, matchedRules, ruleUncertain := ufwAnalyzeAnySource(lp, defIn, facts.Exposure.UFWRules)
+	if allows {
+		reason = "本机 UFW 允许任意来源（可能对外开放：" + strings.Join(matchedRules, "、") + "）"
+	}
+	uncertain = append(uncertain, ruleUncertain...)
+	if !allows && facts.Exposure.UFWRulesTruncated {
+		uncertain = append(uncertain, fmt.Sprintf("UFW 规则超过采集上限（仅保留前 %d 条），未命中规则的端口无法确认完整规则顺序", len(facts.Exposure.UFWRules)))
+	}
+	if facts.Exposure.UFWUnparsedRules > 0 {
+		uncertain = append(uncertain, fmt.Sprintf("UFW 包含 %d 条未能解析的入站规则，覆盖可能不完整", facts.Exposure.UFWUnparsedRules))
+	}
+	if !allows {
+		if unknownApps := collectUnresolvedUFWAppRules([]shared.IDSListenPort{lp}, facts.Exposure.UFWRules); len(unknownApps) > 0 {
+			uncertain = append(uncertain, "UFW 包含未知端口映射的应用规则（"+strings.Join(unknownApps, "、")+"），覆盖可能不完整")
+		}
+	}
+	return allows, reason, uncertain
 }
 
 // ufwAllowsAnySource evaluates UFW rules top-to-bottom for an incoming TCP packet

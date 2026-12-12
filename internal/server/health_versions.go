@@ -253,6 +253,7 @@ const (
 	containerExposurePublishedPort
 	containerExposureHostNetworkListener
 	containerExposureHostNetworkIncomplete
+	containerExposureHostNetworkUFWDenied
 )
 
 type containerExposureInfo struct {
@@ -264,15 +265,17 @@ type containerExposureInfo struct {
 // evaluateContainerExposure is the single source of truth used by image.vuln,
 // app.patch_behind, and app.eol to determine whether a Docker container is
 // publicly exposed and why:
-//  1. Published non-loopback host ports (Docker iptables port forwarding).
+//  1. Published non-loopback host ports (Docker iptables port forwarding, bypasses UFW).
 //  2. network_mode == "host": inspects B2-1 non-loopback listener ownership
-//     (facts.Exposure.Listeners + facts.Apps.Listeners with Owner=="container").
-//     Because Agent 0.6.37/0.6.38 records Owner=="container" without a per-
-//     container ID, any non-loopback container listener — or listener collection
-//     failure/truncation — is conservatively treated as exposed with an explicit
-//     note rather than the Docker-port-bypass-UFW warning.
+//     (facts.Exposure.Listeners matched against facts.Apps.Listeners with
+//     Owner=="container") and evaluates each candidate listener against UFW via
+//     analyzeHostListenerPublicReach (shared with evalNetRiskyService).
+//     Because the current Agent only reports Owner=="container" without a per-
+//     container ID, multiple host-network containers cannot be distinguished and
+//     are conservatively grouped: if any container listener is allowed by UFW or
+//     uncertain, all host-network containers are treated as exposed.
 //  3. All other modes without non-loopback published ports: not exposed.
-func evaluateContainerExposure(c shared.HealthDockerContainer, facts shared.HealthFacts) containerExposureInfo {
+func evaluateContainerExposure(c shared.HealthDockerContainer, facts shared.HealthFacts, server shared.Server) containerExposureInfo {
 	for _, p := range c.Ports {
 		if p.HostPort > 0 && !isLoopbackListenAddr(p.HostIP) {
 			return containerExposureInfo{
@@ -302,46 +305,124 @@ func evaluateContainerExposure(c shared.HealthDockerContainer, facts shared.Heal
 		}
 	}
 
-	// Build port -> address-loopback lookup from facts.Exposure.Listeners when present.
-	anyPortInExposure := make(map[int]bool, len(facts.Exposure.Listeners))
-	nonLoopbackPort := make(map[int]bool, len(facts.Exposure.Listeners))
-	for _, l := range facts.Exposure.Listeners {
-		if l.Port <= 0 {
-			continue
-		}
-		anyPortInExposure[l.Port] = true
-		if !isLoopbackListenAddr(l.Address) {
-			nonLoopbackPort[l.Port] = true
-		}
-	}
-
+	// Collect ports reported by Agent as belonging to a container process.
+	containerPorts := make(map[int]bool)
+	hasPortlessContainerListener := false
 	for _, lp := range facts.Apps.Listeners {
 		if lp.Owner != shared.ListenerOwnerContainer {
 			continue
 		}
 		if len(lp.Ports) == 0 {
-			// Agent 0.6.37/0.6.38 only places non-loopback listeners in Apps.Listeners.
-			return containerExposureInfo{
-				Exposed: true,
-				Kind:    containerExposureHostNetworkListener,
-				Note:    "宿主机网络容器，按非回环监听保守判定为对外开放",
-			}
+			hasPortlessContainerListener = true
+			continue
 		}
 		for _, port := range lp.Ports {
-			if nonLoopbackPort[port] || !anyPortInExposure[port] {
-				return containerExposureInfo{
-					Exposed: true,
-					Kind:    containerExposureHostNetworkListener,
-					Note:    "宿主机网络容器，按非回环监听保守判定为对外开放",
-				}
+			if port > 0 {
+				containerPorts[port] = true
 			}
 		}
 	}
-	return containerExposureInfo{}
+
+	// Select non-loopback Exposure.Listeners entries whose port belongs to a
+	// container listener (preserving exact address family and bind address for
+	// UFW matching).
+	var candidates []shared.IDSListenPort
+	anyPortInExposure := make(map[int]bool, len(facts.Exposure.Listeners))
+	for _, el := range facts.Exposure.Listeners {
+		if el.Port <= 0 {
+			continue
+		}
+		anyPortInExposure[el.Port] = true
+		if !containerPorts[el.Port] || isLoopbackListenAddr(el.Address) {
+			continue
+		}
+		candidates = append(candidates, el)
+	}
+	// If a container-owned port in Apps.Listeners is absent from
+	// Exposure.Listeners (e.g. snapshot drift), conservatively check wildcard
+	// IPv4/IPv6 reachability rather than silently dropping it.
+	var missingPorts []int
+	for port := range containerPorts {
+		if !anyPortInExposure[port] {
+			missingPorts = append(missingPorts, port)
+		}
+	}
+	slices.Sort(missingPorts)
+	for _, port := range missingPorts {
+		candidates = append(candidates, shared.IDSListenPort{
+			Proto:   "tcp",
+			Address: "*",
+			Port:    port,
+		})
+	}
+	if len(candidates) == 0 && !hasPortlessContainerListener {
+		return containerExposureInfo{}
+	}
+
+	var exposedPorts []int
+	seenExposedPort := make(map[int]bool)
+	var firstExposedReason string
+	var uncertainReasons []string
+	seenUncertain := make(map[string]bool)
+	for _, lp := range candidates {
+		exposed, reason, uncertain := analyzeHostListenerPublicReach(lp, facts, server)
+		if exposed {
+			if firstExposedReason == "" {
+				firstExposedReason = reason
+			}
+			if lp.Port > 0 && !seenExposedPort[lp.Port] {
+				seenExposedPort[lp.Port] = true
+				exposedPorts = append(exposedPorts, lp.Port)
+			}
+		}
+		for _, u := range uncertain {
+			if u != "" && !seenUncertain[u] {
+				seenUncertain[u] = true
+				uncertainReasons = append(uncertainReasons, u)
+			}
+		}
+	}
+	if hasPortlessContainerListener && len(exposedPorts) == 0 {
+		u := "存在未上报端口号的容器监听"
+		if !seenUncertain[u] {
+			seenUncertain[u] = true
+			uncertainReasons = append(uncertainReasons, u)
+		}
+	}
+
+	if len(exposedPorts) > 0 {
+		slices.Sort(exposedPorts)
+		portStrs := make([]string, 0, len(exposedPorts))
+		for _, p := range exposedPorts {
+			portStrs = append(portStrs, strconv.Itoa(p))
+		}
+		portList := strings.Join(portStrs, "、")
+		note := fmt.Sprintf("宿主机网络容器，UFW 允许任意来源访问端口 %s", portList)
+		if strings.Contains(firstExposedReason, "UFW 未启用") {
+			note = fmt.Sprintf("宿主机网络容器，UFW 未启用，本机策略允许任意来源访问端口 %s", portList)
+		}
+		return containerExposureInfo{
+			Exposed: true,
+			Kind:    containerExposureHostNetworkListener,
+			Note:    note,
+		}
+	}
+	if len(uncertainReasons) > 0 {
+		return containerExposureInfo{
+			Exposed: true,
+			Kind:    containerExposureHostNetworkIncomplete,
+			Note:    fmt.Sprintf("宿主机网络容器，无法确认 UFW 是否放行（%s），保守判定为对外开放", strings.Join(uncertainReasons, "；")),
+		}
+	}
+	return containerExposureInfo{
+		Exposed: false,
+		Kind:    containerExposureHostNetworkUFWDenied,
+		Note:    "宿主机网络容器的非回环监听均被 UFW 拒绝",
+	}
 }
 
-func containerPubliclyExposed(c shared.HealthDockerContainer, facts shared.HealthFacts) bool {
-	return evaluateContainerExposure(c, facts).Exposed
+func containerPubliclyExposed(c shared.HealthDockerContainer, facts shared.HealthFacts, server shared.Server) bool {
+	return evaluateContainerExposure(c, facts, server).Exposed
 }
 
 func appendExposureNotes(actual string, hasPublishedPort bool, hostNotes []string) string {
@@ -381,7 +462,7 @@ type appVersionTarget struct {
 	Exposure      containerExposureInfo
 }
 
-func collectAppVersionTargets(facts shared.HealthFacts) []appVersionTarget {
+func collectAppVersionTargets(facts shared.HealthFacts, server shared.Server) []appVersionTarget {
 	if facts.Docker == nil || !facts.Docker.DockerPresent {
 		return nil
 	}
@@ -404,7 +485,7 @@ func collectAppVersionTargets(facts shared.HealthFacts) []appVersionTarget {
 		if name == "" {
 			name = c.ID
 		}
-		exp := evaluateContainerExposure(c, facts)
+		exp := evaluateContainerExposure(c, facts, server)
 		targets = append(targets, appVersionTarget{
 			Product:       prod,
 			DisplayName:   disp,
@@ -444,7 +525,7 @@ func evalAppEOL(facts shared.HealthFacts, ctx healthEvalContext) shared.HealthCh
 		return res
 	}
 
-	targets := collectAppVersionTargets(facts)
+	targets := collectAppVersionTargets(facts, ctx.Server)
 	if len(targets) == 0 {
 		if incomplete := dockerIncompleteAuditReason(facts.Docker, false); incomplete != "" {
 			res.Status = shared.HealthStatusUnknown
@@ -576,7 +657,7 @@ func evalAppPatchBehind(facts shared.HealthFacts, ctx healthEvalContext) shared.
 		return res
 	}
 
-	targets := collectAppVersionTargets(facts)
+	targets := collectAppVersionTargets(facts, ctx.Server)
 	if len(targets) == 0 {
 		if incomplete := dockerIncompleteAuditReason(facts.Docker, false); incomplete != "" {
 			res.Status = shared.HealthStatusUnknown

@@ -29,7 +29,7 @@ func collectImageScanKeysForFacts(facts shared.HealthFacts) []imageScanKey {
 	keys := make([]imageScanKey, 0, len(facts.Docker.Containers))
 	seen := make(map[imageScanKey]bool, len(facts.Docker.Containers))
 	for _, c := range facts.Docker.Containers {
-		t := resolveContainerImageTarget(c, facts)
+		t := resolveContainerImageTarget(c, facts, shared.Server{})
 		if !t.Supported {
 			continue
 		}
@@ -51,7 +51,7 @@ func resolveServerImageContainerScans(facts shared.HealthFacts, ctx healthEvalCo
 	pendingKeys := make(map[imageScanKey]bool)
 
 	for _, c := range facts.Docker.Containers {
-		t := resolveContainerImageTarget(c, facts)
+		t := resolveContainerImageTarget(c, facts, ctx.Server)
 		view := shared.HealthImageContainerScan{
 			ContainerName: t.ContainerName,
 			Image:         t.Image,
@@ -339,6 +339,9 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 				}
 			} else {
 				anyCritPrivate = true
+				if it.Target.Exposure.Note != "" {
+					critHostNotes = append(critHostNotes, it.Target.Exposure.Note)
+				}
 			}
 			vulnItems = append(vulnItems, it)
 		} else if r.HighFixable > 0 {
@@ -489,7 +492,7 @@ func (a *App) enqueueServerContainerImageScans(containers []shared.HealthDockerC
 	seenSupported := make(map[imageScanKey]bool)
 	seenUnsupported := make(map[imageScanKey]bool)
 	for _, c := range containers {
-		t := resolveContainerImageTarget(c, shared.HealthFacts{})
+		t := resolveContainerImageTarget(c, shared.HealthFacts{}, shared.Server{})
 		if !t.Supported {
 			dk, pk := unsupportedScanStorageKey(t)
 			uk := imageScanKey{Digest: dk, Platform: pk}
@@ -552,7 +555,7 @@ func (a *App) reconcileImageScanWriteback(digest, platform string) {
 			continue
 		}
 		for _, c := range rep.Facts.Docker.Containers {
-			t := resolveContainerImageTarget(c, rep.Facts)
+			t := resolveContainerImageTarget(c, rep.Facts, srv)
 			if t.Supported && t.Digest == digest && t.Platform == platform {
 				matchedServerIDs = append(matchedServerIDs, srvID)
 				break
@@ -585,7 +588,7 @@ func (a *App) writebackServerImageChecks(serverID, digest, platform string) {
 	}
 	stillMatches := false
 	for _, c := range rep.Facts.Docker.Containers {
-		t := resolveContainerImageTarget(c, rep.Facts)
+		t := resolveContainerImageTarget(c, rep.Facts, server)
 		if t.Supported && t.Digest == digest && t.Platform == platform {
 			stillMatches = true
 			break

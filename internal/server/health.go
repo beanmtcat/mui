@@ -878,6 +878,7 @@ func (a *App) buildServerHealthReport(server shared.Server) (shared.ServerHealth
 			imageScans, scanErr := a.Store.LoadImageScansByKeys(collectImageScanKeysForFacts(rep.Facts))
 			if scanErr == nil {
 				evalItems, pendingCount := resolveServerImageContainerScans(rep.Facts, healthEvalContext{
+					Server:           server,
 					Now:              now,
 					TrivyConfigured:  true,
 					ImageScanEnabled: true,

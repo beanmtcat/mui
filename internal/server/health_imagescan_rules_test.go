@@ -573,21 +573,21 @@ func TestContainerPubliclyExposed_HostNetworkAndBridge(t *testing.T) {
 					Listeners:        []shared.HealthListenerProcess{{Process: "postgres", Ports: []int{5432}, Owner: shared.ListenerOwnerContainer}},
 				},
 			}
-			if !containerPubliclyExposed(c, facts) {
+			if !containerPubliclyExposed(c, facts, shared.Server{}) {
 				t.Fatalf("expected host-network container with %s listener to be exposed", addr)
 			}
 			iv := evalImageVuln(facts, baseEvalCtx)
 			if iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityHigh {
 				t.Fatalf("image.vuln want fail/high, got %s/%s", iv.Status, iv.Severity)
 			}
-			if !strings.Contains(iv.Actual, "宿主机网络容器，按非回环监听保守判定为对外开放") || strings.Contains(iv.Actual, "绕过 UFW") {
+			if !strings.Contains(iv.Actual, "宿主机网络容器") || !strings.Contains(iv.Actual, "5432") || strings.Contains(iv.Actual, "绕过 UFW") {
 				t.Fatalf("image.vuln unexpected Actual: %q", iv.Actual)
 			}
 			pb := evalAppPatchBehind(facts, baseEvalCtx)
 			if pb.Status != shared.HealthStatusFail || pb.Severity != shared.HealthSeverityMedium {
 				t.Fatalf("app.patch_behind want fail/medium, got %s/%s", pb.Status, pb.Severity)
 			}
-			if !strings.Contains(pb.Actual, "宿主机网络容器，按非回环监听保守判定为对外开放") || strings.Contains(pb.Actual, "绕过 UFW") {
+			if !strings.Contains(pb.Actual, "宿主机网络容器") || !strings.Contains(pb.Actual, "5432") || strings.Contains(pb.Actual, "绕过 UFW") {
 				t.Fatalf("app.patch_behind unexpected Actual: %q", pb.Actual)
 			}
 		})
@@ -620,7 +620,7 @@ func TestContainerPubliclyExposed_HostNetworkAndBridge(t *testing.T) {
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				if containerPubliclyExposed(c, tc.facts) {
+				if containerPubliclyExposed(c, tc.facts, shared.Server{}) {
 					t.Fatalf("expected loopback-only host-network container NOT exposed")
 				}
 				iv := evalImageVuln(tc.facts, baseEvalCtx)
@@ -643,7 +643,7 @@ func TestContainerPubliclyExposed_HostNetworkAndBridge(t *testing.T) {
 			Exposure: &shared.HealthExposureFacts{ListenersChecked: true, ListenersTruncated: true},
 			Apps:     &shared.HealthAppsFacts{ListenersChecked: true},
 		}
-		if !containerPubliclyExposed(c, facts) {
+		if !containerPubliclyExposed(c, facts, shared.Server{}) {
 			t.Fatalf("expected truncated listeners to conservatively mark host-network container exposed")
 		}
 		iv := evalImageVuln(facts, baseEvalCtx)
@@ -676,7 +676,7 @@ func TestContainerPubliclyExposed_HostNetworkAndBridge(t *testing.T) {
 				Listeners:        []shared.HealthListenerProcess{{Process: "postgres", Ports: []int{5432}, Owner: shared.ListenerOwnerContainer}},
 			},
 		}
-		if containerPubliclyExposed(c, facts) {
+		if containerPubliclyExposed(c, facts, shared.Server{}) {
 			t.Fatalf("bridge container without published ports must NOT be exposed")
 		}
 		iv := evalImageVuln(facts, baseEvalCtx)
@@ -686,6 +686,330 @@ func TestContainerPubliclyExposed_HostNetworkAndBridge(t *testing.T) {
 		pb := evalAppPatchBehind(facts, baseEvalCtx)
 		if pb.Status != shared.HealthStatusFail || pb.Severity != shared.HealthSeverityLow {
 			t.Fatalf("app.patch_behind bridge want fail/low, got %s/%s", pb.Status, pb.Severity)
+		}
+	})
+}
+
+func TestHostNetworkContainerExposure_UFWReachability(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	vSnap := buildVersionDataSnapshot(nil, builtinVersionDataFile{
+		GeneratedAt: "2026-12-01",
+		Products: map[string]productVersionData{
+			"nginx": {
+				Product: "nginx",
+				Cycles: []versionCycle{
+					{Cycle: "1.26", Latest: "1.26.9", EOLDate: "2028-04-23"},
+				},
+			},
+		},
+	})
+
+	hostContainer := shared.HealthDockerContainer{
+		ID:          "abcdef1234567890",
+		Name:        "edge",
+		Image:       "nginx:1.26.2",
+		RepoDigests: []string{"nginx@" + testDigestA},
+		ImageOS:     "linux",
+		ImageArch:   "amd64",
+		NetworkMode: "host",
+	}
+
+	makeEvalCtx := func(server shared.Server) healthEvalContext {
+		return healthEvalContext{
+			Server:           server,
+			Now:              now,
+			TrivyConfigured:  true,
+			ImageScanEnabled: true,
+			VersionData:      vSnap,
+			ImageScans: map[imageScanKey]storedImageScan{
+				{Digest: testDigestA, Platform: "linux/amd64"}: {
+					Digest: testDigestA, Platform: "linux/amd64", Status: shared.ImageScanStatusDone, FinishedAt: now,
+					Result: &shared.HealthImageScanResult{CriticalFixable: 1, Total: 1, JavaDBSkipped: true},
+				},
+			},
+		}
+	}
+
+	makeHostFacts := func(lp shared.IDSListenPort, exp *shared.HealthExposureFacts, errs map[string]string) shared.HealthFacts {
+		expCopy := *exp
+		expCopy.ListenersChecked = true
+		expCopy.Listeners = []shared.IDSListenPort{lp}
+		return shared.HealthFacts{
+			Errors: errs,
+			Docker: &shared.HealthDockerFacts{
+				DockerPresent: true,
+				Containers:    []shared.HealthDockerContainer{hostContainer},
+			},
+			Exposure: &expCopy,
+			Apps: &shared.HealthAppsFacts{
+				ListenersChecked: true,
+				Listeners: []shared.HealthListenerProcess{
+					{Process: "nginx", Ports: []int{lp.Port}, Owner: shared.ListenerOwnerContainer},
+				},
+			},
+		}
+	}
+
+	// 1. Host-network container on 0.0.0.0:8080, UFW active + default deny + no allow for 8080
+	//    -> NOT exposed; image.vuln=medium, app.patch_behind=low, Actual contains "均被 UFW 拒绝".
+	t.Run("ufw_active_default_deny_blocks_8080", func(t *testing.T) {
+		srv := shared.Server{FirewallMode: "ufw"}
+		facts := makeHostFacts(
+			shared.IDSListenPort{Proto: "tcp", Address: "0.0.0.0", Port: 8080, Process: "nginx", PID: 101},
+			&shared.HealthExposureFacts{
+				UFWInstalled:       true,
+				UFWStatus:          "active",
+				UFWDefaultIncoming: "deny",
+				UFWRules: []shared.HealthUFWRule{
+					{RuleNumber: 1, To: "22/tcp", PortFrom: 22, PortTo: 22, Protos: []string{"tcp"}, Action: "ALLOW", Direction: "IN", From: "Anywhere"},
+				},
+			},
+			nil,
+		)
+		exp := evaluateContainerExposure(hostContainer, facts, srv)
+		if exp.Exposed {
+			t.Fatalf("expected host container blocked by UFW to NOT be exposed, got %+v", exp)
+		}
+		if !strings.Contains(exp.Note, "均被 UFW 拒绝") {
+			t.Fatalf("expected UFW-denied note, got %q", exp.Note)
+		}
+		ctx := makeEvalCtx(srv)
+		iv := evalImageVuln(facts, ctx)
+		if iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityMedium {
+			t.Fatalf("image.vuln want fail/medium, got %s/%s", iv.Status, iv.Severity)
+		}
+		if !strings.Contains(iv.Actual, "均被 UFW 拒绝") || strings.Contains(iv.Actual, "绕过 UFW") {
+			t.Fatalf("image.vuln unexpected Actual: %q", iv.Actual)
+		}
+		pb := evalAppPatchBehind(facts, ctx)
+		if pb.Status != shared.HealthStatusFail || pb.Severity != shared.HealthSeverityLow {
+			t.Fatalf("app.patch_behind want fail/low, got %s/%s", pb.Status, pb.Severity)
+		}
+		if !strings.Contains(pb.Actual, "均被 UFW 拒绝") || strings.Contains(pb.Actual, "绕过 UFW") {
+			t.Fatalf("app.patch_behind unexpected Actual: %q", pb.Actual)
+		}
+	})
+
+	// 2. Same setup + 8080/tcp ALLOW IN Anywhere -> exposed; image.vuln=high, app.patch_behind=medium.
+	t.Run("ufw_active_allows_8080_anywhere", func(t *testing.T) {
+		srv := shared.Server{FirewallMode: "ufw"}
+		facts := makeHostFacts(
+			shared.IDSListenPort{Proto: "tcp", Address: "0.0.0.0", Port: 8080, Process: "nginx", PID: 101},
+			&shared.HealthExposureFacts{
+				UFWInstalled:       true,
+				UFWStatus:          "active",
+				UFWDefaultIncoming: "deny",
+				UFWRules: []shared.HealthUFWRule{
+					{RuleNumber: 1, To: "8080/tcp", PortFrom: 8080, PortTo: 8080, Protos: []string{"tcp"}, Action: "ALLOW", Direction: "IN", From: "Anywhere"},
+				},
+			},
+			nil,
+		)
+		exp := evaluateContainerExposure(hostContainer, facts, srv)
+		if !exp.Exposed {
+			t.Fatalf("expected UFW-allowed host container to be exposed, got %+v", exp)
+		}
+		if exp.Note != "宿主机网络容器，UFW 允许任意来源访问端口 8080" {
+			t.Fatalf("unexpected note: %q", exp.Note)
+		}
+		ctx := makeEvalCtx(srv)
+		iv := evalImageVuln(facts, ctx)
+		if iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityHigh {
+			t.Fatalf("image.vuln want fail/high, got %s/%s", iv.Status, iv.Severity)
+		}
+		if !strings.Contains(iv.Actual, "UFW 允许任意来源访问端口 8080") || strings.Contains(iv.Actual, "绕过 UFW") {
+			t.Fatalf("image.vuln unexpected Actual: %q", iv.Actual)
+		}
+		pb := evalAppPatchBehind(facts, ctx)
+		if pb.Status != shared.HealthStatusFail || pb.Severity != shared.HealthSeverityMedium {
+			t.Fatalf("app.patch_behind want fail/medium, got %s/%s", pb.Status, pb.Severity)
+		}
+		if !strings.Contains(pb.Actual, "UFW 允许任意来源访问端口 8080") || strings.Contains(pb.Actual, "绕过 UFW") {
+			t.Fatalf("app.patch_behind unexpected Actual: %q", pb.Actual)
+		}
+	})
+
+	// 3. UFW inactive + auto firewall mode -> exposed; image.vuln=high, app.patch_behind=medium.
+	t.Run("ufw_inactive_auto_firewall", func(t *testing.T) {
+		srv := shared.Server{FirewallMode: "ufw"}
+		facts := makeHostFacts(
+			shared.IDSListenPort{Proto: "tcp", Address: "0.0.0.0", Port: 8080, Process: "nginx", PID: 101},
+			&shared.HealthExposureFacts{
+				UFWInstalled: true,
+				UFWStatus:    "inactive",
+			},
+			nil,
+		)
+		exp := evaluateContainerExposure(hostContainer, facts, srv)
+		if !exp.Exposed {
+			t.Fatalf("expected inactive UFW in auto mode to mark host container exposed, got %+v", exp)
+		}
+		ctx := makeEvalCtx(srv)
+		if iv := evalImageVuln(facts, ctx); iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityHigh {
+			t.Fatalf("image.vuln want fail/high, got %s/%s", iv.Status, iv.Severity)
+		}
+		if pb := evalAppPatchBehind(facts, ctx); pb.Status != shared.HealthStatusFail || pb.Severity != shared.HealthSeverityMedium {
+			t.Fatalf("app.patch_behind want fail/medium, got %s/%s", pb.Status, pb.Severity)
+		}
+	})
+
+	// 4. UFW inactive + manual firewall mode -> uncertain, conservatively exposed; Note contains "无法确认".
+	t.Run("ufw_inactive_manual_firewall", func(t *testing.T) {
+		srv := shared.Server{FirewallMode: "manual"}
+		facts := makeHostFacts(
+			shared.IDSListenPort{Proto: "tcp", Address: "0.0.0.0", Port: 8080, Process: "nginx", PID: 101},
+			&shared.HealthExposureFacts{
+				UFWInstalled: false,
+				UFWStatus:    "inactive",
+			},
+			nil,
+		)
+		exp := evaluateContainerExposure(hostContainer, facts, srv)
+		if !exp.Exposed {
+			t.Fatalf("expected manual firewall with inactive UFW to conservatively mark host container exposed, got %+v", exp)
+		}
+		if !strings.Contains(exp.Note, "无法确认") {
+			t.Fatalf("expected uncertain note containing 无法确认, got %q", exp.Note)
+		}
+		ctx := makeEvalCtx(srv)
+		iv := evalImageVuln(facts, ctx)
+		if iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityHigh {
+			t.Fatalf("image.vuln want fail/high, got %s/%s", iv.Status, iv.Severity)
+		}
+		if !strings.Contains(iv.Actual, "无法确认") || strings.Contains(iv.Actual, "绕过 UFW") {
+			t.Fatalf("image.vuln unexpected Actual: %q", iv.Actual)
+		}
+		pb := evalAppPatchBehind(facts, ctx)
+		if pb.Status != shared.HealthStatusFail || pb.Severity != shared.HealthSeverityMedium {
+			t.Fatalf("app.patch_behind want fail/medium, got %s/%s", pb.Status, pb.Severity)
+		}
+		if !strings.Contains(pb.Actual, "无法确认") || strings.Contains(pb.Actual, "绕过 UFW") {
+			t.Fatalf("app.patch_behind unexpected Actual: %q", pb.Actual)
+		}
+	})
+
+	// 5. facts.Errors["ufw"] non-empty -> conservatively exposed; Note contains "无法确认".
+	t.Run("ufw_collection_error", func(t *testing.T) {
+		srv := shared.Server{FirewallMode: "ufw"}
+		facts := makeHostFacts(
+			shared.IDSListenPort{Proto: "tcp", Address: "0.0.0.0", Port: 8080, Process: "nginx", PID: 101},
+			&shared.HealthExposureFacts{
+				UFWInstalled:       true,
+				UFWStatus:          "active",
+				UFWDefaultIncoming: "deny",
+			},
+			map[string]string{"ufw": "ufw status permission denied"},
+		)
+		exp := evaluateContainerExposure(hostContainer, facts, srv)
+		if !exp.Exposed || !strings.Contains(exp.Note, "无法确认") {
+			t.Fatalf("expected UFW error to conservatively expose with 无法确认 note, got %+v", exp)
+		}
+		ctx := makeEvalCtx(srv)
+		if iv := evalImageVuln(facts, ctx); iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityHigh || !strings.Contains(iv.Actual, "无法确认") {
+			t.Fatalf("image.vuln want fail/high with 无法确认, got %s/%s actual=%q", iv.Status, iv.Severity, iv.Actual)
+		}
+		if pb := evalAppPatchBehind(facts, ctx); pb.Status != shared.HealthStatusFail || pb.Severity != shared.HealthSeverityMedium || !strings.Contains(pb.Actual, "无法确认") {
+			t.Fatalf("app.patch_behind want fail/medium with 无法确认, got %s/%s actual=%q", pb.Status, pb.Severity, pb.Actual)
+		}
+	})
+
+	// 6. UFW rules truncated and candidate port did not match any rule -> conservatively exposed.
+	t.Run("ufw_rules_truncated_unmatched_port", func(t *testing.T) {
+		srv := shared.Server{FirewallMode: "ufw"}
+		facts := makeHostFacts(
+			shared.IDSListenPort{Proto: "tcp", Address: "0.0.0.0", Port: 8080, Process: "nginx", PID: 101},
+			&shared.HealthExposureFacts{
+				UFWInstalled:       true,
+				UFWStatus:          "active",
+				UFWDefaultIncoming: "deny",
+				UFWRulesTruncated:  true,
+				UFWRules: []shared.HealthUFWRule{
+					{RuleNumber: 1, To: "22/tcp", PortFrom: 22, PortTo: 22, Protos: []string{"tcp"}, Action: "ALLOW", Direction: "IN", From: "Anywhere"},
+				},
+			},
+			nil,
+		)
+		exp := evaluateContainerExposure(hostContainer, facts, srv)
+		if !exp.Exposed || !strings.Contains(exp.Note, "无法确认") {
+			t.Fatalf("expected truncated UFW rules to conservatively expose with 无法确认 note, got %+v", exp)
+		}
+		ctx := makeEvalCtx(srv)
+		if iv := evalImageVuln(facts, ctx); iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityHigh || !strings.Contains(iv.Actual, "无法确认") {
+			t.Fatalf("image.vuln want fail/high with 无法确认, got %s/%s actual=%q", iv.Status, iv.Severity, iv.Actual)
+		}
+		if pb := evalAppPatchBehind(facts, ctx); pb.Status != shared.HealthStatusFail || pb.Severity != shared.HealthSeverityMedium || !strings.Contains(pb.Actual, "无法确认") {
+			t.Fatalf("app.patch_behind want fail/medium with 无法确认, got %s/%s actual=%q", pb.Status, pb.Severity, pb.Actual)
+		}
+	})
+
+	// 7. IPv6 listener [::]:8080 with IPv4-only allow rule -> matches ufwAnalyzeAnySource
+	//    address-family rules and agrees exactly with evalNetRiskyService on the same listener.
+	t.Run("ipv6_listener_with_ipv4_only_allow_rule_matches_risky_service", func(t *testing.T) {
+		srv := shared.Server{FirewallMode: "ufw"}
+		v6Listener := shared.IDSListenPort{Proto: "tcp6", Address: "::", Port: 8080, Process: "nginx", PID: 101}
+		factsV4RuleOnly := makeHostFacts(
+			v6Listener,
+			&shared.HealthExposureFacts{
+				UFWInstalled:       true,
+				UFWStatus:          "active",
+				UFWDefaultIncoming: "deny",
+				UFWRules: []shared.HealthUFWRule{
+					{RuleNumber: 1, To: "8080/tcp", PortFrom: 8080, PortTo: 8080, Protos: []string{"tcp"}, Action: "ALLOW", Direction: "IN", From: "Anywhere", V6: false},
+				},
+			},
+			nil,
+		)
+
+		// Compare with net.risky_service on the exact same listener and UFW ruleset.
+		riskyCtx := healthEvalContext{
+			Server: srv,
+			RiskyServicePorts: map[int]riskyServiceSpec{
+				8080: {Name: "HTTP-Alt", Severity: shared.HealthSeverityHigh},
+			},
+		}
+		riskyRes := evalNetRiskyService(factsV4RuleOnly, riskyCtx)
+		riskyExposed := riskyRes.Status == shared.HealthStatusFail
+		exp := evaluateContainerExposure(hostContainer, factsV4RuleOnly, srv)
+		if exp.Exposed != riskyExposed {
+			t.Fatalf("exposure mismatch with net.risky_service: container.Exposed=%v, risky.Status=%s", exp.Exposed, riskyRes.Status)
+		}
+		if exp.Exposed {
+			t.Fatalf("expected [::]:8080 with IPv4-only allow rule to NOT be exposed, got %+v", exp)
+		}
+		if !strings.Contains(exp.Note, "均被 UFW 拒绝") {
+			t.Fatalf("expected UFW-denied note for [::]:8080, got %q", exp.Note)
+		}
+		ctx := makeEvalCtx(srv)
+		if iv := evalImageVuln(factsV4RuleOnly, ctx); iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityMedium || !strings.Contains(iv.Actual, "均被 UFW 拒绝") {
+			t.Fatalf("image.vuln want fail/medium with 均被 UFW 拒绝, got %s/%s actual=%q", iv.Status, iv.Severity, iv.Actual)
+		}
+		if pb := evalAppPatchBehind(factsV4RuleOnly, ctx); pb.Status != shared.HealthStatusFail || pb.Severity != shared.HealthSeverityLow || !strings.Contains(pb.Actual, "均被 UFW 拒绝") {
+			t.Fatalf("app.patch_behind want fail/low with 均被 UFW 拒绝, got %s/%s actual=%q", pb.Status, pb.Severity, pb.Actual)
+		}
+
+		// Control case: adding IPv6 allow rule exposes BOTH net.risky_service and host-network container.
+		factsV6Rule := makeHostFacts(
+			v6Listener,
+			&shared.HealthExposureFacts{
+				UFWInstalled:       true,
+				UFWStatus:          "active",
+				UFWDefaultIncoming: "deny",
+				UFWRules: []shared.HealthUFWRule{
+					{RuleNumber: 1, To: "8080/tcp (v6)", PortFrom: 8080, PortTo: 8080, Protos: []string{"tcp"}, Action: "ALLOW", Direction: "IN", From: "Anywhere (v6)", V6: true},
+				},
+			},
+			nil,
+		)
+		riskyV6 := evalNetRiskyService(factsV6Rule, riskyCtx)
+		expV6 := evaluateContainerExposure(hostContainer, factsV6Rule, srv)
+		if expV6.Exposed != (riskyV6.Status == shared.HealthStatusFail) || !expV6.Exposed {
+			t.Fatalf("control v6 allow mismatch: container=%+v, risky=%s", expV6, riskyV6.Status)
+		}
+		if iv := evalImageVuln(factsV6Rule, ctx); iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityHigh {
+			t.Fatalf("image.vuln v6 control want fail/high, got %s/%s", iv.Status, iv.Severity)
+		}
+		if pb := evalAppPatchBehind(factsV6Rule, ctx); pb.Status != shared.HealthStatusFail || pb.Severity != shared.HealthSeverityMedium {
+			t.Fatalf("app.patch_behind v6 control want fail/medium, got %s/%s", pb.Status, pb.Severity)
 		}
 	})
 }
