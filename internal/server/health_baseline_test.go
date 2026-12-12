@@ -68,10 +68,10 @@ func TestHealthBaselineConfirmationAndPruning(t *testing.T) {
 
 	// Reject arbitrary values not present in the latest report or already in baseline.
 	for _, bad := range []map[string]any{
-		{"kind": "ssh_key", "values": []string{"root:SHA256:NonExistentKey"}},
-		{"kind": "ssh_key", "values": []string{"root:SHA256:KeyA111"}}, // already in baseline
-		{"kind": "login_user", "values": []string{"ghost"}},
-		{"kind": "login_user", "values": []string{"ubuntu"}}, // already in baseline
+		{"kind": "ssh_key", "values": []string{"root:SHA256:NonExistentKey"}, "reportVersion": rep.ReportVersion},
+		{"kind": "ssh_key", "values": []string{"root:SHA256:KeyA111"}, "reportVersion": rep.ReportVersion}, // already in baseline
+		{"kind": "login_user", "values": []string{"ghost"}, "reportVersion": rep.ReportVersion},
+		{"kind": "login_user", "values": []string{"ubuntu"}, "reportVersion": rep.ReportVersion}, // already in baseline
 	} {
 		if code, resp := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/baseline", bad); code != 400 {
 			t.Fatalf("invalid baseline value %+v: want 400, got %d %s", bad, code, resp)
@@ -82,8 +82,9 @@ func TestHealthBaselineConfirmationAndPruning(t *testing.T) {
 	now3 := now2.Add(3 * time.Minute)
 	p.app.healthNow = func() time.Time { return now3 }
 	code, body = healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/baseline", map[string]any{
-		"kind":   "ssh_key",
-		"values": []string{"root:SHA256:KeyC333"},
+		"kind":          "ssh_key",
+		"values":        []string{"root:SHA256:KeyC333"},
+		"reportVersion": rep.ReportVersion,
 	})
 	if code != 200 {
 		t.Fatalf("add ssh_key baseline: %d %s", code, body)
@@ -152,8 +153,9 @@ func TestHealthBaselineConfirmationAndPruning(t *testing.T) {
 
 	// Accept KeyD444 while audit is incomplete -> allowed, yet ssh.keys still fails at medium.
 	code, body = healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/baseline", map[string]any{
-		"kind":   "ssh_key",
-		"values": []string{"root:SHA256:KeyD444"},
+		"kind":          "ssh_key",
+		"values":        []string{"root:SHA256:KeyD444"},
+		"reportVersion": latestHealthReportVersion(t, p, srv.ID),
 	})
 	if code != 200 {
 		t.Fatalf("accept key during incomplete audit: %d %s", code, body)

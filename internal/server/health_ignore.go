@@ -212,9 +212,10 @@ func (a *App) serverHealthIgnoreAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		CheckID string `json:"checkId"`
-		Reason  string `json:"reason"`
-		Days    *int   `json:"days"`
+		CheckID       string `json:"checkId"`
+		Reason        string `json:"reason"`
+		Days          *int   `json:"days"`
+		ReportVersion string `json:"reportVersion"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -246,6 +247,11 @@ func (a *App) serverHealthIgnoreAdd(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 400, "忽略天数仅支持 7、30、90、180 或 365 天")
 		return
 	}
+	reqVersion := strings.TrimSpace(in.ReportVersion)
+	if reqVersion == "" {
+		errorJSON(w, 400, "缺少体检报告版本标识，请刷新页面后重试")
+		return
+	}
 
 	unlock := a.lockServer(id)
 	server, err = a.Store.Server(id)
@@ -260,7 +266,12 @@ func (a *App) serverHealthIgnoreAdd(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 500, err.Error())
 		return
 	}
-	if rep != nil && isHealthReportStaleAfterReenroll(server, rep.EnrollGeneration) {
+	if rep == nil {
+		unlock()
+		errorJSON(w, 400, "尚无体检报告，无法忽略检查项")
+		return
+	}
+	if isHealthReportStaleAfterReenroll(server, rep.EnrollGeneration) {
 		unlock()
 		errorJSON(w, http.StatusConflict, "服务器已重新接入，当前为重接入前的历史体检报告，请重新体检后再操作")
 		return
@@ -269,6 +280,11 @@ func (a *App) serverHealthIgnoreAdd(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		unlock()
 		errorJSON(w, 500, err.Error())
+		return
+	}
+	if reqVersion != computeHealthReportVersion(rep, checks) {
+		unlock()
+		errorJSON(w, http.StatusConflict, "体检报告已更新，请刷新并重新核对告警内容后再决定是否忽略")
 		return
 	}
 	var target *shared.HealthCheckResult

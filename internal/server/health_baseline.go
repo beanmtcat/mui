@@ -164,9 +164,20 @@ func (a *App) serverHealthBaselineAdd(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusConflict, "服务器已重新接入，当前展示为重接入前的历史体检报告，请先执行一次新的体检")
 		return
 	}
-	currentVersion := computeHealthReportVersion(rep.ScannedAt, rep.Facts)
 	reqVersion := strings.TrimSpace(in.ReportVersion)
-	if reqVersion != "" && reqVersion != currentVersion {
+	if reqVersion == "" {
+		unlock()
+		errorJSON(w, 400, "缺少体检报告版本标识，请刷新页面后重试")
+		return
+	}
+	checks, err := a.Store.LoadHealthResults(id)
+	if err != nil {
+		unlock()
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	currentVersion := computeHealthReportVersion(rep, checks)
+	if reqVersion != currentVersion {
 		unlock()
 		errorJSON(w, http.StatusConflict, "体检报告已更新，请刷新页面并重新核对后再加入基线")
 		return

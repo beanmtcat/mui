@@ -29,11 +29,28 @@ type storedHealthReport struct {
 	EnrollGeneration int64
 }
 
-func computeHealthReportVersion(scannedAt time.Time, facts shared.HealthFacts) string {
+func computeHealthReportVersion(rep *storedHealthReport, checks []shared.HealthCheckResult) string {
+	if rep == nil {
+		return ""
+	}
 	h := sha256.New()
-	_, _ = h.Write([]byte(strconv.FormatInt(scannedAt.UTC().UnixMilli(), 10)))
+	_, _ = h.Write([]byte(strconv.FormatInt(rep.EnrollGeneration, 10)))
 	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(Marshal(facts)))
+	_, _ = h.Write([]byte(strconv.FormatInt(rep.ScannedAt.UTC().UnixMilli(), 10)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(Marshal(rep.Facts)))
+	for _, c := range checks {
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(c.ID))
+		_, _ = h.Write([]byte{1})
+		_, _ = h.Write([]byte(c.Status))
+		_, _ = h.Write([]byte{1})
+		_, _ = h.Write([]byte(c.Severity))
+		_, _ = h.Write([]byte{1})
+		_, _ = h.Write([]byte(c.Summary))
+		_, _ = h.Write([]byte{1})
+		_, _ = h.Write([]byte(c.Actual))
+	}
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
@@ -737,12 +754,14 @@ func (a *App) buildServerHealthReport(server shared.Server) (shared.ServerHealth
 					var allUpdates []shared.HealthPackageUpdate
 					totalUpdates := 0
 					updatesTruncated := true
+					simOutputTruncated := false
 					if rep.Facts.Patches != nil {
 						allUpdates = rep.Facts.Patches.Updates
 						totalUpdates = rep.Facts.Patches.TotalUpdates
 						updatesTruncated = rep.Facts.Patches.UpdatesTruncated
+						simOutputTruncated = rep.Facts.Patches.SimulateOutputTruncated
 					}
-					rem, sshWarn := buildPatchSecurityRemediation(checks[i].Packages, total, allUpdates, totalUpdates, updatesTruncated)
+					rem, sshWarn := buildPatchSecurityRemediation(checks[i].Packages, total, allUpdates, totalUpdates, updatesTruncated, simOutputTruncated)
 					checks[i].Remediation = rem
 					if sshWarn {
 						checks[i].SSHWarning = true
@@ -809,7 +828,7 @@ func (a *App) buildServerHealthReport(server shared.Server) (shared.ServerHealth
 	out.OSFamily = rep.Facts.OSFamily
 	out.OSPretty = rep.Facts.OSPretty
 	out.Errors = rep.Errors
-	out.ReportVersion = computeHealthReportVersion(rep.ScannedAt, rep.Facts)
+	out.ReportVersion = computeHealthReportVersion(rep, checks)
 	out.SoftwareVersions = buildServerSoftwareVersions(server, &rep.Facts, a.releaseVersion, snap, now)
 	out.VersionDataStale, out.VersionDataUpdatedAt = snap.stalenessForProducts(consultedVersionProducts(server, &rep.Facts), now)
 	if isHealthReportStaleAfterReenroll(server, rep.EnrollGeneration) {
@@ -1248,6 +1267,18 @@ func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
 		if len(f.Exposure.UFWRules) > 300 {
 			f.Exposure.UFWRules = f.Exposure.UFWRules[:300]
 			f.Exposure.UFWRulesTruncated = true
+		}
+		for i := range f.Exposure.UFWRules {
+			f.Exposure.UFWRules[i].To = shared.SanitizeHealthField(f.Exposure.UFWRules[i].To, 96)
+			f.Exposure.UFWRules[i].ToAddr = shared.SanitizeHealthField(f.Exposure.UFWRules[i].ToAddr, 64)
+			f.Exposure.UFWRules[i].From = shared.SanitizeHealthField(f.Exposure.UFWRules[i].From, 96)
+			f.Exposure.UFWRules[i].App = shared.SanitizeHealthField(f.Exposure.UFWRules[i].App, 64)
+			if f.Exposure.UFWRules[i].RuleNumber < 0 {
+				f.Exposure.UFWRules[i].RuleNumber = 0
+			}
+		}
+		if f.Exposure.UFWUnparsedRules < 0 {
+			f.Exposure.UFWUnparsedRules = 0
 		}
 		if len(f.Exposure.Listeners) > 256 {
 			f.Exposure.Listeners = f.Exposure.Listeners[:256]

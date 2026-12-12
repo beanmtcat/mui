@@ -191,7 +191,13 @@ type BaselineModalState = {
   kind: "ssh_key" | "login_user";
   all: boolean;
   reportVersion?: string;
+  incompleteNote?: string;
   items: { value: string; label: string; detail?: string }[];
+};
+
+type IgnoreModalState = {
+  check: HealthCheckResult;
+  reportVersion?: string;
 };
 
 function SSHKeysBlock({
@@ -486,6 +492,12 @@ function BaselineConfirmModal({
           <div className="healthBaselineWarn" role="alert">
             加入后这些{isKey ? "公钥" : "账户"}不再提醒。如果不是你添加的，说明服务器可能已被入侵，不要加入。
           </div>
+          {state.incompleteNote && (
+            <div className="healthNoticeBox" role="note">
+              <strong>采集范围不完整提示：</strong>
+              <span>{state.incompleteNote}</span>
+            </div>
+          )}
           {error && <div className="healthErrorBanner" role="alert">{error}</div>}
           <div className="healthBaselineSection">
             <span className="healthFieldLabel">即将加入基线（共 {state.items.length} 项）</span>
@@ -662,7 +674,7 @@ export default function ServerHealthTab({
   const [triggering, setTriggering] = useState(false);
   const [upgrading, setUpgrading] = useState(false);
   const [mutating, setMutating] = useState(false);
-  const [ignoreTarget, setIgnoreTarget] = useState<HealthCheckResult | null>(null);
+  const [ignoreTarget, setIgnoreTarget] = useState<IgnoreModalState | null>(null);
   const [ignoreError, setIgnoreError] = useState("");
   const [baselineModal, setBaselineModal] = useState<BaselineModalState | null>(null);
   const [baselineError, setBaselineError] = useState("");
@@ -760,14 +772,23 @@ export default function ServerHealthTab({
       const next = await mutation<ServerHealthReport>(
         `/api/servers/${encodeURIComponent(serverId)}/health/ignores`,
         "POST",
-        { checkId: ignoreTarget.id, reason, days },
+        {
+          checkId: ignoreTarget.check.id,
+          reason,
+          days,
+          reportVersion: ignoreTarget.reportVersion || "",
+        },
       );
       setReport(next);
       setIgnoreTarget(null);
-      setNotice(`已忽略「${ignoreTarget.title}」（${days} 天）`);
+      setNotice(`已忽略「${ignoreTarget.check.title}」（${days} 天）`);
       void reloadHealth();
     } catch (e) {
-      setIgnoreError((e as Error).message.replace(/^\/api\/[^\s:]+:\s*/, ""));
+      const msg = (e as Error).message.replace(/^\/api\/[^\s:]+:\s*/, "");
+      setIgnoreError(msg);
+      if (msg.includes("已更新") || msg.includes("重新接入")) {
+        void load(true);
+      }
     } finally {
       setMutating(false);
     }
@@ -791,12 +812,19 @@ export default function ServerHealthTab({
     }
   };
 
-  const openSSHKeyBaseline = (items: HealthSSHKeyFinding[], all: boolean) => {
+  const openSSHKeyBaseline = (check: HealthCheckResult, items: HealthSSHKeyFinding[], all: boolean) => {
     setBaselineError("");
+    let incompleteNote = "";
+    const hasIncompleteFiles = (check.sshKeyIncompleteFiles && check.sshKeyIncompleteFiles.length > 0) || !!check.sshKeysTruncated;
+    const hasConfigGap = !!check.actual && (check.actual.includes("root 生效") || check.actual.includes("sshd -T") || check.actual.includes("超过读取上限"));
+    if (hasIncompleteFiles || hasConfigGap) {
+      incompleteNote = "当前授权公钥审计覆盖不完整（存在截断、读取受限或 SSH 配置读取失败）；本次仅会将下方已审计到的公钥加入基线，完整审计前该检查项不会判定为通过。";
+    }
     setBaselineModal({
       kind: "ssh_key",
       all,
       reportVersion: report?.reportVersion,
+      incompleteNote: incompleteNote || undefined,
       items: items.map((k) => ({
         value: sshKeyBaselineVal(k),
         label: sshKeyBaselineVal(k),
@@ -805,12 +833,16 @@ export default function ServerHealthTab({
     });
   };
 
-  const openLoginUserBaseline = (users: HealthLoginUserFinding[], all: boolean) => {
+  const openLoginUserBaseline = (check: HealthCheckResult, users: HealthLoginUserFinding[], all: boolean) => {
     setBaselineError("");
+    const incompleteNote = check.actual && check.actual.includes("截断")
+      ? "当前 /etc/passwd 采集超过读取上限，本次仅会将下方已展示的账户加入基线。"
+      : undefined;
     setBaselineModal({
       kind: "login_user",
       all,
       reportVersion: report?.reportVersion,
+      incompleteNote,
       items: users.map((u) => ({
         value: u.name,
         label: u.name,
@@ -827,12 +859,10 @@ export default function ServerHealthTab({
       const body: Record<string, unknown> = {
         kind: baselineModal.kind,
         values: baselineModal.items.map((i) => i.value),
+        reportVersion: baselineModal.reportVersion || "",
       };
       if (baselineModal.all) {
         body.all = true;
-      }
-      if (baselineModal.reportVersion) {
-        body.reportVersion = baselineModal.reportVersion;
       }
       const next = await mutation<ServerHealthReport>(
         `/api/servers/${encodeURIComponent(serverId)}/health/baseline`,
@@ -844,7 +874,11 @@ export default function ServerHealthTab({
       setNotice(`已加入${baselineModal.kind === "ssh_key" ? "公钥" : "账户"}基线（共 ${baselineModal.items.length} 项）`);
       void reloadHealth();
     } catch (e) {
-      setBaselineError((e as Error).message.replace(/^\/api\/[^\s:]+:\s*/, ""));
+      const msg = (e as Error).message.replace(/^\/api\/[^\s:]+:\s*/, "");
+      setBaselineError(msg);
+      if (msg.includes("已更新") || msg.includes("重新接入")) {
+        void load(true);
+      }
     } finally {
       setMutating(false);
     }
@@ -1032,7 +1066,7 @@ export default function ServerHealthTab({
                                   disabled={mutating}
                                   onClick={() => {
                                     setIgnoreError("");
-                                    setIgnoreTarget(check);
+                                    setIgnoreTarget({ check, reportVersion: report.reportVersion });
                                   }}
                                 >
                                   {check.ignorePausedByReenroll ? "重新忽略" : "忽略"}
@@ -1091,16 +1125,16 @@ export default function ServerHealthTab({
                             <SSHKeysBlock
                               keys={check.sshKeys}
                               busy={mutating || !!report.staleAfterReenroll}
-                              onAddOne={(item) => openSSHKeyBaseline([item], false)}
-                              onAddAll={(items) => openSSHKeyBaseline(items, true)}
+                              onAddOne={(item) => openSSHKeyBaseline(check, [item], false)}
+                              onAddAll={(items) => openSSHKeyBaseline(check, items, true)}
                             />
                           )}
                           {check.newLoginUsers && check.newLoginUsers.length > 0 && (
                             <NewLoginUsersBlock
                               users={check.newLoginUsers}
                               busy={mutating || !!report.staleAfterReenroll}
-                              onAddOne={(u) => openLoginUserBaseline([u], false)}
-                              onAddAll={(users) => openLoginUserBaseline(users, true)}
+                              onAddOne={(u) => openLoginUserBaseline(check, [u], false)}
+                              onAddAll={(users) => openLoginUserBaseline(check, users, true)}
                             />
                           )}
                           {((check.sshKeyIncompleteFiles && check.sshKeyIncompleteFiles.length > 0) || check.sshKeysTruncated) && (
@@ -1351,7 +1385,7 @@ export default function ServerHealthTab({
       )}
       {ignoreTarget && (
         <IgnoreCheckModal
-          check={ignoreTarget}
+          check={ignoreTarget.check}
           busy={mutating}
           error={ignoreError}
           onCancel={() => setIgnoreTarget(null)}

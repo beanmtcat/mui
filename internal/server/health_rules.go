@@ -1141,6 +1141,14 @@ func evalNetRiskyService(facts shared.HealthFacts, ctx healthEvalContext) shared
 					if facts.Exposure.UFWRulesTruncated && len(hostExposed) < len(hostRisky) {
 						coverageLimits = append(coverageLimits, fmt.Sprintf("UFW 规则超过采集上限（仅保留前 %d 条），未命中规则的端口无法确认完整规则顺序", len(facts.Exposure.UFWRules)))
 					}
+					if facts.Exposure.UFWUnparsedRules > 0 {
+						coverageLimits = append(coverageLimits, fmt.Sprintf("UFW 包含 %d 条未能解析的入站规则，覆盖可能不完整", facts.Exposure.UFWUnparsedRules))
+					}
+					if len(hostExposed) < len(hostRisky) {
+						if unknownApps := collectUnresolvedUFWAppRules(hostRisky, facts.Exposure.UFWRules); len(unknownApps) > 0 {
+							coverageLimits = append(coverageLimits, "UFW 包含未知端口映射的应用规则（"+strings.Join(unknownApps, "、")+"），覆盖可能不完整")
+						}
+					}
 				}
 			}
 		}
@@ -1225,11 +1233,11 @@ func buildRiskyServiceFail(exposed []riskyExposureFinding, coverageLimits []stri
 	summaryPrefix := "发现"
 	switch {
 	case hasHost && hasDocker:
-		summaryPrefix = "发现宿主机及 Docker 容器共"
+		summaryPrefix = "发现可能对外开放的宿主机及 Docker 高危服务共"
 	case hasDocker:
 		summaryPrefix = "发现可能对外开放的高危 Docker 映射共"
 	default:
-		summaryPrefix = "发现公网可访问的高危服务共"
+		summaryPrefix = "发现可能对外开放的高危服务共"
 	}
 	summary := fmt.Sprintf("%s %d 项：%s", summaryPrefix, len(exposed), strings.Join(names, "、"))
 	actual := strings.Join(details, "；")
@@ -1398,12 +1406,12 @@ func ufwAnalyzeAnySource(lp shared.IDSListenPort, defaultIncoming string, rules 
 	checkV4, checkV6 := listenerFamilies(lp)
 	var matched []string
 	if checkV4 {
-		if ok, desc := ufwFamilyAnalyzeAny(lp.Port, false, defaultIncoming, rules); ok {
+		if ok, desc := ufwFamilyAnalyzeAnyForListener(lp, false, defaultIncoming, rules); ok {
 			matched = append(matched, desc)
 		}
 	}
 	if checkV6 {
-		if ok, desc := ufwFamilyAnalyzeAny(lp.Port, true, defaultIncoming, rules); ok {
+		if ok, desc := ufwFamilyAnalyzeAnyForListener(lp, true, defaultIncoming, rules); ok {
 			matched = append(matched, desc)
 		}
 	}
@@ -1441,11 +1449,60 @@ func listenerAddressFamilies(addr string) (v4, v6 bool) {
 }
 
 func ufwFamilyAllowsAny(port int, v6 bool, defaultIncoming string, rules []shared.HealthUFWRule) bool {
-	ok, _ := ufwFamilyAnalyzeAny(port, v6, defaultIncoming, rules)
+	addr := "0.0.0.0"
+	if v6 {
+		addr = "::"
+	}
+	ok, _ := ufwFamilyAnalyzeAnyForListener(shared.IDSListenPort{Port: port, Address: addr}, v6, defaultIncoming, rules)
 	return ok
 }
 
-func ufwFamilyAnalyzeAny(port int, v6 bool, defaultIncoming string, rules []shared.HealthUFWRule) (bool, string) {
+// ufwRuleMatchesListenerDest reports whether rule r's optional destination IP/CIDR
+// (r.ToAddr) can match traffic delivered to listener lp, and whether a DENY/REJECT
+// on this rule covers the entire listener bind (so evaluation may stop early).
+func ufwRuleMatchesListenerDest(r shared.HealthUFWRule, lp shared.IDSListenPort) (matches bool, coversFullListener bool) {
+	toAddr := strings.TrimSpace(r.ToAddr)
+	if toAddr == "" {
+		return true, true
+	}
+	if ip, err := netip.ParseAddr(toAddr); err == nil {
+		ip = ip.Unmap()
+		if ip.IsLoopback() {
+			return false, false
+		}
+		if isWildcardBindAddr(lp.Address) {
+			return true, false
+		}
+		if lip, err := netip.ParseAddr(strings.TrimSpace(strings.Trim(lp.Address, "[]"))); err == nil {
+			if lip.Unmap() == ip {
+				return true, true
+			}
+		}
+		return false, false
+	}
+	if pfx, err := netip.ParsePrefix(toAddr); err == nil {
+		pfx = pfx.Masked()
+		if pfx.Bits() == 0 {
+			return true, true
+		}
+		if pfx.Addr().Unmap().IsLoopback() {
+			return false, false
+		}
+		if isWildcardBindAddr(lp.Address) {
+			return true, false
+		}
+		if lip, err := netip.ParseAddr(strings.TrimSpace(strings.Trim(lp.Address, "[]"))); err == nil {
+			if pfx.Contains(lip.Unmap()) {
+				return true, true
+			}
+		}
+		return false, false
+	}
+	return false, false
+}
+
+func ufwFamilyAnalyzeAnyForListener(lp shared.IDSListenPort, v6 bool, defaultIncoming string, rules []shared.HealthUFWRule) (bool, string) {
+	port := lp.Port
 	for _, r := range rules {
 		if r.V6 != v6 {
 			continue
@@ -1460,6 +1517,10 @@ func ufwFamilyAnalyzeAny(port int, v6 bool, defaultIncoming string, rules []shar
 			continue
 		}
 		if !ufwRuleMatchesTCPPort(r, port) {
+			continue
+		}
+		matchesDest, coversFull := ufwRuleMatchesListenerDest(r, lp)
+		if !matchesDest {
 			continue
 		}
 		switch r.Action {
@@ -1477,7 +1538,9 @@ func ufwFamilyAnalyzeAny(port int, v6 bool, defaultIncoming string, rules []shar
 			}
 			return true, fmt.Sprintf("%s %s IN %s", to, r.Action, from)
 		case "DENY", "REJECT":
-			return false, ""
+			if coversFull {
+				return false, ""
+			}
 		}
 	}
 	if defaultIncoming == "allow" {
@@ -1495,9 +1558,66 @@ func ufwFromIsAnywhere(from string) bool {
 	return f == "" || f == "anywhere" || f == "0.0.0.0/0" || f == "::/0" || f == "any"
 }
 
+func ufwKnownAppTCPPorts(app string) ([]int, bool) {
+	switch strings.ToLower(strings.TrimSpace(app)) {
+	case "openssh", "ssh":
+		return []int{22}, true
+	case "nginx http", "apache", "www", "http":
+		return []int{80}, true
+	case "nginx https", "apache secure", "www secure", "https":
+		return []int{443}, true
+	case "nginx full", "apache full", "www full", "caddy":
+		return []int{80, 443}, true
+	default:
+		return nil, false
+	}
+}
+
+func collectUnresolvedUFWAppRules(listeners []shared.IDSListenPort, rules []shared.HealthUFWRule) []string {
+	var apps []string
+	seen := map[string]bool{}
+	for _, r := range rules {
+		if r.App == "" || r.AllPorts || r.PortFrom > 0 {
+			continue
+		}
+		if r.Direction != "" && r.Direction != "IN" {
+			continue
+		}
+		if r.Action != "ALLOW" && r.Action != "LIMIT" {
+			continue
+		}
+		if strings.Contains(strings.ToLower(r.To), " on lo") || !ufwFromIsAnywhere(r.From) {
+			continue
+		}
+		if _, known := ufwKnownAppTCPPorts(r.App); known {
+			continue
+		}
+		for _, lp := range listeners {
+			v4, v6 := listenerFamilies(lp)
+			if (r.V6 && !v6) || (!r.V6 && !v4) {
+				continue
+			}
+			if matchesDest, _ := ufwRuleMatchesListenerDest(r, lp); matchesDest {
+				if !seen[r.App] {
+					seen[r.App] = true
+					apps = append(apps, r.App)
+				}
+				break
+			}
+		}
+	}
+	return apps
+}
+
 func ufwRuleMatchesTCPPort(r shared.HealthUFWRule, port int) bool {
 	if r.AllPorts {
 		return true
+	}
+	if r.App != "" {
+		if ports, ok := ufwKnownAppTCPPorts(r.App); ok {
+			return slices.Contains(ports, port)
+		}
+		return false
 	}
 	if r.PortFrom <= 0 || r.PortTo < r.PortFrom {
 		return false

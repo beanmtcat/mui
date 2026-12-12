@@ -88,11 +88,21 @@ func TestHealthBaselineInterleavedReportsRejectUnseenItems(t *testing.T) {
 		t.Fatalf("409 mismatch must not modify baselines: %+v", sshBase)
 	}
 
-	// 3. Even without reportVersion, explicit values ONLY accept what was listed (KeyB222); KeyEvil999 stays pending!
+	// 3. Omitting reportVersion is rejected with 400 (snapshot binding is mandatory).
 	if code, resp := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/baseline", map[string]any{
 		"kind":   "ssh_key",
 		"all":    true,
 		"values": []string{"root:SHA256:KeyB222"},
+	}); code != 400 {
+		t.Fatalf("missing reportVersion should return 400, got %d %s", code, resp)
+	}
+
+	// 4. With current reportVersion, explicit values ONLY accept what was listed (KeyB222); KeyEvil999 stays pending!
+	if code, resp := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/baseline", map[string]any{
+		"kind":          "ssh_key",
+		"all":           true,
+		"values":        []string{"root:SHA256:KeyB222"},
+		"reportVersion": latestHealthReportVersion(t, p, srv.ID),
 	}); code != 200 {
 		t.Fatalf("explicit value add failed: %d %s", code, resp)
 	}
@@ -558,9 +568,10 @@ func TestReenrollCancelsActiveHealthScanAndPausesHistoricalIgnores(t *testing.T)
 	facts1.SSH.Keys.TotalKeys = 1
 	uploadHealthFactsForServer(t, p, id, oldToken, facts1, now, "60000000000000000000000000000001")
 	if code, body := healthAPICall(p, "POST", "/api/servers/"+id+"/health/ignores", map[string]any{
-		"checkId": "ssh.password_auth",
-		"reason":  "pre-reinstall exception",
-		"days":    90,
+		"checkId":       "ssh.password_auth",
+		"reason":        "pre-reinstall exception",
+		"days":          90,
+		"reportVersion": latestHealthReportVersion(t, p, id),
 	}); code != 200 {
 		t.Fatalf("add ignore: %d %s", code, body)
 	}
@@ -687,9 +698,10 @@ func TestReenrollCancelsActiveHealthScanAndPausesHistoricalIgnores(t *testing.T)
 
 	// Re-approving the ignore under the new enrollment generation re-activates it -> grade returns to good.
 	if code, body = healthAPICall(p, "POST", "/api/servers/"+id+"/health/ignores", map[string]any{
-		"checkId": "ssh.password_auth",
-		"reason":  "re-approved after reinstall",
-		"days":    90,
+		"checkId":       "ssh.password_auth",
+		"reason":        "re-approved after reinstall",
+		"days":          90,
+		"reportVersion": freshRep.ReportVersion,
 	}); code != 200 {
 		t.Fatalf("re-approve ignore: %d %s", code, body)
 	}
@@ -875,9 +887,10 @@ func TestReenrollMarksOldHealthReportStaleAndPreservesBaseline(t *testing.T) {
 
 	// Ignore ssh.password_auth so overall grade becomes "good".
 	if code, body := healthAPICall(p, "POST", "/api/servers/"+id+"/health/ignores", map[string]any{
-		"checkId": "ssh.password_auth",
-		"reason":  "legacy jumpbox",
-		"days":    90,
+		"checkId":       "ssh.password_auth",
+		"reason":        "legacy jumpbox",
+		"days":          90,
+		"reportVersion": latestHealthReportVersion(t, p, id),
 	}); code != 200 {
 		t.Fatalf("add ignore: %d %s", code, body)
 	}
@@ -927,9 +940,10 @@ func TestReenrollMarksOldHealthReportStaleAndPreservesBaseline(t *testing.T) {
 	}
 	// Adding a new ignore or baseline on a stale report is blocked (409), while DELETE ignore works.
 	if code, _ := healthAPICall(p, "POST", "/api/servers/"+id+"/health/ignores", map[string]any{
-		"checkId": "ssh.max_auth_tries",
-		"reason":  "should block",
-		"days":    7,
+		"checkId":       "ssh.max_auth_tries",
+		"reason":        "should block",
+		"days":          7,
+		"reportVersion": det.ReportVersion,
 	}); code != 409 {
 		t.Fatalf("expected 409 adding ignore on stale report, got %d", code)
 	}
@@ -1186,5 +1200,334 @@ func TestPatchSecurityRemediationCoversFullCandidateSetAndBoundaries(t *testing.
 	}
 	if len(rep.Checks) != 1 || rep.Checks[0].Remediation == nil || !strings.Contains(rep.Checks[0].Remediation.Debian, "apt-get -s upgrade") || !strings.Contains(rep.Checks[0].Remediation.Debian, "VNC") {
 		t.Fatalf("legacy report missing Facts.Patches must backfill dry-run + VNC warning, got %+v", rep.Checks)
+	}
+}
+
+// Round 3 Item 1: Adding an ignore must require and verify the reportVersion snapshot shown
+// when the admin opened the modal, rejecting stale snapshots on severity escalation, same-severity
+// finding swaps, and post-reenroll fresh scans.
+func TestHealthIgnoreRequiresMatchingReportVersionSnapshot(t *testing.T) {
+	p := newTestMui(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	p.app.healthNow = func() time.Time { return now }
+
+	id, auth := p.enroll("ignore-snapshot-srv")
+	p.newAgent(auth)
+	srv, _ := p.store.Server(id)
+	srv.AgentVersion = "0.6.37"
+	srv.LastSeen = &now
+	_ = p.store.PutServer(srv)
+	token := strings.TrimPrefix(auth["Authorization"], "Bearer ")
+
+	makeRiskyFacts := func(ts time.Time, port int, proc string) shared.HealthFacts {
+		f := cleanPhaseCFacts(ts)
+		f.Exposure.UFWInstalled = true
+		f.Exposure.UFWStatus = "active"
+		f.Exposure.UFWDefaultIncoming = "deny"
+		f.Exposure.ListenersChecked = true
+		f.Exposure.Listeners = []shared.IDSListenPort{
+			{Proto: "tcp", Address: "0.0.0.0", Port: port, Process: proc},
+		}
+		f.Exposure.UFWRules = []shared.HealthUFWRule{
+			{RuleNumber: 1, Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: port, PortTo: port, Protos: []string{"tcp"}},
+		}
+		return f
+	}
+
+	// Scan 1: PostgreSQL exposed (high). Admin opens ignore modal and captures rep1.ReportVersion.
+	uploadHealthFactsForServer(t, p, id, token, makeRiskyFacts(now, 5432, "postgres"), now, "70000000000000000000000000000001")
+	code, body := healthAPICall(p, "GET", "/api/servers/"+id+"/health", nil)
+	if code != 200 {
+		t.Fatalf("get rep1: %d %s", code, body)
+	}
+	var rep1 shared.ServerHealthReport
+	_ = json.Unmarshal([]byte(body), &rep1)
+	if rep1.Grade != shared.HealthGradeHigh || rep1.ReportVersion == "" {
+		t.Fatalf("expected high grade and non-empty reportVersion, got grade=%q ver=%q", rep1.Grade, rep1.ReportVersion)
+	}
+
+	// Omitting reportVersion returns 400.
+	if code, resp := healthAPICall(p, "POST", "/api/servers/"+id+"/health/ignores", map[string]any{
+		"checkId": "net.risky_service",
+		"reason":  "missing version",
+		"days":    30,
+	}); code != 400 {
+		t.Fatalf("missing reportVersion must return 400, got %d %s", code, resp)
+	}
+
+	// Scan 2: Unencrypted Docker API exposed (critical) arrives while modal is open.
+	now2 := now.Add(time.Minute)
+	p.app.healthNow = func() time.Time { return now2 }
+	uploadHealthFactsForServer(t, p, id, token, makeRiskyFacts(now2, 2375, "dockerd"), now2, "70000000000000000000000000000002")
+
+	// Submitting rep1's snapshot must fail with 409 and leave grade=critical (NOT good!).
+	if code, resp := healthAPICall(p, "POST", "/api/servers/"+id+"/health/ignores", map[string]any{
+		"checkId":       "net.risky_service",
+		"reason":        "confirmed postgres",
+		"days":          30,
+		"reportVersion": rep1.ReportVersion,
+	}); code != 409 {
+		t.Fatalf("stale snapshot on severity escalation must return 409, got %d %s", code, resp)
+	}
+	code, body = healthAPICall(p, "GET", "/api/servers/"+id+"/health", nil)
+	var rep2 shared.ServerHealthReport
+	_ = json.Unmarshal([]byte(body), &rep2)
+	if rep2.Grade != shared.HealthGradeCritical {
+		t.Fatalf("grade must remain critical after rejected ignore, got %q", rep2.Grade)
+	}
+
+	// Scan 3: PostgreSQL (high) -> Scan 4: MySQL (high, SAME severity, different service).
+	now3 := now2.Add(time.Minute)
+	p.app.healthNow = func() time.Time { return now3 }
+	uploadHealthFactsForServer(t, p, id, token, makeRiskyFacts(now3, 5432, "postgres"), now3, "70000000000000000000000000000003")
+	verPg := latestHealthReportVersion(t, p, id)
+
+	now4 := now3.Add(time.Minute)
+	p.app.healthNow = func() time.Time { return now4 }
+	uploadHealthFactsForServer(t, p, id, token, makeRiskyFacts(now4, 3306, "mysqld"), now4, "70000000000000000000000000000004")
+
+	if code, resp := healthAPICall(p, "POST", "/api/servers/"+id+"/health/ignores", map[string]any{
+		"checkId":       "net.risky_service",
+		"reason":        "confirmed postgres only",
+		"days":          30,
+		"reportVersion": verPg,
+	}); code != 409 {
+		t.Fatalf("same-severity service swap must return 409, got %d %s", code, resp)
+	}
+
+	// Re-enroll + fresh scan with identical findings (MySQL high) still changes EnrollGeneration -> old reportVersion rejected!
+	verBeforeReenroll := latestHealthReportVersion(t, p, id)
+	newAuth := reenrollTestServer(t, p, id)
+	now5 := now4.Add(time.Minute)
+	p.app.healthNow = func() time.Time { return now5 }
+	srvAfter, _ := p.store.Server(id)
+	srvAfter.AgentVersion = "0.6.37"
+	srvAfter.LastSeen = &now5
+	_ = p.store.PutServer(srvAfter)
+	newToken := strings.TrimPrefix(newAuth["Authorization"], "Bearer ")
+	uploadHealthFactsForServer(t, p, id, newToken, makeRiskyFacts(now5, 3306, "mysqld"), now5, "70000000000000000000000000000005")
+
+	if code, resp := healthAPICall(p, "POST", "/api/servers/"+id+"/health/ignores", map[string]any{
+		"checkId":       "net.risky_service",
+		"reason":        "pre-reenroll version",
+		"days":          30,
+		"reportVersion": verBeforeReenroll,
+	}); code != 409 {
+		t.Fatalf("pre-reenroll reportVersion after fresh scan must return 409, got %d %s", code, resp)
+	}
+
+	// Matching latest reportVersion succeeds with 200 and lowers grade to good.
+	verLatest := latestHealthReportVersion(t, p, id)
+	code, body = healthAPICall(p, "POST", "/api/servers/"+id+"/health/ignores", map[string]any{
+		"checkId":       "net.risky_service",
+		"reason":        "verified mysql after reinstall",
+		"days":          30,
+		"reportVersion": verLatest,
+	})
+	if code != 200 {
+		t.Fatalf("matching reportVersion must succeed, got %d %s", code, body)
+	}
+	var repAfter shared.ServerHealthReport
+	_ = json.Unmarshal([]byte(body), &repAfter)
+	if repAfter.Grade != shared.HealthGradeGood {
+		t.Fatalf("expected grade=good after matching ignore, got %q", repAfter.Grade)
+	}
+}
+
+// Round 3 Item 2: UFW destination-address rules (ToAddr) match wildcard and specific listeners,
+// narrow DENY rules do not short-circuit wildcard listeners, unparsed inbound rules and unknown
+// UFW app profiles yield unknown instead of pass, and host-only summary uses "可能对外开放".
+func TestUFWDestinationAddressAndUnparsedRulesEvaluation(t *testing.T) {
+	evalCase := func(lp shared.IDSListenPort, rules []shared.HealthUFWRule, unparsed int) shared.HealthCheckResult {
+		return evalNetRiskyService(shared.HealthFacts{
+			Exposure: &shared.HealthExposureFacts{
+				UFWInstalled:       true,
+				UFWStatus:          "active",
+				UFWDefaultIncoming: "deny",
+				ListenersChecked:   true,
+				Listeners:          []shared.IDSListenPort{lp},
+				UFWRules:           rules,
+				UFWUnparsedRules:   unparsed,
+			},
+		}, healthEvalContext{})
+	}
+
+	// 1. Wildcard 0.0.0.0:5432 + UFW destination-specific rule "192.0.2.1 5432/tcp ALLOW IN Anywhere" -> fail (high) with "可能对外开放".
+	rWild := evalCase(
+		shared.IDSListenPort{Proto: "tcp", Address: "0.0.0.0", Port: 5432, Process: "postgres"},
+		[]shared.HealthUFWRule{{RuleNumber: 1, To: "192.0.2.1 5432/tcp", Action: "ALLOW", Direction: "IN", From: "Anywhere", ToAddr: "192.0.2.1", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}}},
+		0,
+	)
+	if rWild.Status != shared.HealthStatusFail || rWild.Severity != shared.HealthSeverityHigh {
+		t.Fatalf("wildcard listener + destination IP ALLOW must fail high, got %+v", rWild)
+	}
+	if !strings.Contains(rWild.Summary, "可能对外开放") || strings.Contains(rWild.Summary, "公网可访问") {
+		t.Fatalf("host-only risky summary should say 可能对外开放, got %q", rWild.Summary)
+	}
+
+	// 2. Specific listener 192.0.2.1:5432 matches exact ToAddr and containing CIDR, does NOT match unrelated 10.0.0.5.
+	rExact := evalCase(
+		shared.IDSListenPort{Proto: "tcp", Address: "192.0.2.1", Port: 5432, Process: "postgres"},
+		[]shared.HealthUFWRule{{RuleNumber: 1, To: "192.0.2.1 5432/tcp", Action: "ALLOW", Direction: "IN", From: "Anywhere", ToAddr: "192.0.2.1", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}}},
+		0,
+	)
+	if rExact.Status != shared.HealthStatusFail {
+		t.Fatalf("exact ToAddr match must fail, got %+v", rExact)
+	}
+	rCIDR := evalCase(
+		shared.IDSListenPort{Proto: "tcp", Address: "192.0.2.1", Port: 5432, Process: "postgres"},
+		[]shared.HealthUFWRule{{RuleNumber: 1, To: "192.0.2.0/24 5432/tcp", Action: "ALLOW", Direction: "IN", From: "Anywhere", ToAddr: "192.0.2.0/24", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}}},
+		0,
+	)
+	if rCIDR.Status != shared.HealthStatusFail {
+		t.Fatalf("CIDR ToAddr match must fail, got %+v", rCIDR)
+	}
+	rUnrelated := evalCase(
+		shared.IDSListenPort{Proto: "tcp", Address: "10.0.0.5", Port: 5432, Process: "postgres"},
+		[]shared.HealthUFWRule{{RuleNumber: 1, To: "192.0.2.1 5432/tcp", Action: "ALLOW", Direction: "IN", From: "Anywhere", ToAddr: "192.0.2.1", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}}},
+		0,
+	)
+	if rUnrelated.Status != shared.HealthStatusPass {
+		t.Fatalf("unrelated listener IP must pass, got %+v", rUnrelated)
+	}
+
+	// 3. Narrow DENY (ToAddr=192.0.2.1) before broad ALLOW on wildcard 0.0.0.0:5432 must NOT short-circuit -> still fails!
+	rNarrowDenyWild := evalCase(
+		shared.IDSListenPort{Proto: "tcp", Address: "0.0.0.0", Port: 5432, Process: "postgres"},
+		[]shared.HealthUFWRule{
+			{RuleNumber: 1, To: "192.0.2.1 5432/tcp", Action: "DENY", Direction: "IN", From: "Anywhere", ToAddr: "192.0.2.1", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+			{RuleNumber: 2, To: "5432/tcp", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		},
+		0,
+	)
+	if rNarrowDenyWild.Status != shared.HealthStatusFail {
+		t.Fatalf("narrow DENY before broad ALLOW on wildcard listener must still fail, got %+v", rNarrowDenyWild)
+	}
+	// Same rules on specific listener 192.0.2.1:5432 DO stop at DENY -> pass.
+	rNarrowDenyExact := evalCase(
+		shared.IDSListenPort{Proto: "tcp", Address: "192.0.2.1", Port: 5432, Process: "postgres"},
+		[]shared.HealthUFWRule{
+			{RuleNumber: 1, To: "192.0.2.1 5432/tcp", Action: "DENY", Direction: "IN", From: "Anywhere", ToAddr: "192.0.2.1", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+			{RuleNumber: 2, To: "5432/tcp", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		},
+		0,
+	)
+	if rNarrowDenyExact.Status != shared.HealthStatusPass {
+		t.Fatalf("exact DENY before ALLOW on specific listener should pass, got %+v", rNarrowDenyExact)
+	}
+
+	// 4. Unparsed inbound UFW rule with no explicit ALLOW hit -> unknown (never pass!).
+	rUnparsed := evalCase(
+		shared.IDSListenPort{Proto: "tcp", Address: "0.0.0.0", Port: 5432, Process: "postgres"},
+		[]shared.HealthUFWRule{{RuleNumber: 0, To: "80/tcp", Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 80, PortTo: 80, Protos: []string{"tcp"}}},
+		1,
+	)
+	if rUnparsed.Status != shared.HealthStatusUnknown {
+		t.Fatalf("unparsed inbound UFW rule with no explicit risk must return unknown, got %+v", rUnparsed)
+	}
+
+	// 5. Unknown UFW app profile ALLOW IN Anywhere with risky listener -> unknown (never pass!),
+	// while known safe profile OpenSSH still passes cleanly.
+	rUnknownApp := evalCase(
+		shared.IDSListenPort{Proto: "tcp", Address: "0.0.0.0", Port: 5432, Process: "postgres"},
+		[]shared.HealthUFWRule{{RuleNumber: 1, To: "CustomDB", App: "CustomDB", Action: "ALLOW", Direction: "IN", From: "Anywhere"}},
+		0,
+	)
+	if rUnknownApp.Status != shared.HealthStatusUnknown {
+		t.Fatalf("unknown UFW app profile with risky listener must return unknown, got %+v", rUnknownApp)
+	}
+	rOpenSSH := evalCase(
+		shared.IDSListenPort{Proto: "tcp", Address: "0.0.0.0", Port: 5432, Process: "postgres"},
+		[]shared.HealthUFWRule{{RuleNumber: 1, To: "OpenSSH", App: "OpenSSH", Action: "ALLOW", Direction: "IN", From: "Anywhere"}},
+		0,
+	)
+	if rOpenSSH.Status != shared.HealthStatusPass {
+		t.Fatalf("known safe OpenSSH app profile should still pass for postgres 5432, got %+v", rOpenSSH)
+	}
+
+	// 6. Unparsed inbound UFW rule WITH an explicit ALLOW hit -> still fails and mentions unparsed count.
+	rUnparsedWithHit := evalCase(
+		shared.IDSListenPort{Proto: "tcp", Address: "0.0.0.0", Port: 5432, Process: "postgres"},
+		[]shared.HealthUFWRule{{RuleNumber: 0, To: "192.0.2.1 5432/tcp", Action: "ALLOW", Direction: "IN", From: "Anywhere", ToAddr: "192.0.2.1", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}}},
+		1,
+	)
+	if rUnparsedWithHit.Status != shared.HealthStatusFail || !strings.Contains(rUnparsedWithHit.Actual, "未能解析") {
+		t.Fatalf("unparsed rule with explicit ALLOW hit should fail and disclose coverage limit, got %+v", rUnparsedWithHit)
+	}
+}
+
+// Round 3 Item 3: SimulateOutputTruncated (>512 KiB raw stdout) must yield unknown (and incomplete
+// overall grade) when 0 security updates were parsed, lower-bound wording + dry-run remediation when
+// >=1 security updates were parsed, and stay distinct from post-count UpdatesTruncated.
+func TestPatchSecuritySimulateOutputTruncatedEvaluation(t *testing.T) {
+	// 1. Raw simulation output truncated with 0 parsed security updates -> unknown (and incomplete grade).
+	rZero := evalPatchSecurity(shared.HealthFacts{
+		OSFamily: "debian",
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:          "apt",
+			Simulated:               true,
+			TotalUpdates:            300,
+			SecurityUpdates:         0,
+			SimulateOutputTruncated: true,
+		},
+	})
+	if rZero.Status != shared.HealthStatusUnknown {
+		t.Fatalf("SimulateOutputTruncated with 0 security updates must return unknown, got %+v", rZero)
+	}
+	grade, _, _ := computeHealthGrade([]shared.HealthCheckResult{
+		{ID: "ssh.root_login", Status: shared.HealthStatusPass},
+		rZero,
+	})
+	if grade != shared.HealthGradeIncomplete {
+		t.Fatalf("patch.security=unknown must mark overall grade incomplete, got %q", grade)
+	}
+
+	// 2. Raw simulation output truncated with 1 parsed routine security update -> fail with lower-bound "至少"
+	// and whole-system dry-run (-s) + VNC guidance instead of targeted single-package command.
+	rSome := evalPatchSecurity(shared.HealthFacts{
+		OSFamily: "debian",
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:          "apt",
+			Simulated:               true,
+			TotalUpdates:            300,
+			SecurityUpdates:         1,
+			SimulateOutputTruncated: true,
+			Updates: []shared.HealthPackageUpdate{
+				{Name: "libcurl4", Candidate: "7.88.1-10+deb12u8", Security: true},
+			},
+		},
+	})
+	if rSome.Status != shared.HealthStatusFail {
+		t.Fatalf("SimulateOutputTruncated with 1 security update must fail, got %+v", rSome)
+	}
+	if !strings.Contains(rSome.Summary, "至少有 1 个") || !strings.Contains(rSome.Actual, "至少 1 个") {
+		t.Fatalf("expected lower-bound 至少 wording in summary/actual, got summary=%q actual=%q", rSome.Summary, rSome.Actual)
+	}
+	if rSome.Remediation == nil || !strings.Contains(rSome.Remediation.Debian, "apt-get -s upgrade") || !strings.Contains(rSome.Remediation.Debian, "VNC") {
+		t.Fatalf("expected dry-run -s + VNC warning when SimulateOutputTruncated=true, got %+v", rSome.Remediation)
+	}
+
+	// 3. Complete simulation output with upload-list trimming (UpdatesTruncated=true, SimulateOutputTruncated=false):
+	// exact counts are known (no "至少"), while remediation still uses dry-run -s because full package list was trimmed.
+	rUploadTrim := evalPatchSecurity(shared.HealthFacts{
+		OSFamily: "debian",
+		Patches: &shared.HealthPatchFacts{
+			PackageManager:          "apt",
+			Simulated:               true,
+			TotalUpdates:            510,
+			SecurityUpdates:         2,
+			UpdatesTruncated:        true,
+			SimulateOutputTruncated: false,
+			Updates: []shared.HealthPackageUpdate{
+				{Name: "libcurl4", Candidate: "7.88.1-10+deb12u8", Security: true},
+				{Name: "libssl3", Candidate: "3.0.15-1~deb12u1", Security: true},
+			},
+		},
+	})
+	if rUploadTrim.Status != shared.HealthStatusFail {
+		t.Fatalf("expected fail for complete count with upload trim, got %+v", rUploadTrim)
+	}
+	if strings.Contains(rUploadTrim.Summary, "至少") || !strings.Contains(rUploadTrim.Summary, "有 2 个待安装的安全更新") {
+		t.Fatalf("complete count with upload trim must report exact count (not 至少), got %q", rUploadTrim.Summary)
 	}
 }

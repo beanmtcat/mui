@@ -177,28 +177,30 @@ func TestHealthIgnoresLifecycleExpiryEscalationAndValidation(t *testing.T) {
 
 	// Reject ignoring pass / unknown / na checks.
 	if code, _ := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
-		"checkId": "ssh.empty_password", // pass
-		"reason":  "already passing",
-		"days":    30,
+		"checkId":       "ssh.empty_password", // pass
+		"reason":        "already passing",
+		"days":          30,
+		"reportVersion": rep.ReportVersion,
 	}); code != 400 {
 		t.Fatalf("ignore pass check: want 400, got %d", code)
 	}
 	// Make sys.agent_version NA (no releaseVersion set) and test rejecting NA.
 	if code, _ := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
-		"checkId": "sys.agent_version", // na
-		"reason":  "na check",
-		"days":    30,
+		"checkId":       "sys.agent_version", // na
+		"reason":        "na check",
+		"days":          30,
+		"reportVersion": rep.ReportVersion,
 	}); code != 400 {
 		t.Fatalf("ignore na check: want 400, got %d", code)
 	}
 
 	// Reject invalid reason (empty, whitespace/control only, > 200 runes) and invalid days.
 	for _, badBody := range []map[string]any{
-		{"checkId": "ssh.password_auth", "reason": "   \x1b[31m\t\n  ", "days": 30},
-		{"checkId": "ssh.password_auth", "reason": strings.Repeat("测", 201), "days": 30},
-		{"checkId": "ssh.password_auth", "reason": "ok", "days": 0},
-		{"checkId": "ssh.password_auth", "reason": "ok", "days": 14},
-		{"checkId": "ssh.password_auth", "reason": "ok", "days": 999},
+		{"checkId": "ssh.password_auth", "reason": "   \x1b[31m\t\n  ", "days": 30, "reportVersion": rep.ReportVersion},
+		{"checkId": "ssh.password_auth", "reason": strings.Repeat("测", 201), "days": 30, "reportVersion": rep.ReportVersion},
+		{"checkId": "ssh.password_auth", "reason": "ok", "days": 0, "reportVersion": rep.ReportVersion},
+		{"checkId": "ssh.password_auth", "reason": "ok", "days": 14, "reportVersion": rep.ReportVersion},
+		{"checkId": "ssh.password_auth", "reason": "ok", "days": 999, "reportVersion": rep.ReportVersion},
 	} {
 		if code, resp := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", badBody); code != 400 {
 			t.Fatalf("invalid ignore input %+v: want 400, got %d %s", badBody, code, resp)
@@ -207,8 +209,9 @@ func TestHealthIgnoresLifecycleExpiryEscalationAndValidation(t *testing.T) {
 
 	// Add valid ignore (omitting days -> defaults to 90 days).
 	code, body = healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
-		"checkId": "ssh.password_auth",
-		"reason":  "跳板机受云安全组白名单保护",
+		"checkId":       "ssh.password_auth",
+		"reason":        "跳板机受云安全组白名单保护",
+		"reportVersion": rep.ReportVersion,
 	})
 	if code != 200 {
 		t.Fatalf("add ignore: want 200, got %d %s", code, body)
@@ -313,9 +316,10 @@ func TestHealthIgnoresLifecycleExpiryEscalationAndValidation(t *testing.T) {
 
 	// Re-add ignore on patch.auto, then delete server -> ignore row must be deleted too.
 	if code, body := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
-		"checkId": "patch.auto",
-		"reason":  "manual patching",
-		"days":    7,
+		"checkId":       "patch.auto",
+		"reason":        "manual patching",
+		"days":          7,
+		"reportVersion": rep.ReportVersion,
 	}); code != 200 {
 		t.Fatalf("re-add ignore: %d %s", code, body)
 	}
@@ -333,6 +337,19 @@ func TestHealthIgnoresLifecycleExpiryEscalationAndValidation(t *testing.T) {
 	}
 }
 
+func latestHealthReportVersion(t *testing.T, p *testMui, serverID string) string {
+	t.Helper()
+	code, body := healthAPICall(p, "GET", "/api/servers/"+serverID+"/health", nil)
+	if code != 200 {
+		t.Fatalf("get report version for %s: %d %s", serverID, code, body)
+	}
+	var rep shared.ServerHealthReport
+	if err := json.Unmarshal([]byte(body), &rep); err != nil {
+		t.Fatalf("unmarshal report: %v", err)
+	}
+	return rep.ReportVersion
+}
+
 func TestHealthIgnoreRejectsUnknownStatusCheck(t *testing.T) {
 	p := newTestMui(t)
 	now := time.Now().UTC().Truncate(time.Second)
@@ -343,9 +360,10 @@ func TestHealthIgnoreRejectsUnknownStatusCheck(t *testing.T) {
 	srv := seedHealthServerAndUpload(t, p, "srv-unk", "unk-tok", facts, now, "10000000000000000000000000000009")
 
 	if code, body := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
-		"checkId": "sys.time_sync",
-		"reason":  "trying to ignore unknown",
-		"days":    30,
+		"checkId":       "sys.time_sync",
+		"reason":        "trying to ignore unknown",
+		"days":          30,
+		"reportVersion": latestHealthReportVersion(t, p, srv.ID),
 	}); code != 400 {
 		t.Fatalf("ignoring unknown check: want 400, got %d %s", code, body)
 	}

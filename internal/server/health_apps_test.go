@@ -395,9 +395,10 @@ func TestPhaseB2EndToEndUploadReportSoftwareVersionsAndIgnore(t *testing.T) {
 
 	// Verify new check docker.privileged can be ignored via Phase C API!
 	code, igBody := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
-		"checkId": "docker.privileged",
-		"reason":  "legacy dind runner",
-		"days":    30,
+		"checkId":       "docker.privileged",
+		"reason":        "legacy dind runner",
+		"days":          30,
+		"reportVersion": latestHealthReportVersion(t, p, srv.ID),
 	})
 	if code != 200 {
 		t.Fatalf("ignore docker.privileged: want 200, got %d %s", code, igBody)

@@ -165,6 +165,15 @@ func evalPatchSecurity(facts shared.HealthFacts) shared.HealthCheckResult {
 
 	refreshFailed := !pf.IndexRefreshDisabled && pf.IndexRefreshError != ""
 	if totalSec == 0 {
+		if pf.SimulateOutputTruncated {
+			res.Status = shared.HealthStatusUnknown
+			res.Summary = "软件包升级模拟输出超过读取上限，无法确认是否存在待安装的安全更新"
+			res.Actual = fmt.Sprintf("截断前的输出中检出安全更新 0 个（已解析可升级包至少 %d 个），因模拟输出超过 512 KB 上限无法判定通过", pf.TotalUpdates)
+			if refreshFailed {
+				res.Actual += "；同时本次软件源索引刷新失败：" + pf.IndexRefreshError
+			}
+			return res
+		}
 		if refreshFailed {
 			res.Status = shared.HealthStatusUnknown
 			res.Summary = "本次软件源索引刷新失败，无法确认是否存在新的安全更新"
@@ -192,15 +201,25 @@ func evalPatchSecurity(facts shared.HealthFacts) shared.HealthCheckResult {
 		if len(critPreview) > 3 {
 			critPreview = append(critPreview[:3], fmt.Sprintf("等 %d 个关键包", len(critNames)))
 		}
-		res.Summary = fmt.Sprintf("有 %d 个待安装的安全更新（含关键包：%s）", totalSec, strings.Join(critPreview, "、"))
+		if pf.SimulateOutputTruncated {
+			res.Summary = fmt.Sprintf("至少有 %d 个待安装的安全更新（含关键包：%s；模拟输出超过上限）", totalSec, strings.Join(critPreview, "、"))
+		} else {
+			res.Summary = fmt.Sprintf("有 %d 个待安装的安全更新（含关键包：%s）", totalSec, strings.Join(critPreview, "、"))
+		}
 		res.Risk = "包含内核、OpenSSH、OpenSSL、基础 C 库、sudo、systemd 或 polkit 等关键系统组件的安全补丁尚未安装，已公开漏洞可能被远程或本地提权利用。"
 	} else {
 		res.Severity = shared.HealthSeverityMedium
-		res.Summary = fmt.Sprintf("有 %d 个待安装的安全更新", totalSec)
+		if pf.SimulateOutputTruncated {
+			res.Summary = fmt.Sprintf("至少有 %d 个待安装的安全更新（模拟输出超过上限）", totalSec)
+		} else {
+			res.Summary = fmt.Sprintf("有 %d 个待安装的安全更新", totalSec)
+		}
 		res.Risk = "系统软件源已有已发布的安全补丁未安装，建议尽快升级以修复已知漏洞。"
 	}
 
-	if pf.UpdatesTruncated {
+	if pf.SimulateOutputTruncated {
+		res.Actual = fmt.Sprintf("已检出至少 %d 个安全更新（已解析可升级包至少 %d 个；模拟输出超过 512 KB 上限，实际数量可能更多）", totalSec, pf.TotalUpdates)
+	} else if pf.UpdatesTruncated {
 		res.Actual = fmt.Sprintf("共 %d 个安全更新（全部可升级包 %d 个，已按上限仅保留关键包明细）", totalSec, pf.TotalUpdates)
 	} else if isAlpine {
 		res.Actual = fmt.Sprintf("共 %d 个可升级包（Alpine 无独立安全通道，全部按安全更新计）", totalSec)
@@ -210,7 +229,7 @@ func evalPatchSecurity(facts shared.HealthFacts) shared.HealthCheckResult {
 	if refreshFailed {
 		res.Actual += "；注意：本次软件源索引刷新失败（" + pf.IndexRefreshError + "），当前仅基于历史索引，可能仍有未检出的最新安全更新"
 	}
-	res.Remediation, res.SSHWarning = buildPatchSecurityRemediation(secPkgs, totalSec, pf.Updates, pf.TotalUpdates, pf.UpdatesTruncated)
+	res.Remediation, res.SSHWarning = buildPatchSecurityRemediation(secPkgs, totalSec, pf.Updates, pf.TotalUpdates, pf.UpdatesTruncated, pf.SimulateOutputTruncated)
 	return res
 }
 
@@ -279,12 +298,13 @@ func buildPatchSecurityRemediation(
 	allUpdates []shared.HealthPackageUpdate,
 	totalUpdates int,
 	updatesTruncated bool,
+	simOutputTruncated bool,
 ) (*shared.HealthRemediation, bool) {
 	if totalSec < len(secPkgs) {
 		totalSec = len(secPkgs)
 	}
 	var safeNames []string
-	if totalSec <= 8 && len(secPkgs) == totalSec {
+	if !simOutputTruncated && totalSec <= 8 && len(secPkgs) == totalSec {
 		for _, p := range secPkgs {
 			if safePkgNameRe.MatchString(p.Name) {
 				safeNames = append(safeNames, p.Name)
@@ -312,7 +332,7 @@ func buildPatchSecurityRemediation(
 	// candidates), so default to dry-run (-s / --simulate) and inspect the full
 	// candidate set for high-risk and SSH warnings.
 	sshWarn := hasSSHUpgradePackage(allUpdates) || hasSSHUpgradePackage(secPkgs)
-	incompleteSet := updatesTruncated || totalUpdates > len(allUpdates) || len(allUpdates) == 0 || totalSec > len(secPkgs)
+	incompleteSet := simOutputTruncated || updatesTruncated || totalUpdates > len(allUpdates) || len(allUpdates) == 0 || totalSec > len(secPkgs)
 	highRisk := hasHighRiskUpgradePackage(allUpdates) || hasHighRiskUpgradePackage(secPkgs) || incompleteSet
 	if highRisk {
 		return &shared.HealthRemediation{
