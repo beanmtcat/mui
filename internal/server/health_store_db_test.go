@@ -296,6 +296,25 @@ func runHealthImageScanStoreSuite(t *testing.T, s *Store) {
 	if enq, err := s.EnqueueImageScan(d1, "linux/amd64", "docker.io/library/nginx@"+d1, now.Add(12*time.Hour)); err != nil || enq {
 		t.Fatalf("expected 24h cache hit: enq=%v err=%v", enq, err)
 	}
+	// After 25h -> re-enqueue snapshots previous result into prev_* columns, and completion clears prev_*.
+	tExpired := now.Add(25 * time.Hour)
+	if enq, err := s.EnqueueImageScan(d1, "linux/amd64", "docker.io/library/nginx@"+d1, tExpired); err != nil || !enq {
+		t.Fatalf("expected re-enqueue after 24h: enq=%v err=%v", enq, err)
+	}
+	requeued, err := s.LoadImageScan(d1, "linux/amd64")
+	if err != nil || requeued == nil || requeued.Status != shared.ImageScanStatusQueued || requeued.PrevResult == nil || requeued.PrevResult.CriticalFixable != 1 || requeued.PrevFinishedAt.IsZero() {
+		t.Fatalf("expected prev_* populated on expired re-enqueue: %+v err=%v", requeued, err)
+	}
+	if c1b, err := s.ClaimNextImageScan(tExpired.Add(time.Minute), 2); err != nil || c1b == nil || c1b.Digest != d1 || c1b.PrevResult == nil {
+		t.Fatalf("claim re-enqueued d1: %+v err=%v", c1b, err)
+	}
+	if ok, err := s.CompleteImageScan(d1, "linux/amd64", shared.ImageScanStatusDone, "", "0.77.0", tExpired, res, tExpired.Add(2*time.Minute)); err != nil || !ok {
+		t.Fatalf("complete re-enqueued d1: ok=%v err=%v", ok, err)
+	}
+	cleared, err := s.LoadImageScan(d1, "linux/amd64")
+	if err != nil || cleared == nil || cleared.PrevResult != nil || !cleared.PrevFinishedAt.IsZero() {
+		t.Fatalf("expected prev_* cleared after completion: %+v err=%v", cleared, err)
+	}
 
 	// Unsupported record.
 	if err := s.RecordUnsupportedImageScan(d2, "linux/arm64/v8", "evil.example.com/a@"+d2, "镜像仓库不在可扫描范围内（evil.example.com）", now); err != nil {

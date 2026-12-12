@@ -942,13 +942,14 @@ func (a *App) serverHealthDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 type healthEvalSaveOpts struct {
-	Server             shared.Server
-	ScannedAt          time.Time
-	AgentVersion       string
-	Facts              shared.HealthFacts
-	Now                time.Time
-	AllowInitBaselines bool
-	AllowPruneBaseline bool
+	Server               shared.Server
+	ScannedAt            time.Time
+	AgentVersion         string
+	Facts                shared.HealthFacts
+	Now                  time.Time
+	AllowInitBaselines   bool
+	AllowPruneBaseline   bool
+	MissingScanIsPending bool
 }
 
 // evaluateAndSaveHealth runs panel health rules against facts, preserves
@@ -1039,6 +1040,7 @@ func (a *App) evaluateAndSaveHealth(opts healthEvalSaveOpts) ([]shared.HealthChe
 		ImageScanEnabled:          healthCfg.ImageScanEnabled,
 		ImageScans:                imageScans,
 		ImageScanPendingOnExpired: opts.AllowInitBaselines,
+		MissingScanIsPending:      opts.MissingScanIsPending,
 	}
 	results, currentLoginUsers, currentSSHKeys := evaluateHealthChecks(opts.Facts, evalCtx)
 
@@ -1218,13 +1220,14 @@ func (a *App) agentHealth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if _, err := a.evaluateAndSaveHealth(healthEvalSaveOpts{
-		Server:             server,
-		ScannedAt:          scannedAt,
-		AgentVersion:       agentVer,
-		Facts:              in.Facts,
-		Now:                now,
-		AllowInitBaselines: true,
-		AllowPruneBaseline: true,
+		Server:               server,
+		ScannedAt:            scannedAt,
+		AgentVersion:         agentVer,
+		Facts:                in.Facts,
+		Now:                  now,
+		AllowInitBaselines:   true,
+		AllowPruneBaseline:   true,
+		MissingScanIsPending: true,
 	}); err != nil {
 		errorJSON(w, 500, err.Error())
 		return

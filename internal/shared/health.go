@@ -77,6 +77,7 @@ const (
 	ImageScanStatusDone        = "done"
 	ImageScanStatusFailed      = "failed"
 	ImageScanStatusUnsupported = "unsupported"
+	ImageScanStatusNotQueued   = "notQueued"
 )
 
 // DockerAllowedVersionEnvVars lists the ONLY container/image environment
@@ -424,18 +425,20 @@ type HealthImageScanResult struct {
 // HealthImageContainerScan describes the vulnerability scan state and findings
 // for one running Docker container on a server.
 type HealthImageContainerScan struct {
-	ContainerName string                 `json:"containerName"`
-	Image         string                 `json:"image"`
-	ImageRef      string                 `json:"imageRef,omitempty"`
-	Digest        string                 `json:"digest,omitempty"`
-	Platform      string                 `json:"platform,omitempty"`
-	Exposed       bool                   `json:"exposed,omitempty"`
-	Status        string                 `json:"status"` // queued | running | done | failed | unsupported
-	Error         string                 `json:"error,omitempty"`
-	FinishedAt    *time.Time             `json:"finishedAt,omitempty"`
-	DBUpdatedAt   *time.Time             `json:"dbUpdatedAt,omitempty"`
-	TrivyVersion  string                 `json:"trivyVersion,omitempty"`
-	Result        *HealthImageScanResult `json:"result,omitempty"`
+	ContainerName      string                 `json:"containerName"`
+	Image              string                 `json:"image"`
+	ImageRef           string                 `json:"imageRef,omitempty"`
+	Digest             string                 `json:"digest,omitempty"`
+	Platform           string                 `json:"platform,omitempty"`
+	Exposed            bool                   `json:"exposed,omitempty"`
+	Status             string                 `json:"status"` // queued | running | done | failed | unsupported | notQueued
+	Error              string                 `json:"error,omitempty"`
+	FinishedAt         *time.Time             `json:"finishedAt,omitempty"`
+	DBUpdatedAt        *time.Time             `json:"dbUpdatedAt,omitempty"`
+	TrivyVersion       string                 `json:"trivyVersion,omitempty"`
+	Result             *HealthImageScanResult `json:"result,omitempty"`
+	Rescanning         bool                   `json:"rescanning,omitempty"`
+	PreviousFinishedAt *time.Time             `json:"previousFinishedAt,omitempty"`
 }
 
 // HealthTrivyStatus summarizes mui-trivy configuration, vulnerability DB freshness,

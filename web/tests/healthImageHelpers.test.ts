@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  IMAGE_SCAN_POLL_MAX_MS,
+  formatImageRescanningNote,
   formatImageScanDBStatus,
   formatImageScanStatusBadge,
   formatImageScanStatusLine,
+  isImageScanPollTimedOut,
   vulnerabilityAdvisoryURL,
 } from "../src/forms/healthImageHelpers.ts";
 
@@ -113,4 +116,43 @@ test("formatImageScanDBStatus handles known, stale, and unknown timestamps", () 
     formatImageScanDBStatus("2026-12-01T07:06:32Z", true, () => "2026-12-01 15:06"),
     { text: "漏洞库更新于 2026-12-01 15:06", stale: true },
   );
+});
+
+test("notQueued status displays expected badge and status text", () => {
+  assert.equal(formatImageScanStatusBadge({ status: "notQueued" }).label, "未入队");
+  assert.equal(
+    formatImageScanStatusLine({ image: "nginx:1.26.2", status: "notQueued" }),
+    "nginx:1.26.2 · 尚未加入扫描队列，下次体检时扫描",
+  );
+  assert.equal(
+    formatImageScanStatusLine({
+      image: "nginx:1.26.2",
+      status: "notQueued",
+      error: "尚未加入扫描队列，下次体检时扫描",
+    }),
+    "nginx:1.26.2 · 尚未加入扫描队列，下次体检时扫描",
+  );
+});
+
+test("formatImageRescanningNote formats retained result notice during rescan", () => {
+  assert.equal(formatImageRescanningNote({ rescanning: false }), null);
+  assert.equal(
+    formatImageRescanningNote(
+      { rescanning: true, previousFinishedAt: "2026-12-10T08:30:00Z" },
+      () => "2026-12-10 16:30",
+    ),
+    "正在重新扫描（显示 2026-12-10 16:30 的结果）",
+  );
+  assert.equal(
+    formatImageRescanningNote({ rescanning: true }),
+    "正在重新扫描（显示上次扫描的结果）",
+  );
+});
+
+test("isImageScanPollTimedOut enforces the 20-minute continuous polling cap", () => {
+  const start = 1_700_000_000_000;
+  assert.equal(isImageScanPollTimedOut(0, start), false);
+  assert.equal(isImageScanPollTimedOut(start, start + IMAGE_SCAN_POLL_MAX_MS - 1), false);
+  assert.equal(isImageScanPollTimedOut(start, start + IMAGE_SCAN_POLL_MAX_MS), true);
+  assert.equal(isImageScanPollTimedOut(start, start + IMAGE_SCAN_POLL_MAX_MS + 10_000), true);
 });

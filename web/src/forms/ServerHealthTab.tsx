@@ -20,9 +20,11 @@ import { useApp } from "../app/context";
 import { setNotice } from "../app/feedback";
 import { supportsGitHubUpgrade } from "../app/helpers";
 import {
+  formatImageRescanningNote,
   formatImageScanDBStatus,
   formatImageScanStatusBadge,
   formatImageScanStatusLine,
+  isImageScanPollTimedOut,
   vulnerabilityAdvisoryURL,
 } from "./healthImageHelpers";
 import {
@@ -675,11 +677,13 @@ function RemediationBlock({
 function ImageVulnSection({
   scans,
   pendingCount,
+  pollTimedOut,
   dbUpdatedAt,
   dbStale,
 }: {
   scans: HealthImageContainerScan[];
   pendingCount: number;
+  pollTimedOut?: boolean;
   dbUpdatedAt?: string;
   dbStale?: boolean;
 }) {
@@ -702,7 +706,11 @@ function ImageVulnSection({
             <span className="pill neutral healthMiniPill">Java 依赖未扫描</span>
           )}
           {pendingCount > 0 && (
-            <span className="pill accent healthMiniPill">扫描中，每 10 秒自动刷新</span>
+            pollTimedOut ? (
+              <span className="pill warn healthMiniPill">扫描时间较长，请稍后手动刷新</span>
+            ) : (
+              <span className="pill accent healthMiniPill">扫描中，每 10 秒自动刷新</span>
+            )
           )}
         </div>
 
@@ -710,6 +718,7 @@ function ImageVulnSection({
           {scans.map((scan, idx) => {
             const badge = formatImageScanStatusBadge(scan);
             const summaryLine = formatImageScanStatusLine(scan);
+            const rescanNote = formatImageRescanningNote(scan);
             const result = scan.result;
             const findings = result?.findings ?? [];
             const unfixedTotal = (result?.criticalUnfixed ?? 0) + (result?.highUnfixed ?? 0);
@@ -724,6 +733,9 @@ function ImageVulnSection({
                     <span className={badge.cls}>{badge.label}</span>
                   </div>
                   <div className="healthImgStatusLine mono">{summaryLine}</div>
+                  {rescanNote && (
+                    <div className="hint healthImgNote">{rescanNote}</div>
+                  )}
                 </div>
 
                 {scan.status === "done" && result && (
@@ -841,8 +853,11 @@ export default function ServerHealthTab({
   const [ignoreError, setIgnoreError] = useState("");
   const [baselineModal, setBaselineModal] = useState<BaselineModalState | null>(null);
   const [baselineError, setBaselineError] = useState("");
+  const [imagePollTimedOut, setImagePollTimedOut] = useState(false);
   const wasScanningRef = useRef(false);
   const wasImageScanningRef = useRef(false);
+  const imagePollStartedAtRef = useRef<number>(0);
+  const imagePollReportKeyRef = useRef<string>("");
 
   const load = useCallback(async (silent = false, preserveError = false) => {
     if (!silent && !preserveError) setLoadError("");
@@ -873,6 +888,7 @@ export default function ServerHealthTab({
 
   const isScanning = !!report?.activeScan || triggering;
   const imageScanPending = (report?.imageScanPendingCount ?? 0) > 0;
+  const imagePollReportKey = report ? `${serverId}|${report.scannedAt || ""}` : serverId;
 
   useEffect(() => {
     onBusyChange?.(triggering || upgrading || mutating);
@@ -887,14 +903,34 @@ export default function ServerHealthTab({
     return () => clearInterval(timer);
   }, [report?.activeScan, load]);
 
-  // Poll every 10s while container image vulnerability scans are still running.
+  // Poll every 10s while container image vulnerability scans are still running,
+  // stopping after 20 minutes of continuous polling on the same report.
   useEffect(() => {
-    if (!imageScanPending) return;
+    if (!imageScanPending) {
+      imagePollStartedAtRef.current = 0;
+      imagePollReportKeyRef.current = imagePollReportKey;
+      setImagePollTimedOut(false);
+      return;
+    }
+    if (imagePollReportKeyRef.current !== imagePollReportKey || imagePollStartedAtRef.current <= 0) {
+      imagePollReportKeyRef.current = imagePollReportKey;
+      imagePollStartedAtRef.current = Date.now();
+      setImagePollTimedOut(false);
+    }
+    if (isImageScanPollTimedOut(imagePollStartedAtRef.current, Date.now())) {
+      setImagePollTimedOut(true);
+      return;
+    }
     const timer = setInterval(() => {
+      if (isImageScanPollTimedOut(imagePollStartedAtRef.current, Date.now())) {
+        setImagePollTimedOut(true);
+        clearInterval(timer);
+        return;
+      }
       void load(true);
     }, 10_000);
     return () => clearInterval(timer);
-  }, [imageScanPending, load]);
+  }, [imageScanPending, imagePollReportKey, load]);
 
   const startScan = async () => {
     setLoadError("");
@@ -1361,6 +1397,7 @@ export default function ServerHealthTab({
               <ImageVulnSection
                 scans={report.imageScans}
                 pendingCount={report.imageScanPendingCount ?? 0}
+                pollTimedOut={imagePollTimedOut}
                 dbUpdatedAt={report.imageScanDbUpdatedAt}
                 dbStale={report.imageScanDbStale}
               />

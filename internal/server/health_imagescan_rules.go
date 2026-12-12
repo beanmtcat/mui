@@ -12,6 +12,7 @@ import (
 const (
 	imageScanNotDeployedSummary = "面板未部署 mui-trivy，镜像漏洞扫描未启用"
 	imageScanDisabledSummary    = "已在设置中关闭"
+	imageScanNotQueuedReason    = "尚未加入扫描队列，下次体检时扫描"
 )
 
 type evaluatedContainerImage struct {
@@ -74,17 +75,54 @@ func resolveServerImageContainerScans(facts shared.HealthFacts, ctx healthEvalCo
 		row, exists := ctx.ImageScans[key]
 		pending := false
 		if !exists {
-			view.Status = shared.ImageScanStatusQueued
-			pending = true
+			if ctx.MissingScanIsPending {
+				view.Status = shared.ImageScanStatusQueued
+				pending = true
+			} else {
+				view.Status = shared.ImageScanStatusNotQueued
+				view.Error = imageScanNotQueuedReason
+			}
 		} else {
 			switch row.Status {
 			case shared.ImageScanStatusQueued, shared.ImageScanStatusRunning:
-				view.Status = row.Status
-				pending = true
+				if row.PrevResult != nil && !row.PrevFinishedAt.IsZero() && now.Sub(row.PrevFinishedAt) < imageScanPrevResultMaxAge {
+					view.Status = shared.ImageScanStatusDone
+					view.Rescanning = true
+					ft := row.PrevFinishedAt
+					view.FinishedAt = &ft
+					pft := row.PrevFinishedAt
+					view.PreviousFinishedAt = &pft
+					view.TrivyVersion = row.PrevTrivyVersion
+					if !row.PrevDBUpdatedAt.IsZero() {
+						dt := row.PrevDBUpdatedAt
+						view.DBUpdatedAt = &dt
+					}
+					cp := *row.PrevResult
+					view.Result = &cp
+				} else {
+					view.Status = row.Status
+					pending = true
+				}
 			case shared.ImageScanStatusDone:
 				if ctx.ImageScanPendingOnExpired && (row.FinishedAt.IsZero() || now.Sub(row.FinishedAt) >= imageScanCacheTTL) {
-					view.Status = shared.ImageScanStatusQueued
-					pending = true
+					if row.Result != nil && !row.FinishedAt.IsZero() && now.Sub(row.FinishedAt) < imageScanPrevResultMaxAge {
+						view.Status = shared.ImageScanStatusDone
+						view.Rescanning = true
+						ft := row.FinishedAt
+						view.FinishedAt = &ft
+						pft := row.FinishedAt
+						view.PreviousFinishedAt = &pft
+						view.TrivyVersion = row.TrivyVersion
+						if !row.DBUpdatedAt.IsZero() {
+							dt := row.DBUpdatedAt
+							view.DBUpdatedAt = &dt
+						}
+						cp := *row.Result
+						view.Result = &cp
+					} else {
+						view.Status = shared.ImageScanStatusQueued
+						pending = true
+					}
 				} else {
 					view.Status = shared.ImageScanStatusDone
 					view.TrivyVersion = row.TrivyVersion
@@ -124,8 +162,13 @@ func resolveServerImageContainerScans(facts shared.HealthFacts, ctx healthEvalCo
 				view.Status = shared.ImageScanStatusUnsupported
 				view.Error = row.Error
 			default:
-				view.Status = shared.ImageScanStatusQueued
-				pending = true
+				if ctx.MissingScanIsPending {
+					view.Status = shared.ImageScanStatusQueued
+					pending = true
+				} else {
+					view.Status = shared.ImageScanStatusNotQueued
+					view.Error = imageScanNotQueuedReason
+				}
 			}
 		}
 		if pending {
@@ -229,11 +272,20 @@ func formatContainerVulnSummaryLine(it evaluatedContainerImage) string {
 		return ""
 	}
 	expTag := containerExposureInlineTag(it.Target.Exposure)
-	return fmt.Sprintf("%s（%s%s）：有修复版本 严重 %d / 高危 %d，无修复版本 严重 %d / 高危 %d，中危 %d / 低危 %d",
+	rescanTag := ""
+	if it.View.Rescanning {
+		if it.View.PreviousFinishedAt != nil && !it.View.PreviousFinishedAt.IsZero() {
+			rescanTag = fmt.Sprintf("（正在重新扫描，显示 %s 的结果）", it.View.PreviousFinishedAt.UTC().Format("2006-01-02 15:04 UTC"))
+		} else {
+			rescanTag = "（正在重新扫描）"
+		}
+	}
+	return fmt.Sprintf("%s（%s%s）：有修复版本 严重 %d / 高危 %d，无修复版本 严重 %d / 高危 %d，中危 %d / 低危 %d%s",
 		it.View.ContainerName, it.View.Image, expTag,
 		r.CriticalFixable, r.HighFixable,
 		r.CriticalUnfixed, r.HighUnfixed,
 		r.Medium, r.Low,
+		rescanTag,
 	)
 }
 
@@ -254,6 +306,7 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 	var vulnItems []evaluatedContainerImage
 	var doneLines []string
 	var pendingNames []string
+	var notQueuedNames []string
 	doneCount := 0
 	anyCritPublic := false
 	anyCritPrivate := false
@@ -264,6 +317,10 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 	for _, it := range items {
 		if it.Pending {
 			pendingNames = append(pendingNames, it.View.ContainerName)
+			continue
+		}
+		if it.View.Status == shared.ImageScanStatusNotQueued {
+			notQueuedNames = append(notQueuedNames, it.View.ContainerName)
 			continue
 		}
 		if it.View.Status != shared.ImageScanStatusDone || it.View.Result == nil {
@@ -332,7 +389,22 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 		return res
 	}
 
-	// 3. Nothing scanned successfully (all failed or unsupported).
+	// 3. Unqueued images remain (e.g. enqueue failed or Trivy was configured
+	//    after this report was saved): return unknown and DO count toward the
+	//    1/3 incomplete rule (ImageScanPending=false).
+	if len(notQueuedNames) > 0 {
+		res.Status = shared.HealthStatusUnknown
+		res.Summary = "部分镜像尚未扫描"
+		var parts []string
+		if len(doneLines) > 0 {
+			parts = append(parts, doneLines...)
+		}
+		parts = append(parts, fmt.Sprintf("尚未加入扫描队列（%s）：%s", imageScanNotQueuedReason, strings.Join(notQueuedNames, "、")))
+		res.Actual = strings.Join(parts, "；")
+		return res
+	}
+
+	// 4. Nothing scanned successfully (all failed or unsupported).
 	if doneCount == 0 {
 		res.Status = shared.HealthStatusUnknown
 		res.Summary = "运行中的容器均未能完成镜像漏洞扫描"

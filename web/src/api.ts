@@ -434,12 +434,14 @@ export type HealthImageContainerScan = {
   digest?: string;
   platform?: string;
   exposed?: boolean;
-  status: "queued" | "running" | "done" | "failed" | "unsupported" | string;
+  status: "queued" | "running" | "done" | "failed" | "unsupported" | "notQueued" | string;
   error?: string;
   finishedAt?: string;
   dbUpdatedAt?: string;
   trivyVersion?: string;
   result?: HealthImageScanResult;
+  rescanning?: boolean;
+  previousFinishedAt?: string;
 };
 export type ServerHealthReport = {
   serverId: string;

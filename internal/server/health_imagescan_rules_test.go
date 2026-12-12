@@ -689,3 +689,193 @@ func TestContainerPubliclyExposed_HostNetworkAndBridge(t *testing.T) {
 		}
 	})
 }
+
+func TestImageScanRescanRetainsPrevResultAndClearsOnCompletion(t *testing.T) {
+	p := newTestMui(t)
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	c := testDockerContainer("web", "ghcr.io/acme/web:2.0.0", testDigestA, true)
+	facts := shared.HealthFacts{
+		Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: []shared.HealthDockerContainer{c}},
+	}
+
+	// 1. Seed a completed scan at t0 with 1 fixable critical vulnerability.
+	if _, err := p.store.EnqueueImageScan(testDigestA, "linux/amd64", "ghcr.io/acme/web@"+testDigestA, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.store.ClaimNextImageScan(t0, 2); err != nil {
+		t.Fatal(err)
+	}
+	oldRes := &shared.HealthImageScanResult{CriticalFixable: 1, HighFixable: 2, Total: 3, JavaDBSkipped: true}
+	if ok, err := p.store.CompleteImageScan(testDigestA, "linux/amd64", shared.ImageScanStatusDone, "", "0.77.0", t0.Add(-time.Hour), oldRes, t0); err != nil || !ok {
+		t.Fatalf("complete initial scan: ok=%v err=%v", ok, err)
+	}
+
+	// 2. After 25h (< 7d), re-enqueue copies result/finished_at/db/ver to prev_* and switches to queued.
+	tRescan := t0.Add(25 * time.Hour)
+	enq, err := p.store.EnqueueImageScan(testDigestA, "linux/amd64", "ghcr.io/acme/web@"+testDigestA, tRescan)
+	if err != nil || !enq {
+		t.Fatalf("re-enqueue expired done: enq=%v err=%v", enq, err)
+	}
+	row, err := p.store.LoadImageScan(testDigestA, "linux/amd64")
+	if err != nil || row == nil || row.Status != shared.ImageScanStatusQueued || row.PrevResult == nil || row.PrevResult.CriticalFixable != 1 || !row.PrevFinishedAt.Equal(t0) {
+		t.Fatalf("expected queued with snapshotted prev_*, got %+v err=%v", row, err)
+	}
+
+	// While queued (< 7d): uses previous result, NOT pending, image.vuln stays fail/high, view flags Rescanning=true.
+	evalCtx := healthEvalContext{
+		Now:              tRescan,
+		TrivyConfigured:  true,
+		ImageScanEnabled: true,
+		ImageScans:       map[imageScanKey]storedImageScan{{Digest: testDigestA, Platform: "linux/amd64"}: *row},
+	}
+	items, pending := resolveServerImageContainerScans(facts, evalCtx)
+	if pending != 0 || len(items) != 1 || items[0].View.Status != shared.ImageScanStatusDone || !items[0].View.Rescanning || items[0].View.PreviousFinishedAt == nil || !items[0].View.PreviousFinishedAt.Equal(t0) {
+		t.Fatalf("queued rescan <7d should retain old result: pending=%d items=%+v", pending, items)
+	}
+	iv := evalImageVuln(facts, evalCtx)
+	if iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityHigh || !strings.Contains(iv.Actual, "正在重新扫描") {
+		t.Fatalf("image.vuln during rescan <7d want fail/high with rescanning note, got %+v", iv)
+	}
+
+	// Claim -> running: still retains old result while < 7d.
+	if _, err := p.store.ClaimNextImageScan(tRescan.Add(time.Minute), 2); err != nil {
+		t.Fatal(err)
+	}
+	rowRun, _ := p.store.LoadImageScan(testDigestA, "linux/amd64")
+	evalCtx.ImageScans[imageScanKey{Digest: testDigestA, Platform: "linux/amd64"}] = *rowRun
+	itemsRun, pendingRun := resolveServerImageContainerScans(facts, evalCtx)
+	if pendingRun != 0 || itemsRun[0].View.Status != shared.ImageScanStatusDone || !itemsRun[0].View.Rescanning {
+		t.Fatalf("running rescan <7d should retain old result: pending=%d view=%+v", pendingRun, itemsRun[0].View)
+	}
+
+	// 3. If prev_finished_at is older than 7 days, do NOT use old result -> show pending/scanning.
+	evalCtxOld := evalCtx
+	evalCtxOld.Now = t0.Add(7*24*time.Hour + time.Minute)
+	itemsOld, pendingOld := resolveServerImageContainerScans(facts, evalCtxOld)
+	if pendingOld != 1 || itemsOld[0].View.Status != shared.ImageScanStatusRunning || itemsOld[0].View.Rescanning {
+		t.Fatalf("rescan >7d old prev must fall back to pending: pending=%d view=%+v", pendingOld, itemsOld[0].View)
+	}
+	ivOld := evalImageVuln(facts, evalCtxOld)
+	if ivOld.Status != shared.HealthStatusUnknown || !ivOld.ImageScanPending {
+		t.Fatalf("image.vuln with >7d prev want unknown+pending, got %+v", ivOld)
+	}
+
+	// 4. Complete rescan as done -> prev_* cleared, new clean result used.
+	tDone := tRescan.Add(2 * time.Minute)
+	newRes := &shared.HealthImageScanResult{CriticalFixable: 0, HighFixable: 0, Medium: 1, Total: 1, JavaDBSkipped: true}
+	if ok, err := p.store.CompleteImageScan(testDigestA, "linux/amd64", shared.ImageScanStatusDone, "", "0.77.0", tDone, newRes, tDone); err != nil || !ok {
+		t.Fatalf("complete rescan done: ok=%v err=%v", ok, err)
+	}
+	rowDone, _ := p.store.LoadImageScan(testDigestA, "linux/amd64")
+	if rowDone.PrevResult != nil || !rowDone.PrevFinishedAt.IsZero() || rowDone.Result == nil || rowDone.Result.CriticalFixable != 0 {
+		t.Fatalf("done completion must clear prev_* and store new result: %+v", rowDone)
+	}
+
+	// 5. Re-enqueue after 25h again, claim, then fail -> prev_* cleared, status shows failed (no fallback).
+	tRescan2 := tDone.Add(25 * time.Hour)
+	if enq, err := p.store.EnqueueImageScan(testDigestA, "linux/amd64", "ghcr.io/acme/web@"+testDigestA, tRescan2); err != nil || !enq {
+		t.Fatalf("second re-enqueue: enq=%v err=%v", enq, err)
+	}
+	if _, err := p.store.ClaimNextImageScan(tRescan2, 2); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := p.store.CompleteImageScan(testDigestA, "linux/amd64", shared.ImageScanStatusFailed, "registry error", "0.77.0", tRescan2, nil, tRescan2.Add(time.Minute)); err != nil || !ok {
+		t.Fatalf("complete rescan failed: ok=%v err=%v", ok, err)
+	}
+	rowFail, _ := p.store.LoadImageScan(testDigestA, "linux/amd64")
+	if rowFail.Status != shared.ImageScanStatusFailed || rowFail.PrevResult != nil || !rowFail.PrevFinishedAt.IsZero() {
+		t.Fatalf("failed completion must clear prev_* and report failed: %+v", rowFail)
+	}
+	evalCtxFail := healthEvalContext{
+		Now:              tRescan2.Add(2 * time.Minute),
+		TrivyConfigured:  true,
+		ImageScanEnabled: true,
+		ImageScans:       map[imageScanKey]storedImageScan{{Digest: testDigestA, Platform: "linux/amd64"}: *rowFail},
+	}
+	itemsFail, pendingFail := resolveServerImageContainerScans(facts, evalCtxFail)
+	if pendingFail != 0 || itemsFail[0].View.Status != shared.ImageScanStatusFailed || itemsFail[0].View.Rescanning {
+		t.Fatalf("failed rescan must show failed without falling back: pending=%d view=%+v", pendingFail, itemsFail[0].View)
+	}
+}
+
+func TestImageScanMissingRecordPendingVsNotQueuedAndLateTrivyEnable(t *testing.T) {
+	now := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+	c := testDockerContainer("web", "ghcr.io/acme/web:2.0.0", testDigestA, false)
+	facts := shared.HealthFacts{
+		Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: []shared.HealthDockerContainer{c}},
+	}
+
+	// 1. Main upload flow (MissingScanIsPending=true): missing row -> queued/pending, excluded from 1/3 incomplete.
+	ctxMain := healthEvalContext{
+		Now:                  now,
+		TrivyConfigured:      true,
+		ImageScanEnabled:     true,
+		MissingScanIsPending: true,
+	}
+	itemsMain, pendingMain := resolveServerImageContainerScans(facts, ctxMain)
+	if pendingMain != 1 || itemsMain[0].View.Status != shared.ImageScanStatusQueued {
+		t.Fatalf("main path missing row want pending=1 queued, got pending=%d status=%s", pendingMain, itemsMain[0].View.Status)
+	}
+	ivMain := evalImageVuln(facts, ctxMain)
+	if ivMain.Status != shared.HealthStatusUnknown || !ivMain.ImageScanPending {
+		t.Fatalf("main path missing row want unknown+pending, got %+v", ivMain)
+	}
+	if grade, _, _ := computeHealthGrade([]shared.HealthCheckResult{
+		{ID: "patch.security", Status: shared.HealthStatusPass, Severity: shared.HealthSeverityHigh},
+		ivMain,
+	}); grade != shared.HealthGradeGood {
+		t.Fatalf("main path pending unknown must NOT trigger incomplete grade, got %s", grade)
+	}
+
+	// 2. Non-upload path (MissingScanIsPending=false): missing row -> notQueued, pending=0,
+	//    image.vuln=unknown ("部分镜像尚未扫描") AND counts toward 1/3 incomplete rule!
+	ctxRead := healthEvalContext{
+		Now:                  now,
+		TrivyConfigured:      true,
+		ImageScanEnabled:     true,
+		MissingScanIsPending: false,
+	}
+	itemsRead, pendingRead := resolveServerImageContainerScans(facts, ctxRead)
+	if pendingRead != 0 || itemsRead[0].View.Status != shared.ImageScanStatusNotQueued || itemsRead[0].View.Error != imageScanNotQueuedReason {
+		t.Fatalf("non-upload missing row want pending=0 notQueued, got pending=%d view=%+v", pendingRead, itemsRead[0].View)
+	}
+	ivRead := evalImageVuln(facts, ctxRead)
+	if ivRead.Status != shared.HealthStatusUnknown || ivRead.ImageScanPending || ivRead.Summary != "部分镜像尚未扫描" {
+		t.Fatalf("non-upload missing row want unknown/non-pending/'部分镜像尚未扫描', got %+v", ivRead)
+	}
+	if grade, _, _ := computeHealthGrade([]shared.HealthCheckResult{
+		{ID: "patch.security", Status: shared.HealthStatusPass, Severity: shared.HealthSeverityHigh},
+		ivRead,
+	}); grade != shared.HealthGradeIncomplete {
+		t.Fatalf("notQueued unknown MUST count toward 1/3 incomplete rule (1/2 -> incomplete), got %s", grade)
+	}
+
+	// 3. Report evaluated when Trivy was NOT configured, then Trivy gets configured later:
+	//    GET /api/servers/{id}/health must show notQueued and ImageScanPendingCount==0 (never "扫描中").
+	p := newTestMui(t)
+	p.app.healthNow = func() time.Time { return now }
+	p.app.trivyURL = "" // Initially unconfigured.
+
+	uploadFacts := cleanPhaseCFacts(now)
+	uploadFacts.Docker = &shared.HealthDockerFacts{
+		DockerPresent: true,
+		Containers:    []shared.HealthDockerContainer{c},
+	}
+	srv := seedHealthServerAndUpload(t, p, "srv-late-trivy", "tok-late-trivy", uploadFacts, now, "52000000000000000000000000000001")
+
+	// Enable Trivy later without a new scan yet.
+	p.app.trivyURL = "http://mui-trivy:4954"
+	code, body := healthAPICall(p, "GET", "/api/servers/"+srv.ID+"/health", nil)
+	if code != 200 {
+		t.Fatalf("GET health after late trivy enable: %d %s", code, body)
+	}
+	var rep shared.ServerHealthReport
+	_ = json.Unmarshal([]byte(body), &rep)
+	if rep.ImageScanPendingCount != 0 {
+		t.Fatalf("late-enabled trivy report must not be pending, got ImageScanPendingCount=%d", rep.ImageScanPendingCount)
+	}
+	if len(rep.ImageScans) != 1 || rep.ImageScans[0].Status != shared.ImageScanStatusNotQueued || rep.ImageScans[0].Error != imageScanNotQueuedReason {
+		t.Fatalf("late-enabled trivy report expected notQueued scan view, got %+v", rep.ImageScans)
+	}
+}

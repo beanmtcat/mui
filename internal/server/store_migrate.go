@@ -375,6 +375,7 @@ ARM64 服务器将 amd64 换成 arm64。已是当前构建、Agent 不支持自�
 		`CREATE TABLE IF NOT EXISTS mui_image_scans (digest TEXT NOT NULL, platform TEXT NOT NULL, image_ref TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', queued_at BIGINT NOT NULL DEFAULT 0, started_at BIGINT NOT NULL DEFAULT 0, finished_at BIGINT NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, trivy_version TEXT NOT NULL DEFAULT '', db_updated_at BIGINT NOT NULL DEFAULT 0, result TEXT NOT NULL DEFAULT '', PRIMARY KEY(digest, platform))`,
 		`CREATE INDEX IF NOT EXISTS mui_idx_image_scans_status_queued ON mui_image_scans(status, queued_at)`,
 	},
+	{},
 }
 
 var dataMigrations = map[int64]func(*sql.Tx, string) error{
@@ -383,6 +384,7 @@ var dataMigrations = map[int64]func(*sql.Tx, string) error{
 	38: migrateHealthReportEnrollGeneration,
 	39: migrateHealthIgnoreEnrollGeneration,
 	40: migrateHealthIgnoreRevision,
+	42: migrateImageScanPrevResult,
 }
 
 func columnExists(tx *sql.Tx, driver, table, column string) (bool, error) {
@@ -511,6 +513,31 @@ func migrateHealthIgnoreRevision(tx *sql.Tx, driver string) error {
 	}
 	if !hasActive {
 		if _, err := tx.Exec(`ALTER TABLE mui_health_ignores ADD COLUMN active INTEGER NOT NULL DEFAULT 1`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func migrateImageScanPrevResult(tx *sql.Tx, driver string) error {
+	cols := []struct {
+		name string
+		ddl  string
+	}{
+		{"prev_result", `ALTER TABLE mui_image_scans ADD COLUMN prev_result TEXT NOT NULL DEFAULT ''`},
+		{"prev_finished_at", `ALTER TABLE mui_image_scans ADD COLUMN prev_finished_at BIGINT NOT NULL DEFAULT 0`},
+		{"prev_db_updated_at", `ALTER TABLE mui_image_scans ADD COLUMN prev_db_updated_at BIGINT NOT NULL DEFAULT 0`},
+		{"prev_trivy_version", `ALTER TABLE mui_image_scans ADD COLUMN prev_trivy_version TEXT NOT NULL DEFAULT ''`},
+	}
+	for _, col := range cols {
+		exists, err := columnExists(tx, driver, "mui_image_scans", col.name)
+		if err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
+		if _, err := tx.Exec(col.ddl); err != nil {
 			return err
 		}
 	}

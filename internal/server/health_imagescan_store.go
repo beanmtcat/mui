@@ -11,6 +11,7 @@ import (
 
 const (
 	imageScanCacheTTL          = 24 * time.Hour
+	imageScanPrevResultMaxAge  = 7 * 24 * time.Hour
 	imageScanFailedBackoff     = 1 * time.Hour
 	imageScanRunningStaleAfter = 15 * time.Minute
 	maxImageScanConcurrency    = 2
@@ -18,34 +19,42 @@ const (
 	imageScanPGLockKey int64 = 0x6d7569696d677363
 )
 
+const imageScanSelectCols = `digest,platform,image_ref,status,error,queued_at,started_at,finished_at,attempts,trivy_version,db_updated_at,result,prev_result,prev_finished_at,prev_db_updated_at,prev_trivy_version`
+
 type imageScanKey struct {
 	Digest   string
 	Platform string
 }
 
 type storedImageScan struct {
-	Digest       string
-	Platform     string
-	ImageRef     string
-	Status       string
-	Error        string
-	QueuedAt     time.Time
-	StartedAt    time.Time
-	FinishedAt   time.Time
-	Attempts     int
-	TrivyVersion string
-	DBUpdatedAt  time.Time
-	Result       *shared.HealthImageScanResult
+	Digest           string
+	Platform         string
+	ImageRef         string
+	Status           string
+	Error            string
+	QueuedAt         time.Time
+	StartedAt        time.Time
+	FinishedAt       time.Time
+	Attempts         int
+	TrivyVersion     string
+	DBUpdatedAt      time.Time
+	Result           *shared.HealthImageScanResult
+	PrevResult       *shared.HealthImageScanResult
+	PrevFinishedAt   time.Time
+	PrevDBUpdatedAt  time.Time
+	PrevTrivyVersion string
 }
 
 func scanStoredImageScanRow(scanner interface{ Scan(...any) error }) (storedImageScan, error) {
 	var row storedImageScan
 	var queuedMs, startedMs, finishedMs, dbUpdatedMs int64
-	var resultRaw string
+	var prevFinishedMs, prevDBUpdatedMs int64
+	var resultRaw, prevResultRaw string
 	if err := scanner.Scan(
 		&row.Digest, &row.Platform, &row.ImageRef, &row.Status, &row.Error,
 		&queuedMs, &startedMs, &finishedMs, &row.Attempts, &row.TrivyVersion,
 		&dbUpdatedMs, &resultRaw,
+		&prevResultRaw, &prevFinishedMs, &prevDBUpdatedMs, &row.PrevTrivyVersion,
 	); err != nil {
 		return storedImageScan{}, err
 	}
@@ -65,6 +74,18 @@ func scanStoredImageScanRow(scanner interface{ Scan(...any) error }) (storedImag
 		var parsed shared.HealthImageScanResult
 		if json.Unmarshal([]byte(resultRaw), &parsed) == nil {
 			row.Result = &parsed
+		}
+	}
+	if prevFinishedMs > 0 {
+		row.PrevFinishedAt = time.UnixMilli(prevFinishedMs).UTC()
+	}
+	if prevDBUpdatedMs > 0 {
+		row.PrevDBUpdatedAt = time.UnixMilli(prevDBUpdatedMs).UTC()
+	}
+	if prevResultRaw != "" && prevResultRaw != "null" && prevResultRaw != "{}" {
+		var parsedPrev shared.HealthImageScanResult
+		if json.Unmarshal([]byte(prevResultRaw), &parsedPrev) == nil {
+			row.PrevResult = &parsedPrev
 		}
 	}
 	return row, nil
@@ -94,8 +115,7 @@ func (s *Store) withImageScanLockTx(fn func(tx *sql.Tx) error) error {
 // LoadImageScan loads one persisted image scan row by (digest, platform).
 func (s *Store) LoadImageScan(digest, platform string) (*storedImageScan, error) {
 	row, err := scanStoredImageScanRow(s.DB.QueryRow(
-		`SELECT digest,platform,image_ref,status,error,queued_at,started_at,finished_at,attempts,trivy_version,db_updated_at,result
-		 FROM mui_image_scans WHERE digest=$1 AND platform=$2`,
+		`SELECT `+imageScanSelectCols+` FROM mui_image_scans WHERE digest=$1 AND platform=$2`,
 		digest, platform,
 	))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -154,6 +174,19 @@ func (s *Store) EnqueueImageScan(digest, platform, imageRef string, now time.Tim
 				if finishedMs > 0 && now.UTC().Sub(time.UnixMilli(finishedMs).UTC()) < imageScanCacheTTL {
 					return nil
 				}
+				// Re-enqueuing an expired done scan: snapshot previous result so
+				// servers keep evaluating and displaying it during the rescan.
+				if _, err := tx.Exec(
+					`UPDATE mui_image_scans
+					 SET prev_result=result, prev_finished_at=finished_at, prev_db_updated_at=db_updated_at, prev_trivy_version=trivy_version,
+					     image_ref=$1, status=$2, error='', queued_at=$3, started_at=0, finished_at=0, result=''
+					 WHERE digest=$4 AND platform=$5`,
+					imageRef, shared.ImageScanStatusQueued, nowMs, digest, platform,
+				); err != nil {
+					return err
+				}
+				enqueued = true
+				return nil
 			case shared.ImageScanStatusFailed:
 				if finishedMs > 0 && now.UTC().Sub(time.UnixMilli(finishedMs).UTC()) < imageScanFailedBackoff {
 					return nil
@@ -161,7 +194,8 @@ func (s *Store) EnqueueImageScan(digest, platform, imageRef string, now time.Tim
 			}
 			if _, err := tx.Exec(
 				`UPDATE mui_image_scans
-				 SET image_ref=$1,status=$2,error='',queued_at=$3,started_at=0,finished_at=0,result=''
+				 SET prev_result='', prev_finished_at=0, prev_db_updated_at=0, prev_trivy_version='',
+				     image_ref=$1, status=$2, error='', queued_at=$3, started_at=0, finished_at=0, result=''
 				 WHERE digest=$4 AND platform=$5`,
 				imageRef, shared.ImageScanStatusQueued, nowMs, digest, platform,
 			); err != nil {
@@ -236,7 +270,7 @@ func (s *Store) ReclaimStaleRunningImageScans(now time.Time) ([]storedImageScan,
 	var reclaimed []storedImageScan
 	err := s.withImageScanLockTx(func(tx *sql.Tx) error {
 		rows, err := tx.Query(
-			`SELECT digest,platform,image_ref,status,error,queued_at,started_at,finished_at,attempts,trivy_version,db_updated_at,result
+			`SELECT `+imageScanSelectCols+`
 			 FROM mui_image_scans
 			 WHERE status=$1 AND started_at>0 AND started_at<=$2`,
 			shared.ImageScanStatusRunning, cutoffMs,
@@ -262,7 +296,8 @@ func (s *Store) ReclaimStaleRunningImageScans(now time.Time) ([]storedImageScan,
 			r := &reclaimed[i]
 			res, err := tx.Exec(
 				`UPDATE mui_image_scans
-				 SET status=$1, error=$2, finished_at=$3
+				 SET status=$1, error=$2, finished_at=$3,
+				     prev_result='', prev_finished_at=0, prev_db_updated_at=0, prev_trivy_version=''
 				 WHERE digest=$4 AND platform=$5 AND status=$6`,
 				shared.ImageScanStatusFailed, "扫描超时或中断", nowMs,
 				r.Digest, r.Platform, shared.ImageScanStatusRunning,
@@ -299,7 +334,7 @@ func (s *Store) ClaimNextImageScan(now time.Time, maxConcurrent int) (*storedIma
 			return nil
 		}
 		row, err := scanStoredImageScanRow(tx.QueryRow(
-			`SELECT digest,platform,image_ref,status,error,queued_at,started_at,finished_at,attempts,trivy_version,db_updated_at,result
+			`SELECT `+imageScanSelectCols+`
 			 FROM mui_image_scans
 			 WHERE status=$1
 			 ORDER BY queued_at ASC, digest ASC, platform ASC
@@ -357,7 +392,8 @@ func (s *Store) CompleteImageScan(
 	err := s.withImageScanLockTx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(
 			`UPDATE mui_image_scans
-			 SET status=$1, error=$2, finished_at=$3, trivy_version=$4, db_updated_at=$5, result=$6
+			 SET status=$1, error=$2, finished_at=$3, trivy_version=$4, db_updated_at=$5, result=$6,
+			     prev_result='', prev_finished_at=0, prev_db_updated_at=0, prev_trivy_version=''
 			 WHERE digest=$7 AND platform=$8 AND status=$9`,
 			status, cleanErr, nowMs, cleanVer, dbMs, resultJSON,
 			digest, platform, shared.ImageScanStatusRunning,
