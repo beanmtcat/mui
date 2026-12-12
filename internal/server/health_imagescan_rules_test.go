@@ -1879,3 +1879,111 @@ func TestEvalImageScanFailedAndVuln_UnsupportedSplit_MmcatHk6Fixture(t *testing.
 		t.Fatalf("want 64 truncated unsupported rows with total=70, got len=%d total=%d", len(ivTrunc.ImageUnsupportedRows), ivTrunc.ImageUnsupportedTotal)
 	}
 }
+
+func TestEvalImageVuln_NoRemotelyScannableImages(t *testing.T) {
+	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+
+	makeLocal := func(i int) shared.HealthDockerContainer {
+		dig := testDigestHex(1500 + i)
+		name := fmt.Sprintf("local-app-%d", i+1)
+		return shared.HealthDockerContainer{
+			Name: name, Image: name + ":latest", RepoDigests: []string{name + "@" + dig},
+			ImageOS: "linux", ImageArch: "amd64", ImageStore: "containerd", ImageSource: "build",
+		}
+	}
+
+	// Case 1: Only unsupported images (3 local_build, 0 done, 0 failed):
+	//   - image.vuln -> na, exact summary, empty Actual, 3 ImageUnsupportedRows
+	//   - image.scan_failed -> pass, exact summary (NOT "全部 0 个可扫描镜像...")
+	//   - computeHealthGrade does NOT mark incomplete
+	onlyLocal := []shared.HealthDockerContainer{makeLocal(0), makeLocal(1), makeLocal(2)}
+	factsOnlyLocal := shared.HealthFacts{
+		Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: onlyLocal},
+	}
+	ctx := healthEvalContext{Now: now, TrivyConfigured: true, ImageScanEnabled: true}
+
+	iv := evalImageVuln(factsOnlyLocal, ctx)
+	wantSummary := "没有可远程扫描的容器镜像（3 个镜像不支持远程扫描）"
+	if iv.Status != shared.HealthStatusNA {
+		t.Fatalf("only unsupported image.vuln want na, got %s (%+v)", iv.Status, iv)
+	}
+	if iv.Summary != wantSummary {
+		t.Fatalf("only unsupported image.vuln Summary=%q, want %q", iv.Summary, wantSummary)
+	}
+	if iv.Actual != "" {
+		t.Fatalf("only unsupported image.vuln Actual want empty, got %q", iv.Actual)
+	}
+	if len(iv.ImageUnsupportedRows) != 3 || iv.ImageUnsupportedTotal != 0 {
+		t.Fatalf("only unsupported image.vuln want 3 ImageUnsupportedRows (total 0), got len=%d total=%d", len(iv.ImageUnsupportedRows), iv.ImageUnsupportedTotal)
+	}
+	for _, r := range iv.ImageUnsupportedRows {
+		if r.Kind != imageUnsupportedLocalBuild {
+			t.Fatalf("want local_build kind, got %+v", r)
+		}
+	}
+
+	sf := evalImageScanFailed(factsOnlyLocal, ctx)
+	if sf.Status != shared.HealthStatusPass {
+		t.Fatalf("only unsupported image.scan_failed want pass, got %s (%+v)", sf.Status, sf)
+	}
+	if sf.Summary != wantSummary {
+		t.Fatalf("only unsupported image.scan_failed Summary=%q, want %q", sf.Summary, wantSummary)
+	}
+	if sf.Table != nil {
+		t.Fatalf("only unsupported image.scan_failed want nil Table, got %+v", sf.Table)
+	}
+
+	// Even with minimal passing checks (where 1 unknown would exceed the 1/3 threshold),
+	// image.vuln=na must NOT cause computeHealthGrade to return incomplete.
+	grade, counts, incReason := computeHealthGrade([]shared.HealthCheckResult{
+		{ID: "patch.security", Status: shared.HealthStatusPass, Severity: shared.HealthSeverityHigh},
+		iv,
+		sf,
+	})
+	if grade != shared.HealthGradeGood || incReason != "" {
+		t.Fatalf("only unsupported images must not cause incomplete grade: grade=%s reason=%q counts=%+v", grade, incReason, counts)
+	}
+	if counts.Unknown != 0 || counts.NA != 1 || counts.Pass != 2 {
+		t.Fatalf("unexpected counts for only-unsupported checks: %+v", counts)
+	}
+
+	// Case 2: 1 failed + 2 unsupported, 0 done -> image.vuln remains unknown with scan_failed pointer.
+	dFail := testDigestHex(1600)
+	cFail := shared.HealthDockerContainer{
+		Name: "private-svc", Image: "private/svc:1.0", RepoDigests: []string{"private/svc@" + dFail},
+		ImageOS: "linux", ImageArch: "amd64", ImageStore: "containerd", ImageSource: "pull",
+		ImagePullRepos: []string{"docker.io/private/svc"},
+	}
+	ctxWithFail := ctx
+	ctxWithFail.ImageScans = map[imageScanKey]storedImageScan{
+		{Digest: dFail, Platform: "linux/amd64"}: {
+			Digest: dFail, Platform: "linux/amd64", Status: shared.ImageScanStatusFailed, FinishedAt: now,
+			Error: "镜像仓库拒绝访问（可能为私有镜像、凭据无效，或 Docker Hub 上该仓库已不存在）",
+		},
+	}
+	factsMixed := shared.HealthFacts{
+		Docker: &shared.HealthDockerFacts{
+			DockerPresent: true,
+			Containers:    []shared.HealthDockerContainer{cFail, makeLocal(0), makeLocal(1)},
+		},
+	}
+
+	ivFail := evalImageVuln(factsMixed, ctxWithFail)
+	if ivFail.Status != shared.HealthStatusUnknown || ivFail.ImageScanPending {
+		t.Fatalf("1 failed + 2 unsupported want unknown (not pending), got %+v", ivFail)
+	}
+	if ivFail.Summary != "运行中的容器均未能完成镜像漏洞扫描" {
+		t.Fatalf("unexpected Summary: %q", ivFail.Summary)
+	}
+	if ivFail.Actual != "请查看「容器镜像扫描失败」检查项了解具体原因" {
+		t.Fatalf("unexpected Actual: %q", ivFail.Actual)
+	}
+	if len(ivFail.ImageUnsupportedRows) != 2 {
+		t.Fatalf("want 2 ImageUnsupportedRows alongside failed scan, got %d", len(ivFail.ImageUnsupportedRows))
+	}
+
+	sfFail := evalImageScanFailed(factsMixed, ctxWithFail)
+	if sfFail.Status != shared.HealthStatusFail || sfFail.Summary != "1 个容器镜像扫描失败" {
+		t.Fatalf("1 failed + 2 unsupported image.scan_failed want fail/1, got %+v", sfFail)
+	}
+}

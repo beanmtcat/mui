@@ -1922,6 +1922,12 @@ export default function ServerHealthTab({
                         <code className="healthCheckId mono">{c.id}</code>
                       </div>
                       <p className="hint">{c.summary}{c.actual ? `（${c.actual}）` : ""}</p>
+                      {c.imageUnsupportedRows && c.imageUnsupportedRows.length > 0 && (
+                        <ImageUnsupportedBlock
+                          rows={c.imageUnsupportedRows}
+                          total={c.imageUnsupportedTotal}
+                        />
+                      )}
                     </li>
                   ))}
                 </ul>

@@ -461,6 +461,7 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 	var pendingNames []string
 	var notQueuedNames []string
 	doneCount := 0
+	failedCount := 0
 	anyCritPublic := false
 	anyCritPrivate := false
 	anyHighFixable := false
@@ -478,6 +479,10 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 		}
 		if it.View.Status == shared.ImageScanStatusNotQueued {
 			notQueuedNames = append(notQueuedNames, it.View.ContainerName)
+			continue
+		}
+		if it.View.Status == shared.ImageScanStatusFailed {
+			failedCount++
 			continue
 		}
 		if it.View.Status != shared.ImageScanStatusDone || it.View.Result == nil {
@@ -570,8 +575,14 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 		return res
 	}
 
-	// 4. Nothing scanned successfully (all failed or unsupported).
+	// 4. Nothing scanned successfully (all unsupported, or some/all failed).
 	if doneCount == 0 {
+		if failedCount == 0 && len(unsupportedItems) > 0 {
+			res.Status = shared.HealthStatusNA
+			res.Summary = fmt.Sprintf("没有可远程扫描的容器镜像（%d 个镜像不支持远程扫描）", len(unsupportedItems))
+			populateImageUnsupportedFields(&res, unsupportedItems)
+			return res
+		}
 		res.Status = shared.HealthStatusUnknown
 		res.Summary = "运行中的容器均未能完成镜像漏洞扫描"
 		res.Actual = "请查看「容器镜像扫描失败」检查项了解具体原因"
@@ -665,7 +676,9 @@ func evalImageScanFailed(facts shared.HealthFacts, ctx healthEvalContext) shared
 		return res
 	}
 	res.Status = shared.HealthStatusPass
-	if unsupportedCount > 0 {
+	if doneCount == 0 && unsupportedCount > 0 {
+		res.Summary = fmt.Sprintf("没有可远程扫描的容器镜像（%d 个镜像不支持远程扫描）", unsupportedCount)
+	} else if unsupportedCount > 0 {
 		res.Summary = fmt.Sprintf("全部 %d 个可扫描镜像均已完成漏洞扫描（另有 %d 个镜像不支持远程扫描）", doneCount, unsupportedCount)
 	} else {
 		res.Summary = fmt.Sprintf("全部 %d 个容器镜像均已完成漏洞扫描", doneCount)
