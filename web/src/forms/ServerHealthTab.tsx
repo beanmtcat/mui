@@ -7,6 +7,7 @@ import {
   type HealthCheckResult,
   type HealthCounts,
   type HealthGrade,
+  type HealthImageContainerScan,
   type HealthLoginUserFinding,
   type HealthPackageUpdate,
   type HealthSSHKeyFileIssue,
@@ -18,6 +19,12 @@ import {
 import { useApp } from "../app/context";
 import { setNotice } from "../app/feedback";
 import { supportsGitHubUpgrade } from "../app/helpers";
+import {
+  formatImageScanDBStatus,
+  formatImageScanStatusBadge,
+  formatImageScanStatusLine,
+  vulnerabilityAdvisoryURL,
+} from "./healthImageHelpers";
 import {
   runConfirmHealthBaseline,
   runRemoveHealthIgnore,
@@ -665,6 +672,155 @@ function RemediationBlock({
   );
 }
 
+function ImageVulnSection({
+  scans,
+  pendingCount,
+  dbUpdatedAt,
+  dbStale,
+}: {
+  scans: HealthImageContainerScan[];
+  pendingCount: number;
+  dbUpdatedAt?: string;
+  dbStale?: boolean;
+}) {
+  const dbInfo = formatImageScanDBStatus(dbUpdatedAt, dbStale);
+  const hasFixable = scans.some((s) => (s.result?.criticalFixable ?? 0) > 0 || (s.result?.highFixable ?? 0) > 0);
+  const anyJavaSkipped = scans.some((s) => s.status === "done" && s.result?.javaDbSkipped);
+
+  return (
+    <details className="healthCollapsed healthImgSection" open={pendingCount > 0 || hasFixable}>
+      <summary>
+        镜像漏洞（{scans.length} 个容器{pendingCount > 0 ? ` · ${pendingCount} 个扫描中` : ""}）
+      </summary>
+      <div className="healthImgBody">
+        <div className="healthImgMetaBar">
+          <span className="hint">{dbInfo.text}</span>
+          {dbInfo.stale && (
+            <span className="pill warn healthMiniPill">漏洞库可能已过期</span>
+          )}
+          {anyJavaSkipped && (
+            <span className="pill neutral healthMiniPill">Java 依赖未扫描</span>
+          )}
+          {pendingCount > 0 && (
+            <span className="pill accent healthMiniPill">扫描中，每 10 秒自动刷新</span>
+          )}
+        </div>
+
+        <div className="healthImgList">
+          {scans.map((scan, idx) => {
+            const badge = formatImageScanStatusBadge(scan);
+            const summaryLine = formatImageScanStatusLine(scan);
+            const result = scan.result;
+            const findings = result?.findings ?? [];
+            const unfixedTotal = (result?.criticalUnfixed ?? 0) + (result?.highUnfixed ?? 0);
+
+            return (
+              <div key={`${scan.containerName}:${scan.digest || scan.image}:${idx}`} className="healthImgCard">
+                <div className="healthImgCardHead">
+                  <div className="healthImgCardTitle">
+                    <strong>{scan.containerName || "未知容器"}</strong>
+                    {scan.platform && <code className="mono hint healthImgPlatform">{scan.platform}</code>}
+                    {scan.exposed && <span className="pill orange healthMiniPill">对外暴露</span>}
+                    <span className={badge.cls}>{badge.label}</span>
+                  </div>
+                  <div className="healthImgStatusLine mono">{summaryLine}</div>
+                </div>
+
+                {scan.status === "done" && result && (
+                  <details className="healthImgExpand" open={findings.length > 0 && scans.length <= 3}>
+                    <summary>
+                      查看漏洞明细（有修复版本：严重 {result.criticalFixable} · 高危 {result.highFixable}；中危 {result.medium} · 低危 {result.low}）
+                    </summary>
+                    <div className="healthImgExpandBody">
+                      {findings.length > 0 ? (
+                        <div className="cardTable healthImgVulnCardTable">
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>漏洞 ID</th>
+                                <th>软件包</th>
+                                <th>当前版本</th>
+                                <th>修复版本</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {findings.map((v, vIdx) => {
+                                const url = vulnerabilityAdvisoryURL(v.id);
+                                const sevCls = v.severity === "critical" ? "pill bad healthMiniPill" : "pill orange healthMiniPill";
+                                const sevLabel = v.severity === "critical" ? "严重" : "高危";
+                                return (
+                                  <tr key={`${v.id}:${v.pkgName}:${v.installedVersion}:${vIdx}`}>
+                                    <td data-label="漏洞 ID">
+                                      <div className="healthImgIdCell">
+                                        <span className={sevCls}>{sevLabel}</span>
+                                        {url ? (
+                                          <a
+                                            href={url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="mono healthImgVulnLink"
+                                          >
+                                            {v.id}
+                                          </a>
+                                        ) : (
+                                          <code className="mono">{v.id}</code>
+                                        )}
+                                      </div>
+                                      {v.title && <div className="hint healthImgVulnTitle">{v.title}</div>}
+                                    </td>
+                                    <td data-label="软件包">
+                                      <code className="mono healthImgBreak">{v.pkgName}</code>
+                                    </td>
+                                    <td data-label="当前版本">
+                                      <code className="mono healthImgBreak">{v.installedVersion || "—"}</code>
+                                    </td>
+                                    <td data-label="修复版本">
+                                      <code className="mono healthImgBreak">{v.fixedVersion || "已标记修复"}</code>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : (
+                        <p className="hint healthImgCleanNote">未发现有修复版本的严重或高危漏洞。</p>
+                      )}
+
+                      {result.truncated && (
+                        <p className="hint healthImgNote">
+                          明细已截断：仅展示前 {findings.length} 条有修复版本的严重/高危漏洞（总计严重 {result.criticalFixable} · 高危 {result.highFixable}）。
+                        </p>
+                      )}
+
+                      <div className="healthImgExtraCounts">
+                        <details className="healthImgUnfixed">
+                          <summary>
+                            无修复版本：严重 {result.criticalUnfixed} · 高危 {result.highUnfixed}
+                          </summary>
+                          <p className="hint healthImgNote">
+                            {unfixedTotal > 0
+                              ? `共 ${unfixedTotal} 条严重/高危漏洞上游暂无修复版本（仅作参考，不触发告警，不展开单条明细）。`
+                              : "当前无未修复的严重或高危漏洞。"}
+                          </p>
+                        </details>
+                        <span className="hint">
+                          中危 {result.medium} · 低危 {result.low}
+                          {result.javaDbSkipped ? " · Java 依赖未扫描" : ""}
+                        </span>
+                      </div>
+                    </div>
+                  </details>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </details>
+  );
+}
+
 export default function ServerHealthTab({
   serverId,
   onSwitchToIDS,
@@ -686,6 +842,7 @@ export default function ServerHealthTab({
   const [baselineModal, setBaselineModal] = useState<BaselineModalState | null>(null);
   const [baselineError, setBaselineError] = useState("");
   const wasScanningRef = useRef(false);
+  const wasImageScanningRef = useRef(false);
 
   const load = useCallback(async (silent = false, preserveError = false) => {
     if (!silent && !preserveError) setLoadError("");
@@ -698,6 +855,11 @@ export default function ServerHealthTab({
         void reloadHealth();
       }
       wasScanningRef.current = nowScanning;
+      const nowImageScanning = (data.imageScanPendingCount ?? 0) > 0;
+      if (wasImageScanningRef.current && !nowImageScanning) {
+        void reloadHealth();
+      }
+      wasImageScanningRef.current = nowImageScanning;
     } catch (e) {
       if (!silent) setLoadError(apiErrorDetail(e));
     }
@@ -705,10 +867,12 @@ export default function ServerHealthTab({
 
   useEffect(() => {
     wasScanningRef.current = false;
+    wasImageScanningRef.current = false;
     void load(false);
   }, [load]);
 
   const isScanning = !!report?.activeScan || triggering;
+  const imageScanPending = (report?.imageScanPendingCount ?? 0) > 0;
 
   useEffect(() => {
     onBusyChange?.(triggering || upgrading || mutating);
@@ -722,6 +886,15 @@ export default function ServerHealthTab({
     }, 2000);
     return () => clearInterval(timer);
   }, [report?.activeScan, load]);
+
+  // Poll every 10s while container image vulnerability scans are still running.
+  useEffect(() => {
+    if (!imageScanPending) return;
+    const timer = setInterval(() => {
+      void load(true);
+    }, 10_000);
+    return () => clearInterval(timer);
+  }, [imageScanPending, load]);
 
   const startScan = async () => {
     setLoadError("");
@@ -1184,6 +1357,15 @@ export default function ServerHealthTab({
           )}
 
           <div className="healthCollapsedGroup">
+            {report.imageScans && report.imageScans.length > 0 && (
+              <ImageVulnSection
+                scans={report.imageScans}
+                pendingCount={report.imageScanPendingCount ?? 0}
+                dbUpdatedAt={report.imageScanDbUpdatedAt}
+                dbStale={report.imageScanDbStale}
+              />
+            )}
+
             {report.softwareVersions && report.softwareVersions.length > 0 && (
               <details className="healthCollapsed healthSwSection">
                 <summary>软件版本（{report.softwareVersions.length} 项）</summary>

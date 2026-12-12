@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   api,
   mutation,
+  type HealthDockerHubStatus,
   type HealthRiskyPort,
   type HealthSettingsResponse,
+  type HealthTrivyStatus,
   type HealthVersionDataStatus,
 } from "../api";
 import { useApp } from "../app/context";
@@ -46,6 +48,11 @@ export default function HealthSettingsCard() {
   const [loaded, setLoaded] = useState(false);
   const [refreshIndex, setRefreshIndex] = useState(true);
   const [fetchVersionData, setFetchVersionData] = useState(true);
+  const [imageScanEnabled, setImageScanEnabled] = useState(true);
+  const [trivyStatus, setTrivyStatus] = useState<HealthTrivyStatus | null>(null);
+  const [dockerHubStatus, setDockerHubStatus] = useState<HealthDockerHubStatus | null>(null);
+  const [dockerHubUsername, setDockerHubUsername] = useState("");
+  const [dockerHubPassword, setDockerHubPassword] = useState("");
   const [versionData, setVersionData] = useState<HealthVersionDataStatus | null>(null);
   const [refreshingVD, setRefreshingVD] = useState(false);
   const [vdNotice, setVdNotice] = useState("");
@@ -59,12 +66,20 @@ export default function HealthSettingsCard() {
   const applyResponse = useCallback((res: HealthSettingsResponse) => {
     setRefreshIndex(res.refreshIndex !== false);
     setFetchVersionData(res.fetchVersionData !== false);
+    setImageScanEnabled(res.imageScanEnabled !== false);
     setRiskyPorts(Array.isArray(res.riskyPorts) ? res.riskyPorts : FALLBACK_DEFAULT_PORTS);
     if (Array.isArray(res.defaultRiskyPorts) && res.defaultRiskyPorts.length > 0) {
       setDefaultPorts(res.defaultRiskyPorts);
     }
     if (res.versionData) {
       setVersionData(res.versionData);
+    }
+    if (res.trivy) {
+      setTrivyStatus(res.trivy);
+    }
+    if (res.dockerHub) {
+      setDockerHubStatus(res.dockerHub);
+      setDockerHubUsername(res.dockerHub.username || "");
     }
     setLoaded(true);
   }, []);
@@ -154,18 +169,49 @@ export default function HealthSettingsCard() {
     setRiskyPorts(defaultPorts.map((p) => ({ ...p })));
   };
 
+  const clearDockerHubCreds = () => {
+    setFormError("");
+    setFormNotice("");
+    void run(async () => {
+      try {
+        const res = await mutation<HealthSettingsResponse>("/api/settings/health", "PUT", {
+          clearDockerHub: true,
+        });
+        applyResponse(res);
+        setDockerHubUsername("");
+        setDockerHubPassword("");
+        setFormNotice("已清除 Docker Hub 凭据");
+        await act(async () => {}, "已清除 Docker Hub 凭据");
+      } catch (err) {
+        const msg = (err as Error).message.replace(/^\/api\/[^\s:]+:\s*/, "");
+        setFormError(msg);
+      }
+    });
+  };
+
   const onSave = (e: FormEvent) => {
     e.preventDefault();
     setFormError("");
     setFormNotice("");
     void run(async () => {
       try {
-        const res = await mutation<HealthSettingsResponse>("/api/settings/health", "PUT", {
+        const payload: Record<string, unknown> = {
           refreshIndex,
           fetchVersionData,
+          imageScanEnabled,
           riskyPorts,
-        });
+        };
+        const trimmedUser = dockerHubUsername.trim();
+        const savedUser = dockerHubStatus?.username || "";
+        if (dockerHubPassword !== "" || (trimmedUser !== "" && trimmedUser !== savedUser)) {
+          payload.dockerHubUsername = trimmedUser;
+          if (dockerHubPassword !== "") {
+            payload.dockerHubPassword = dockerHubPassword;
+          }
+        }
+        const res = await mutation<HealthSettingsResponse>("/api/settings/health", "PUT", payload);
         applyResponse(res);
+        setDockerHubPassword("");
         setFormNotice("安全体检设置已保存");
         await act(async () => {}, "安全体检设置已保存");
       } catch (err) {
@@ -305,6 +351,102 @@ export default function HealthSettingsCard() {
               </table>
             </div>
           )}
+        </div>
+
+        <div className="healthSettingSection">
+          <div className="healthPortSectionHead">
+            <label className="check telegramMasterSwitch">
+              <input
+                type="checkbox"
+                checked={imageScanEnabled}
+                disabled={!trivyStatus?.configured}
+                onChange={(e) => {
+                  setImageScanEnabled(e.target.checked);
+                  setFormNotice("");
+                }}
+              />
+              <span>镜像漏洞扫描（默认开启）</span>
+            </label>
+            <span className={trivyStatus?.configured ? "pill good healthMiniPill" : "pill neutral healthMiniPill"}>
+              mui-trivy：{trivyStatus?.configured ? "已配置" : "未配置"}
+            </span>
+          </div>
+          <p className="hint healthSettingHint">
+            {trivyStatus?.configured
+              ? "开启后，面板会在后台使用独立隔离的 mui-trivy 服务扫描公开镜像（docker.io、ghcr.io 等白名单仓库）的 OS 与应用依赖漏洞；关闭后相关检查项判为不适用，不再入队扫描。"
+              : "面板未配置 MUI_TRIVY_URL，镜像漏洞扫描未启用。部署 mui-trivy 并配置环境变量后即可生效。"}
+          </p>
+
+          {trivyStatus?.configured && (
+            <div className="healthTrivyStatusBar">
+              <span>
+                Trivy 版本：<code className="mono">{trivyStatus.trivyVersion || "未知"}</code>
+              </span>
+              <span>
+                漏洞库更新：
+                <code className="mono">
+                  {trivyStatus.dbUpdatedAt ? formatDateTimeShort(trivyStatus.dbUpdatedAt) : "未知"}
+                </code>
+                {trivyStatus.dbStale && (
+                  <span className="pill warn healthMiniPill healthInlinePill">可能已过期</span>
+                )}
+              </span>
+              <span>
+                队列状态：扫描中 <strong className="mono">{trivyStatus.running}</strong> · 排队中{" "}
+                <strong className="mono">{trivyStatus.queued}</strong>
+              </span>
+            </div>
+          )}
+
+          <div className="healthDockerHubBox">
+            <div className="healthPortSectionHead">
+              <div>
+                <strong>Docker Hub 凭据（可选）</strong>
+                <small className="hint">
+                  {dockerHubStatus?.configured
+                    ? `当前状态：已设置（用户：${dockerHubStatus.username}）`
+                    : "当前状态：未设置（匿名拉取，受 Docker Hub 频次限制）"}
+                </small>
+              </div>
+              {dockerHubStatus?.configured && (
+                <button
+                  type="button"
+                  className="ghost healthActionBtn"
+                  disabled={busy || !loaded}
+                  onClick={clearDockerHubCreds}
+                >
+                  清除凭据
+                </button>
+              )}
+            </div>
+            <p className="hint healthSettingHint">
+              建议使用 Docker Hub 只读访问令牌（Read-only Access Token），而不是账号密码。凭据经面板密钥加密保存，且仅在扫描 <code>docker.io</code> 镜像时使用，绝不发送给其他镜像仓库。
+            </p>
+            <div className="healthDockerHubInputs">
+              <input
+                type="text"
+                autoComplete="off"
+                placeholder="Docker Hub 用户名"
+                aria-label="Docker Hub 用户名"
+                value={dockerHubUsername}
+                onChange={(e) => {
+                  setDockerHubUsername(e.target.value);
+                  setFormNotice("");
+                }}
+              />
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder={dockerHubStatus?.configured ? "留空保持已保存的密码/令牌不变" : "只读访问令牌或密码"}
+                aria-label="Docker Hub 密码或只读访问令牌"
+                value={dockerHubPassword}
+                onChange={(e) => {
+                  setDockerHubPassword(e.target.value);
+                  setFormNotice("");
+                }}
+              />
+            </div>
+          </div>
         </div>
 
         <div className="healthSettingSection">

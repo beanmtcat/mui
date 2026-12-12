@@ -269,12 +269,27 @@ export type HealthVersionDataStatus = {
   builtinGeneratedAt?: string;
   products: HealthVersionDataProductStatus[];
 };
+export type HealthDockerHubStatus = {
+  configured: boolean;
+  username?: string;
+};
+export type HealthTrivyStatus = {
+  configured: boolean;
+  dbUpdatedAt?: string;
+  dbStale?: boolean;
+  trivyVersion?: string;
+  running: number;
+  queued: number;
+};
 export type HealthSettingsResponse = {
   refreshIndex: boolean;
   fetchVersionData: boolean;
+  imageScanEnabled: boolean;
   riskyPorts: HealthRiskyPort[];
   defaultRiskyPorts: HealthRiskyPort[];
   versionData?: HealthVersionDataStatus;
+  dockerHub?: HealthDockerHubStatus;
+  trivy?: HealthTrivyStatus;
 };
 export type HealthBatchSkippedItem = {
   serverId: string;
@@ -329,6 +344,7 @@ export type HealthCheckResult = {
   ignore?: HealthIgnoreInfo;
   ignoreExpiredBySeverity?: boolean;
   ignorePausedByReenroll?: boolean;
+  imageScanPending?: boolean;
 };
 export type HealthScanRef = {
   id: string;
@@ -390,6 +406,41 @@ export type HealthFleetSoftwareResponse = {
   versionDataUpdatedAt?: string;
   items: HealthFleetSoftwareItem[];
 };
+export type HealthImageVulnItem = {
+  id: string;
+  pkgName: string;
+  installedVersion: string;
+  fixedVersion: string;
+  severity: "critical" | "high" | string;
+  title?: string;
+};
+export type HealthImageScanResult = {
+  criticalFixable: number;
+  highFixable: number;
+  criticalUnfixed: number;
+  highUnfixed: number;
+  medium: number;
+  low: number;
+  unknown?: number;
+  total: number;
+  findings?: HealthImageVulnItem[];
+  truncated?: boolean;
+  javaDbSkipped?: boolean;
+};
+export type HealthImageContainerScan = {
+  containerName: string;
+  image: string;
+  imageRef?: string;
+  digest?: string;
+  platform?: string;
+  exposed?: boolean;
+  status: "queued" | "running" | "done" | "failed" | "unsupported" | string;
+  error?: string;
+  finishedAt?: string;
+  dbUpdatedAt?: string;
+  trivyVersion?: string;
+  result?: HealthImageScanResult;
+};
 export type ServerHealthReport = {
   serverId: string;
   supported: boolean;
@@ -408,6 +459,11 @@ export type ServerHealthReport = {
   versionDataUpdatedAt?: string;
   checks: HealthCheckResult[];
   softwareVersions?: HealthSoftwareVersion[];
+  imageScans?: HealthImageContainerScan[];
+  imageScanPendingCount?: number;
+  imageScanDbUpdatedAt?: string;
+  imageScanDbStale?: boolean;
+  imageScanDisabledReason?: string;
   errors?: Record<string, string>;
   activeScan?: HealthScanRef;
   lastFailedScan?: HealthScanRef;

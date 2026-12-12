@@ -1642,6 +1642,165 @@ td .menuList button {
 .healthVdBackoff {
   font-size: 11.5px;
 }
+.healthImgSection {
+  min-width: 0;
+}
+.healthImgBody {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.healthImgMetaBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.healthImgList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.healthImgCard {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2, var(--bg));
+  padding: 10px 12px;
+  min-width: 0;
+}
+.healthImgCardHead {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.healthImgCardTitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.healthImgPlatform {
+  font-size: 11.5px;
+}
+.healthImgStatusLine {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.healthImgExpand {
+  margin-top: 8px;
+  border-top: 1px dashed var(--line);
+  padding-top: 8px;
+}
+.healthImgExpand > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--text);
+  font-weight: 500;
+}
+.healthImgExpandBody {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.healthImgVulnCardTable {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  overflow-x: auto;
+}
+@media (min-width: 761px) {
+  .healthImgVulnCardTable th:last-child,
+  .healthImgVulnCardTable tbody tr td:last-child {
+    position: static;
+    box-shadow: none;
+    background: transparent;
+  }
+  .healthImgVulnCardTable th:last-child {
+    background: var(--surface-subtle);
+  }
+}
+.healthImgIdCell {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.healthImgVulnLink {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  word-break: break-all;
+}
+.healthImgVulnTitle {
+  font-size: 11.5px;
+  margin-top: 2px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.healthImgBreak {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.healthImgCleanNote,
+.healthImgNote {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.healthImgExtraCounts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.healthImgUnfixed > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+.healthImgUnfixed > p {
+  margin-top: 4px;
+}
+.healthTrivyStatusBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface-2, var(--bg));
+  font-size: 12px;
+  color: var(--muted);
+}
+.healthInlinePill {
+  margin-left: 6px;
+}
+.healthDockerHubBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.healthDockerHubInputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 640px) {
+  .healthDockerHubInputs {
+    grid-template-columns: 1fr;
+  }
+}
 .serverPanelHead {
   padding: 12px 18px;
 }
