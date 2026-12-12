@@ -386,13 +386,58 @@ type HealthDockerContainer struct {
 	InspectError    string              `json:"inspectError,omitempty"`
 }
 
+// HealthDockerDNAT describes one DNAT rule parsed from the nat table DOCKER chain.
+type HealthDockerDNAT struct {
+	V6             bool   `json:"v6,omitempty"`
+	Proto          string `json:"proto,omitempty"`          // tcp | udp
+	HostIP         string `json:"hostIp,omitempty"`         // -d host IP (empty if rule omits -d / matches 0.0.0.0/0 or ::/0)
+	HostPort       int    `json:"hostPort"`                 // --dport
+	ToAddr         string `json:"toAddr,omitempty"`         // --to-destination IP
+	ToPort         int    `json:"toPort,omitempty"`         // --to-destination port
+	InIfaceNegated string `json:"inIfaceNegated,omitempty"` // ! -i <bridge>
+}
+
+// HealthDockerUserRule describes one rule parsed from the filter table DOCKER-USER chain.
+type HealthDockerUserRule struct {
+	V6      bool   `json:"v6,omitempty"`
+	Raw     string `json:"raw"`               // sanitized & truncated to 300 runes
+	Target  string `json:"target,omitempty"`  // -j / -g target
+	InIface string `json:"inIface,omitempty"` // -i interface (prefixed with ! if negated)
+	Source  string `json:"source,omitempty"`  // -s source (prefixed with ! if negated)
+	Proto   string `json:"proto,omitempty"`   // -p proto
+	DPort   string `json:"dport,omitempty"`   // --dport / --dports
+}
+
+// HealthDockerFirewallFacts captures read-only Docker daemon firewall settings
+// and live iptables/ip6tables nat DOCKER + filter DOCKER-USER rules.
+type HealthDockerFirewallFacts struct {
+	Checked              bool                   `json:"checked"`
+	DaemonConfigRead     bool                   `json:"daemonConfigRead,omitempty"`
+	IPTables             *bool                  `json:"iptables,omitempty"`
+	IP6Tables            *bool                  `json:"ip6tables,omitempty"`
+	UserlandProxy        *bool                  `json:"userlandProxy,omitempty"`
+	CmdlineIPTables      *bool                  `json:"cmdlineIptables,omitempty"`
+	CmdlineIP6Tables     *bool                  `json:"cmdlineIp6tables,omitempty"`
+	CmdlineUserlandProxy *bool                  `json:"cmdlineUserlandProxy,omitempty"`
+	NATChecked4          bool                   `json:"natChecked4,omitempty"`
+	NATChecked6          bool                   `json:"natChecked6,omitempty"`
+	DNAT                 []HealthDockerDNAT     `json:"dnat,omitempty"`
+	DNATTruncated        bool                   `json:"dnatTruncated,omitempty"`
+	DockerUserChecked4   bool                   `json:"dockerUserChecked4,omitempty"`
+	DockerUserChecked6   bool                   `json:"dockerUserChecked6,omitempty"`
+	DockerUserRules      []HealthDockerUserRule `json:"dockerUserRules,omitempty"`
+	DockerUserTruncated  bool                   `json:"dockerUserTruncated,omitempty"`
+	Errors               map[string]string      `json:"errors,omitempty"`
+}
+
 // HealthDockerFacts holds read-only facts collected from the local Docker Engine socket.
 type HealthDockerFacts struct {
-	DockerPresent       bool                    `json:"dockerPresent"`
-	Version             string                  `json:"version,omitempty"`
-	Containers          []HealthDockerContainer `json:"containers,omitempty"`
-	ContainersTruncated bool                    `json:"containersTruncated,omitempty"`
-	TotalContainers     int                     `json:"totalContainers,omitempty"`
+	DockerPresent       bool                       `json:"dockerPresent"`
+	Version             string                     `json:"version,omitempty"`
+	Containers          []HealthDockerContainer    `json:"containers,omitempty"`
+	ContainersTruncated bool                       `json:"containersTruncated,omitempty"`
+	TotalContainers     int                        `json:"totalContainers,omitempty"`
+	Firewall            *HealthDockerFirewallFacts `json:"firewall,omitempty"`
 }
 
 // HealthImageVulnItem describes one fixable CRITICAL or HIGH vulnerability

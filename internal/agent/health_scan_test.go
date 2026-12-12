@@ -438,6 +438,7 @@ type fakeHealthEnv struct {
 	kernelRel  string
 	openRC       bool
 	procs        []string
+	procPIDs     []string
 	links        map[string]string
 	selfExe         string
 	dockerSocket    string
@@ -470,6 +471,11 @@ func (f *fakeHealthEnv) Run(ctx context.Context, name string, args ...string) (s
 }
 
 func (f *fakeHealthEnv) RunWithOptions(_ context.Context, timeout time.Duration, extraEnv []string, name string, args ...string) (string, error) {
+	out, _, err := f.RunWithLimit(context.Background(), timeout, healthMaxOutputBytes, extraEnv, name, args...)
+	return out, err
+}
+
+func (f *fakeHealthEnv) RunWithLimit(_ context.Context, timeout time.Duration, maxBytes int, extraEnv []string, name string, args ...string) (string, bool, error) {
 	call := fakeHealthRunCall{
 		Timeout: timeout,
 		Env:     append([]string(nil), extraEnv...),
@@ -482,9 +488,40 @@ func (f *fakeHealthEnv) RunWithOptions(_ context.Context, timeout time.Duration,
 	}
 	key := name + " " + strings.Join(args, " ")
 	if r, ok := f.runs[key]; ok {
-		return r.out, r.err
+		out := r.out
+		truncated := false
+		if maxBytes > 0 && len(out) > maxBytes {
+			truncated = true
+			if len(out) > maxBytes+1 {
+				out = out[:maxBytes+1]
+			}
+		}
+		return out, truncated, r.err
 	}
-	return "", errors.New("unexpected command: " + key)
+	return "", false, errors.New("unexpected command: " + key)
+}
+
+func (f *fakeHealthEnv) ListProcPIDs() ([]string, error) {
+	if len(f.procPIDs) > 0 {
+		return append([]string(nil), f.procPIDs...), nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for p := range f.files {
+		if !strings.HasPrefix(p, "/proc/") {
+			continue
+		}
+		rest := strings.TrimPrefix(p, "/proc/")
+		pid, _, ok := strings.Cut(rest, "/")
+		if !ok || pid == "" {
+			continue
+		}
+		if _, err := strconv.Atoi(pid); err == nil && !seen[pid] {
+			seen[pid] = true
+			out = append(out, pid)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeHealthEnv) ReadFile(path string) ([]byte, error) {

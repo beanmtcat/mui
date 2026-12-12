@@ -57,11 +57,13 @@ var (
 type healthEnv interface {
 	Run(ctx context.Context, name string, args ...string) (string, error)
 	RunWithOptions(ctx context.Context, timeout time.Duration, extraEnv []string, name string, args ...string) (string, error)
+	RunWithLimit(ctx context.Context, timeout time.Duration, maxBytes int, extraEnv []string, name string, args ...string) (string, bool, error)
 	LookPath(name string) (string, error)
 	ReadFile(path string) ([]byte, error)
 	ReadRegularFileLimit(path string, maxBytes int64) ([]byte, error)
 	ReadAuthorizedKeyFile(path string, maxBytes int64) healthKeyFileRead
 	ReadDir(path string) ([]string, error)
+	ListProcPIDs() ([]string, error)
 	StatExists(path string) bool
 	StatModTime(path string) (time.Time, bool)
 	MkdirAll(path string, perm os.FileMode) error
@@ -1332,6 +1334,21 @@ func trimHealthUpload(upload *shared.HealthScanUpload, maxBytes int) {
 			next := len(upload.Facts.Apps.Listeners) / 2
 			upload.Facts.Apps.Listeners = upload.Facts.Apps.Listeners[:next]
 			upload.Facts.Apps.ListenersTruncated = true
+		}
+	}
+	// Step 4: trim Docker firewall DNAT / DOCKER-USER rules if still over cap
+	// (always setting truncation markers so the panel treats coverage as uncertain).
+	if upload.Facts.Docker != nil && upload.Facts.Docker.Firewall != nil {
+		fw := upload.Facts.Docker.Firewall
+		for len(fw.DNAT) > 0 && encodedLen() > maxBytes {
+			next := len(fw.DNAT) / 2
+			fw.DNAT = fw.DNAT[:next]
+			fw.DNATTruncated = true
+		}
+		for len(fw.DockerUserRules) > 0 && encodedLen() > maxBytes {
+			next := len(fw.DockerUserRules) / 2
+			fw.DockerUserRules = fw.DockerUserRules[:next]
+			fw.DockerUserTruncated = true
 		}
 	}
 }

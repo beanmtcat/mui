@@ -197,6 +197,11 @@ func procLocksHasTarget(content, target string) bool {
 }
 
 func (e *linuxHealthEnv) RunWithOptions(ctx context.Context, timeout time.Duration, extraEnv []string, name string, args ...string) (string, error) {
+	out, _, err := e.RunWithLimit(ctx, timeout, healthMaxOutputBytes, extraEnv, name, args...)
+	return out, err
+}
+
+func (e *linuxHealthEnv) RunWithLimit(ctx context.Context, timeout time.Duration, maxBytes int, extraEnv []string, name string, args ...string) (string, bool, error) {
 	if timeout <= 0 {
 		timeout = healthScanCommandTimeout
 	}
@@ -210,10 +215,15 @@ func (e *linuxHealthEnv) RunWithOptions(ctx context.Context, timeout time.Durati
 		cmdArgs = append([]string{"-c", "3", bin}, cmdArgs...)
 		bin = e.ionicePath
 	}
-	return runFixedCommandEnv(ctx, timeout, extraEnv, bin, cmdArgs...)
+	return runFixedCommandEnvLimit(ctx, timeout, maxBytes, extraEnv, bin, cmdArgs...)
 }
 
 func runFixedCommandEnv(parent context.Context, timeout time.Duration, extraEnv []string, name string, args ...string) (string, error) {
+	out, _, err := runFixedCommandEnvLimit(parent, timeout, healthMaxOutputBytes, extraEnv, name, args...)
+	return out, err
+}
+
+func runFixedCommandEnvLimit(parent context.Context, timeout time.Duration, maxBytes int, extraEnv []string, name string, args ...string) (string, bool, error) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
@@ -236,19 +246,23 @@ func runFixedCommandEnv(parent context.Context, timeout time.Duration, extraEnv 
 	}
 	cmd.WaitDelay = time.Second
 
+	if maxBytes <= 0 {
+		maxBytes = healthMaxOutputBytes
+	}
 	var buf limitedBuffer
-	// Keep one extra byte past healthMaxOutputBytes so callers can detect output truncation.
-	buf.limit = healthMaxOutputBytes + 1
+	// Keep one extra byte past maxBytes so callers can detect output truncation.
+	buf.limit = maxBytes + 1
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
 
 	err := cmd.Run()
 	out := buf.buf.String()
+	truncated := buf.truncated || len(out) > maxBytes
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return out, fmt.Errorf("%s 超时（%s）", filepath.Base(name), timeout)
+			return out, truncated, fmt.Errorf("%s 超时（%s）", filepath.Base(name), timeout)
 		}
-		return out, fmt.Errorf("%s: %w: %s", filepath.Base(name), err, strings.TrimSpace(out))
+		return out, truncated, fmt.Errorf("%s: %w: %s", filepath.Base(name), err, strings.TrimSpace(out))
 	}
-	return out, nil
+	return out, truncated, nil
 }

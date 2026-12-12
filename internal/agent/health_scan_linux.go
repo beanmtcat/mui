@@ -131,6 +131,34 @@ func (e *linuxHealthEnv) ProbeRedis(ctx context.Context, localAddr, targetAddr s
 	return probeRedisTCPFrom(ctx, localAddr, targetAddr, port)
 }
 
+func (e *linuxHealthEnv) ListProcPIDs() ([]string, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if len(name) == 0 {
+			continue
+		}
+		allDigits := true
+		for i := 0; i < len(name); i++ {
+			if name[i] < '0' || name[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
 func (e *linuxHealthEnv) RunningProcesses() ([]string, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {

@@ -310,6 +310,7 @@ func collectDockerFacts(ctx context.Context, env healthEnv, facts *shared.Health
 		return
 	}
 	df.DockerPresent = true
+	collectDockerFirewallFacts(ctx, env, df)
 
 	dockerCtx, cancel := context.WithTimeout(ctx, dockerTotalTimeout)
 	defer cancel()
