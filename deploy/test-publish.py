@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -59,6 +60,8 @@ if args and args[0] == 'compose':
     # Compose exec forwards stdin even with -T. Simulate that behavior so
     # the health check cannot swallow the rest of the remote Bash program.
     if 'exec' in args: sys.stdin.read()
+    if 'exec' in args and failure == 'trivy_outbound' and 'mirror.gcr.io' in ' '.join(args):
+        raise SystemExit(1)
     for step in ('build','up','exec'):
         if step in args and failure == step: raise SystemExit(27)
     if '--print' in args: print('{"target": {}}')
@@ -431,6 +434,53 @@ assert pathlib.Path(args[3]).read_text() == 'private-fixture-key'
                 result = self.run_publish("--init-env", str(self.production), ok=False)
                 self.assertIn("非 latest 版本号与 sha256 摘要", result.stderr)
                 self.assertFalse(self.calls())
+
+    def test_trivy_outbound_self_check_warns_without_failing_deploy(self):
+        self.initialize()
+        self.log.unlink()
+        self.env["PUBLISH_MOCK_FAIL"] = "trivy_outbound"
+        result = self.run_publish("--service", "trivy")
+        self.assertIn("发布成功", result.stdout)
+        self.assertIn("出网自检失败", result.stderr)
+        self.assertIn("MUI_TRIVY_SUBNET=172.19.0.0/16", result.stderr)
+
+    def test_trivy_network_subnet_default_and_override_in_rendered_compose(self):
+        real_docker = shutil.which("docker")
+        if not real_docker:
+            self.skipTest("docker CLI not installed")
+        compose_path = ROOT / "deploy/compose.yaml"
+        base_env_text = (ROOT / "deploy/.env.example").read_text()
+        offline_env = dict(os.environ, DOCKER_HOST="unix:///nonexistent-mui-test")
+
+        # 1. Default subnet when MUI_TRIVY_SUBNET is unset.
+        default_env_file = self.base / "default.env"
+        default_env_file.write_text(base_env_text)
+        res_default = subprocess.run(
+            [real_docker, "compose", "--env-file", str(default_env_file), "-f", str(compose_path),
+             "--profile", "trivy", "config", "--format", "json"],
+            cwd=ROOT, env=offline_env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(res_default.returncode, 0, res_default.stderr)
+        rendered_default = json.loads(res_default.stdout)
+        ipam_default = rendered_default["networks"]["mui-trivy"]["ipam"]["config"]
+        self.assertEqual(len(ipam_default), 1)
+        self.assertEqual(ipam_default[0]["subnet"], "172.19.0.0/16")
+        self.assertNotIn("gateway", ipam_default[0])
+
+        # 2. Custom subnet when MUI_TRIVY_SUBNET is set.
+        custom_env_file = self.base / "custom.env"
+        custom_env_file.write_text(base_env_text + "\nMUI_TRIVY_SUBNET=10.89.0.0/24\n")
+        res_custom = subprocess.run(
+            [real_docker, "compose", "--env-file", str(custom_env_file), "-f", str(compose_path),
+             "--profile", "trivy", "config", "--format", "json"],
+            cwd=ROOT, env=offline_env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(res_custom.returncode, 0, res_custom.stderr)
+        rendered_custom = json.loads(res_custom.stdout)
+        ipam_custom = rendered_custom["networks"]["mui-trivy"]["ipam"]["config"]
+        self.assertEqual(len(ipam_custom), 1)
+        self.assertEqual(ipam_custom[0]["subnet"], "10.89.0.0/24")
+        self.assertNotIn("gateway", ipam_custom[0])
 
 
 if __name__ == "__main__":

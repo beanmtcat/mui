@@ -176,6 +176,9 @@ networks:
     name: docker_default
   mui-trivy:
     driver: bridge
+    ipam:
+      config:
+        - subnet: ${MUI_TRIVY_SUBNET:-172.19.0.0/16}
 volumes:
   mui-trivy-cache:
   mui-trivy-tmp:

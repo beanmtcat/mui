@@ -357,6 +357,14 @@ if [[ "$use_trivy" == 1 ]]; then
   if (( timeout > trivy_wait_timeout )); then trivy_wait_timeout=$timeout; fi
   "${compose[@]}" up -d --no-build --no-deps --wait --wait-timeout "$trivy_wait_timeout" mui-trivy
   "${compose[@]}" exec -T mui-trivy wget -T 10 -q -O /dev/null http://127.0.0.1:4954/healthz </dev/null
+  trivy_subnet=$(awk -F= '/^[[:space:]]*MUI_TRIVY_SUBNET=/{val=$2} END{gsub(/^[[:space:]]+|[[:space:]]+$/, "", val); print (val != "" ? val : "172.19.0.0/16")}' "$root/deploy/.env")
+  # Non-fatal outbound HTTPS reachability check against Trivy v0.77.0's default DB registry.
+  # OCI /v2/ typically responds with HTTP 401; matching "HTTP/" confirms TLS/network reachability.
+  if "${compose[@]}" exec -T mui-trivy sh -c 'wget -T 10 -S --spider https://mirror.gcr.io/v2/ 2>&1 | grep -q "HTTP/"' </dev/null; then
+    printf 'mui-trivy 出网自检通过（已连通 https://mirror.gcr.io/v2/，网段 %s）。\n' "$trivy_subnet"
+  else
+    printf '警告：mui-trivy 出网自检失败（无法访问 https://mirror.gcr.io/v2/）。可能是宿主机缺少该网段的出网 NAT（当前 MUI_TRIVY_SUBNET=%s）；部署继续，但漏洞库无法自动更新。\n' "$trivy_subnet" >&2
+  fi
 fi
 if [[ ${#panel_services[@]} -gt 0 ]]; then
   "${compose[@]}" up -d --no-build --no-deps --wait --wait-timeout "$timeout" "${panel_services[@]}"
