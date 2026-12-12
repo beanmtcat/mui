@@ -471,6 +471,10 @@ export default function Servers() {
                               s.faultMark?.until ? `到期：${new Date(s.faultMark.until).toLocaleString()}` : "不到期",
                             ].join("\n")
                           : "";
+                        const osLine = `${s.managementMode === "external" ? "卖家节点" : s.managementMode === "offline" ? "离线管理" : s.os || "待接入"}${s.arch ? ` · ${s.arch}` : ""}`;
+                        const locLine = [s.provider, s.region, s.city].filter(Boolean).join(" · ");
+                        const addrText = s.domain || s.ipv4 || s.ipv6 || "";
+                        const agentLine = s.managementMode === "external" ? "连接信息由卖家提供" : s.managementMode === "offline" ? (!s.offlineExportedAt || s.offlineExportedRevision !== s.revision ? "配置待导出" : `已导出 v${s.offlineExportedRevision}`) : `Agent ${s.agentVersion || "未接入"} · sing-box ${s.coreBuild ? `已安装 ${s.coreVersion || "版本待上报"}` : "未安装"}`;
                         return (
                     <tr key={s.id}>
                       <td className="selectCell"><input type="checkbox" aria-label={`选择 ${s.name}`} checked={selection.has(s.id)} onChange={() => selection.toggle(s.id)} /></td>
@@ -511,7 +515,7 @@ export default function Servers() {
                           )}
                           {serverWarnings(s).length > 0 && <HelpTip label={`${s.name} 的 ${serverWarnings(s).length} 项提醒`} text={serverWarnings(s).join("\n")} warning />}
                         </span>
-                        <small>{s.managementMode === "external" ? "卖家节点" : s.managementMode === "offline" ? "离线管理" : s.os || "待接入"}{s.arch && ` · ${s.arch}`}</small>
+                        <small title={osLine}>{osLine}</small>
                         {(s.idsSummary?.sshFails24h || 0) > 0 && (
                           <button
                             type="button"
@@ -525,9 +529,14 @@ export default function Servers() {
                       </td>
                       <td>
                         <span className="serverCountry">{countryFlag(s.country) && <span className="serverFlag" aria-hidden="true">{countryFlag(s.country)}</span>}{s.country}</span>
-                        <small title={[s.provider, s.region, s.city].filter(Boolean).join(" · ")}>{[s.provider, s.region, s.city].filter(Boolean).join(" · ") || "—"}</small>
+                        <small title={locLine || undefined}>{locLine || "—"}</small>
                       </td>
-                      <td className="mono"><span className="serverAddress" title={s.domain || s.ipv4 || s.ipv6}>{s.domain || s.ipv4 || s.ipv6 || "—"}</span>{(s.autoSyncPublicIp || s.internalAddress || s.domain && (s.ipv4 || s.ipv6)) && <HelpTip label={`${s.name} 的地址`} text={[s.domain && `域名：${s.domain}`, s.ipv4 && `IPv4：${s.ipv4}`, s.ipv6 && `IPv6：${s.ipv6}`, s.internalAddress && `内网：${s.internalAddress}`, s.autoSyncPublicIp && "公网 IP 自动同步"].filter(Boolean).join("\n")} />}</td>
+                      <td className="mono serverAddressCol">
+                        <span className="serverAddressCell">
+                          <span className="serverAddress" title={addrText || undefined}>{addrText || "—"}</span>
+                          {(s.autoSyncPublicIp || s.internalAddress || s.domain && (s.ipv4 || s.ipv6)) && <HelpTip label={`${s.name} 的地址`} text={[s.domain && `域名：${s.domain}`, s.ipv4 && `IPv4：${s.ipv4}`, s.ipv6 && `IPv6：${s.ipv6}`, s.internalAddress && `内网：${s.internalAddress}`, s.autoSyncPublicIp && "公网 IP 自动同步"].filter(Boolean).join("\n")} />}
+                        </span>
+                      </td>
                       <td>
                         <span className="serverAgentLine"><Status value={s.managementMode !== "offline" && s.managementMode !== "external" && s.status === "online" ? upgradingAgentIDs.has(s.id) ? "upgrading" : updatingAgentIDs.has(s.id) ? "updating" : s.status : s.status} /><HelpTip label={`${s.name} 的管理状态`} text={s.managementMode === "external"
                           ? ["外部节点由卖家运行；面板不安装 Agent、不修改防火墙，也无法确认服务状态或统计其流量。", billingHelp, mutedHelp].filter(Boolean).join("\n")
@@ -548,7 +557,7 @@ export default function Servers() {
                             billingHelp,
                             mutedHelp,
                           ].filter(Boolean).join("\n")} /></span>
-                        <small className="mono">{s.managementMode === "external" ? "连接信息由卖家提供" : s.managementMode === "offline" ? (!s.offlineExportedAt || s.offlineExportedRevision !== s.revision ? "配置待导出" : `已导出 v${s.offlineExportedRevision}`) : `Agent ${s.agentVersion || "未接入"} · sing-box ${s.coreBuild ? `已安装 ${s.coreVersion || "版本待上报"}` : "未安装"}`}</small>
+                        <small className="mono" title={agentLine}>{agentLine}</small>
                       </td>
                       <td>
                         <button type="button" className="serverListLink" title={`查看「${s.name}」的防火墙`} aria-label={`查看「${s.name}」的防火墙`} onClick={() => {

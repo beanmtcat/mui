@@ -35,8 +35,11 @@
 }
 .serverListTable th,
 .serverListTable td {
-  padding: 10px 8px;
+  padding: 10px 6px;
   vertical-align: middle;
+}
+.serverListTable .selectCell {
+  width: 26px;
 }
 .serverListTable td {
   line-height: 1.5;
@@ -61,7 +64,7 @@
 }
 .serverListTable td small {
   overflow: hidden;
-  max-width: 170px;
+  max-width: 140px;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -74,19 +77,30 @@
 }
 .serverNameLine strong {
   overflow: hidden;
-  max-width: 180px;
+  max-width: 140px;
   text-overflow: ellipsis;
 }
-.serverAddress {
-  display: inline-block;
-  overflow: hidden;
-  max-width: 180px;
+.serverListTable .serverAddressCol {
+  max-width: 160px;
+}
+.serverAddressCell {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 148px;
   vertical-align: middle;
+}
+.serverAddress {
+  display: block;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.serverListTable td.mono .helpTip {
-  margin-left: 6px;
+.serverListTable .actions > button,
+.serverListTable .actionMenu > button {
+  padding: 3px 6px;
 }
 .serverTraffic {
   white-space: nowrap;
@@ -533,7 +547,18 @@ td .menuList button {
     background: var(--surface);
   }
   .cardTable tbody tr:not(.serverGroupRow):hover td:last-child {
-    background: var(--surface-hover);
+    background: linear-gradient(var(--surface-hover), var(--surface-hover)), var(--surface);
+  }
+  .cardTable.is-scrollable-right th:last-child::before,
+  .cardTable.is-scrollable-right tbody tr:not(.serverGroupRow) td:last-child::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -17px;
+    width: 16px;
+    pointer-events: none;
+    background: linear-gradient(to right, transparent, var(--surface));
   }
   /* Sticky cells stack by row, so an open menu must lift its own cell. */
   .cardTable tbody tr:not(.serverGroupRow) td:last-child:has(.menuList) {
@@ -684,6 +709,16 @@ td .menuList button {
   }
   .cardTable tbody tr.serverGroupRow td::before {
     content: none;
+  }
+  .serverListTable .serverAddressCol {
+    max-width: none;
+  }
+  .serverAddressCell {
+    max-width: 100%;
+  }
+  .serverListTable td small,
+  .serverNameLine strong {
+    max-width: 100%;
   }
   .batchBar {
     top: 99px;

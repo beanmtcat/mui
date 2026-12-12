@@ -385,26 +385,47 @@ export const Empty = memo(function Empty({ text }: { text: string }) {
 });
 
 // Mirrors each column's heading onto its cells, which the narrow-screen card
-// layout prints in place of the table header it hides.
+// layout prints in place of the table header it hides, and marks horizontal
+// overflow so sticky right actions display a scroll-fade cue.
 export function TableWrap({ children, cards = true }: { children: React.ReactNode; cards?: boolean }) {
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (!cards) return;
-    root.current?.querySelectorAll("table").forEach((table) => {
-      const headings = Array.from(table.querySelectorAll("thead th"), (th) => {
-        if (!th.querySelector(".helpTip")) return th.textContent?.trim() || "";
-        const heading = th.cloneNode(true) as HTMLElement;
-        // HelpTip's visible '?' is not part of the mobile card label.
-        heading.querySelectorAll(".helpTip").forEach((tip) => tip.remove());
-        return heading.textContent?.trim() || "";
-      });
-      table.querySelectorAll("tbody tr:not(.serverGroupRow)").forEach((row) => {
-        Array.from(row.children).forEach((cell, index) => {
-          const label = headings[index] || "";
-          if (cell.getAttribute("data-label") !== label) cell.setAttribute("data-label", label);
+    const el = root.current;
+    if (!el) return;
+    if (cards) {
+      el.querySelectorAll("table").forEach((table) => {
+        const headings = Array.from(table.querySelectorAll("thead th"), (th) => {
+          if (!th.querySelector(".helpTip")) return th.textContent?.trim() || "";
+          const heading = th.cloneNode(true) as HTMLElement;
+          // HelpTip's visible '?' is not part of the mobile card label.
+          heading.querySelectorAll(".helpTip").forEach((tip) => tip.remove());
+          return heading.textContent?.trim() || "";
+        });
+        table.querySelectorAll("tbody tr:not(.serverGroupRow)").forEach((row) => {
+          Array.from(row.children).forEach((cell, index) => {
+            const label = headings[index] || "";
+            if (cell.getAttribute("data-label") !== label) cell.setAttribute("data-label", label);
+          });
         });
       });
-    });
+    }
+    const syncScrollRight = () => {
+      el.classList.toggle("is-scrollable-right", el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+    };
+    syncScrollRight();
+    el.addEventListener("scroll", syncScrollRight, { passive: true });
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(syncScrollRight);
+      ro.observe(el);
+      el.querySelectorAll("table").forEach((table) => ro!.observe(table));
+    }
+    window.addEventListener("resize", syncScrollRight);
+    return () => {
+      el.removeEventListener("scroll", syncScrollRight);
+      window.removeEventListener("resize", syncScrollRight);
+      ro?.disconnect();
+    };
   }, [cards, children]);
   return <div className={"tableWrap" + (cards ? " cardTable" : "")} ref={root}>{children}</div>;
 }
