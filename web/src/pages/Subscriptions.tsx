@@ -58,8 +58,8 @@ export default function Subscriptions() {
                         {s.format === "surge" && <small>{surgeTemplates.find((item) => item.id === (s.surgeTemplateId || "default"))?.name || (surgeTemplatesStatus === "loading" ? "模板加载中…" : surgeTemplatesStatus === "error" ? "模板加载失败" : "模板已删除")}</small>}
                       </td>
                       <td>{s.routeIds?.length || 0} 条链路<small>{s.nodeIds?.length || 0} 个直连节点</small></td>
-                      <td>
-                        {onlySharedSubNodes(s) ? <span className="hint">无法按订阅统计</span> : <button className="textButton" onClick={() => { setTrafficSub(s); }}>
+                      <td className="mono">
+                        {onlySharedSubNodes(s) ? <span className="hint">无法按订阅统计</span> : <button className="textButton mono" onClick={() => { setTrafficSub(s); }}>
                           {bytes((s.uplink || 0) + (s.downlink || 0))}
                         </button>}
                         {sharedSubNodes(s).length > 0 && <small>共享凭据节点的流量请在节点中查看{onlySharedSubNodes(s) ? "" : "；此处仅统计独立凭据节点"}</small>}

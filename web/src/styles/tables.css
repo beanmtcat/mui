@@ -3,7 +3,11 @@
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
+  transition: border-color 0.14s ease;
+}
+.panel:hover {
+  border-color: var(--panel-hover-border);
 }
 .panel + .panel {
   margin-top: 20px;
@@ -86,7 +90,9 @@
 }
 .serverTraffic {
   white-space: nowrap;
+  font-family: var(--mono);
   font-size: 12px;
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 .serverListTable td.serverTraffic small {
   max-width: none;
@@ -121,21 +127,23 @@ tbody tr.serverGroupRow:hover td {
 table {
   width: 100%;
   border-collapse: collapse;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 th,
 td {
   padding: 10px 16px;
   text-align: left;
   vertical-align: top;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--noc-divider);
   transition: background-color 0.12s ease;
 }
 th {
-  background: var(--surface-subtle);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
+  background: transparent;
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--noc-text-dim);
   white-space: nowrap;
 }
 tbody tr:hover td {
@@ -174,7 +182,7 @@ td small.dangerText {
   align-items: center;
   gap: 12px;
   padding: 9px 16px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--noc-divider);
 }
 .listRow:last-child {
   border-bottom: 0;
@@ -212,7 +220,8 @@ td small.dangerText {
   margin: 0;
   white-space: nowrap;
 }
-main > .filters {
+main > .filters,
+.mainBody > .filters {
   padding: 0 0 14px;
   border: 0;
   background: none;
@@ -238,14 +247,16 @@ main > .filters {
   align-items: center;
   gap: 6px;
   white-space: nowrap;
-  font-size: 12px;
+  font-family: var(--mono);
+  font-size: 11.5px;
   font-weight: 500;
   line-height: 1.4;
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 .status:not(:empty) {
-  padding: 2px 8px;
+  padding: 2px 7px;
   border: 1px solid transparent;
-  border-radius: 999px;
+  border-radius: 4px;
 }
 .status::before {
   content: "";
@@ -286,11 +297,13 @@ main > .filters {
   display: inline-block;
   padding: 1px 7px;
   border: 1px solid var(--accent-border);
-  border-radius: 5px;
+  border-radius: 4px;
   background: var(--accent-soft);
   color: var(--accent);
+  font-family: var(--mono);
   font-size: 11.5px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 .chip.red {
   border-color: var(--bad-border);
@@ -302,13 +315,15 @@ main > .filters {
   align-items: center;
   padding: 1px 7px;
   border: 1px solid var(--idle-border);
-  border-radius: 999px;
+  border-radius: 4px;
   background: var(--idle-bg);
   color: var(--idle);
+  font-family: var(--mono);
   font-size: 11.5px;
   font-weight: 500;
   line-height: 1.45;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 .pill.good {
   border-color: var(--good-border);
@@ -345,6 +360,10 @@ main > .filters {
   background: var(--idle-bg);
   color: var(--idle);
 }
+:root:not([data-theme="dark"]) .pill.neutral,
+:root:not([data-theme="dark"]) .status.idle:not(:empty) {
+  color: var(--noc-text-muted);
+}
 
 /* Row action menu */
 .actionMenu > button::after {
@@ -352,7 +371,7 @@ main > .filters {
 }
 .menuList {
   position: fixed;
-  z-index: 5;
+  z-index: 8;
   display: grid;
   min-width: 176px;
   max-width: 280px;
@@ -360,7 +379,7 @@ main > .filters {
   border: 1px solid var(--line-strong);
   border-radius: 6px;
   background: var(--surface);
-  box-shadow: 0 4px 14px rgb(0 0 0 / 14%);
+  box-shadow: var(--shadow-md);
 }
 .menuList button,
 .actions .menuList button,
@@ -376,7 +395,7 @@ td .menuList button {
 }
 .menuList button:hover:not(:disabled),
 .menuList button:focus-visible {
-  background: var(--line);
+  background: var(--surface-hover);
   text-decoration: none;
 }
 .menuList button.dangerText,
@@ -460,7 +479,7 @@ td .menuList button {
 /* Batch actions */
 .batchBar {
   position: sticky;
-  top: 0;
+  top: 52px;
   z-index: 2;
   display: flex;
   flex-wrap: wrap;
@@ -511,7 +530,7 @@ td .menuList button {
     box-shadow: -1px 0 0 var(--line);
   }
   .cardTable th:last-child {
-    background: var(--surface-subtle);
+    background: var(--surface);
   }
   .cardTable tbody tr:not(.serverGroupRow):hover td:last-child {
     background: var(--surface-hover);
@@ -598,14 +617,14 @@ td .menuList button {
     align-items: center;
     gap: 2px;
     padding: 4px 10px;
-    border: 1px solid var(--line-strong);
-    border-radius: 999px;
-    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: transparent;
     color: var(--muted);
     font-size: 12px;
     font-weight: 500;
     line-height: 1.35;
-    box-shadow: var(--shadow-sm);
+    box-shadow: none;
     transition:
       background-color 0.14s ease,
       border-color 0.14s ease,
@@ -667,7 +686,7 @@ td .menuList button {
     content: none;
   }
   .batchBar {
-    top: 58px;
+    top: 99px;
   }
 }
 
@@ -756,8 +775,9 @@ td .menuList button {
   gap: 6px;
   padding: 3px 8px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: 4px;
   background: var(--bg);
+  font-family: var(--mono);
   font-size: 12px;
 }
 .idsIpChip em {
@@ -1321,9 +1341,9 @@ td .menuList button {
 }
 .healthDayBtn {
   padding: 5px 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
-  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
   color: var(--text);
   font-size: 12.5px;
   font-weight: 500;
@@ -1458,9 +1478,9 @@ td .menuList button {
 }
 .healthPortAddRow input {
   padding: 6px 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
-  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
   min-width: 0;
 }
 .healthPortList {
@@ -1523,16 +1543,18 @@ td .menuList button {
   padding: 8px 12px;
   text-align: left;
   vertical-align: top;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--noc-divider);
 }
 .healthSwTable tbody tr:last-child td {
   border-bottom: 0;
 }
 .healthSwTable th {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--muted);
-  background: var(--surface-2, var(--bg));
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--noc-text-dim);
+  background: transparent;
+  border-bottom: 1px solid var(--line);
   white-space: nowrap;
 }
 .healthVulnBlock {
@@ -1719,16 +1741,18 @@ td .menuList button {
   padding: 7px 10px;
   text-align: left;
   vertical-align: top;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--noc-divider);
 }
 .healthVdTable tbody tr:last-child td {
   border-bottom: 0;
 }
 .healthVdTable th {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--muted);
-  background: var(--surface-2, var(--bg));
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--noc-text-dim);
+  background: transparent;
+  border-bottom: 1px solid var(--line);
   white-space: nowrap;
 }
 .healthVdSlug {
@@ -1833,7 +1857,7 @@ td .menuList button {
     background: transparent;
   }
   .healthImgVulnCardTable th:last-child {
-    background: var(--surface-subtle);
+    background: transparent;
   }
 }
 .healthImgIdCell {
@@ -2063,7 +2087,7 @@ td .menuList button {
 }
 .fleetSwRow {
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--surface, var(--bg));
   padding: 12px 14px;
   display: flex;
@@ -2104,7 +2128,7 @@ td .menuList button {
   gap: 6px;
   max-width: 100%;
   padding: 6px 10px;
-  border-radius: 8px;
+  border-radius: 4px;
   border: 1px solid var(--line);
   background: var(--bg);
   color: var(--text);
@@ -2159,7 +2183,7 @@ td .menuList button {
 .fleetSwServerBtn {
   padding: 4px 10px;
   font-size: 12.5px;
-  border-radius: 6px;
+  border-radius: 4px;
 }
 @media (max-width: 640px) {
   .serverPanelHead {

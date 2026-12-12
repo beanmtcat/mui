@@ -8,7 +8,9 @@
 }
 .globeCounts strong {
   color: var(--text);
+  font-family: var(--mono);
   font-size: 18px;
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 .globeCounts span {
   padding: 0 7px;
@@ -34,8 +36,8 @@
 .globeZoom {
   display: inline-flex;
   overflow: hidden;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
 }
 .globeMode button,
 .globeZoom button {
@@ -45,7 +47,7 @@
   border: 0;
   border-radius: 0;
   padding: 6px 11px;
-  background: var(--surface);
+  background: transparent;
   color: var(--muted);
 }
 .globeMode button:hover:not(:disabled):not(.active),
@@ -55,11 +57,12 @@
 }
 .globeMode button + button,
 .globeZoom button + button {
-  border-left: 1px solid var(--line-strong);
+  border-left: 1px solid var(--line);
 }
 .globeMode button.active {
-  background: var(--text);
-  color: var(--surface);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
 }
 .globeZoom {
   margin-left: auto;
@@ -279,8 +282,8 @@
   display: grid;
   gap: 7px;
   padding: 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
   background: var(--code-bg);
 }
 .globeSelectionHead {
@@ -369,7 +372,7 @@
   min-width: 0;
   padding: 8px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 4px;
   background: transparent;
   text-align: left;
 }
@@ -380,14 +383,13 @@
 }
 .globeServerDot {
   flex: none;
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: #ffd291;
-  box-shadow: inset 0 0 0 1px rgb(15 23 42 / 0.18);
+  background: var(--warn);
 }
 .globeServerDot.online {
-  background: #4de0b5;
+  background: var(--good);
 }
 .globeServerInfo {
   display: grid;

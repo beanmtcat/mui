@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import { bytes } from "../api";
+import { ATTENTION_NAMES_PREVIEW_LIMIT, type Notice } from "../app/attention";
 import { useApp } from "../app/context";
 import { buildDashboardSeries, type DashboardPeriod } from "../app/helpers";
 import { Empty, kindLabel, Status } from "../app/ui";
@@ -111,6 +112,34 @@ export default function Dashboard() {
     };
   }, [dashPeriod, chartView.granularity, periodLabel]);
   const [showRead, setShowRead] = useState(false);
+  const [expandedNames, setExpandedNames] = useState<Record<string, boolean>>({});
+  const renderAttentionBody = (item: Notice) => {
+    const names = item.names;
+    if (!names || names.length === 0) return <div className="grow">{item.text}</div>;
+    const expanded = !!expandedNames[item.key];
+    const visible = expanded ? names : names.slice(0, ATTENTION_NAMES_PREVIEW_LIMIT);
+    const hiddenCount = names.length - visible.length;
+    return (
+      <div className="grow">
+        <div>{item.text}</div>
+        <div className="attentionNames">
+          {visible.map((name, idx) => (
+            <span className="attentionNameTag" key={`${name}-${idx}`}>{name}</span>
+          ))}
+          {names.length > ATTENTION_NAMES_PREVIEW_LIMIT && (
+            <button
+              type="button"
+              className="attentionNamesToggle"
+              aria-expanded={expanded}
+              onClick={() => setExpandedNames((prev) => ({ ...prev, [item.key]: !prev[item.key] }))}
+            >
+              {expanded ? "收起" : `+${hiddenCount}`}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
   const totalUplink = useMemo(() => nodes.reduce((sum, n) => sum + n.uplink, 0), [nodes]);
   const totalDownlink = useMemo(() => nodes.reduce((sum, n) => sum + n.downlink, 0), [nodes]);
   const totalTraffic = totalUplink + totalDownlink;
@@ -182,7 +211,7 @@ export default function Dashboard() {
         unreadAttention.slice(0, 12).map((item) => (
           <div className="listRow attention" key={item.key}>
             <span className={"status " + (item.tone === "info" ? "idle" : item.tone)} aria-label={item.tone === "bad" ? "严重" : item.tone === "warn" ? "警告" : "提示"} />
-            <div className="grow">{item.text}</div>
+            {renderAttentionBody(item)}
             <button className="textButton" onClick={() => goTo(item.tab, item.server ?? "", item.q ? { q: item.q } : {})}>查看</button>
             <button className="textButton" onClick={() => markRead([item.key])}>已读</button>
           </div>
@@ -194,7 +223,7 @@ export default function Dashboard() {
       {showRead && readItems.map((item) => (
         <div className="listRow attention attentionRead" key={item.key}>
           <span className="status idle" aria-label="已读" />
-          <div className="grow">{item.text}</div>
+          {renderAttentionBody(item)}
           <button className="textButton" onClick={() => goTo(item.tab, item.server ?? "", item.q ? { q: item.q } : {})}>查看</button>
           <button className="textButton" onClick={() => markUnread(item.key)}>标为未读</button>
         </div>
@@ -212,27 +241,27 @@ export default function Dashboard() {
   return protect(<>
     <Onboarding />
     {unreadAttention.length > 0 && attentionSection}
-            <div className="statGrid">
-              {statCards.map((c) => (
-                <div className="statCard" key={c.label} title={c.hint}>
-                  <span>{c.label}</span>
-                  <strong>{c.value}</strong>
-                  {c.kind === "ratio" ? (
-                    <div className="statBar" aria-hidden="true">
-                      <div className={`statBarFill ${c.tone}`} style={{ width: `${c.pct}%` }} />
-                    </div>
-                  ) : (
-                    <div className="statBar split" aria-hidden="true">
-                      {c.hasTraffic && <>
-                        <div className="statBarFill up" style={{ width: `${c.upPct}%` }} />
-                        <div className="statBarFill down" style={{ width: `${100 - c.upPct}%` }} />
-                      </>}
-                    </div>
-                  )}
-                  <small>{c.note}</small>
-                </div>
-              ))}
+    <div className="dashKpiStrip">
+      {statCards.map((c) => (
+        <div className="dashKpiCell" key={c.label} title={c.hint}>
+          <span className="dashKpiLabel">{c.label}</span>
+          <strong className="dashKpiValue">{c.value}</strong>
+          {c.kind === "ratio" ? (
+            <div className="statBar" aria-hidden="true">
+              <div className={`statBarFill ${c.tone}`} style={{ width: `${c.pct}%` }} />
             </div>
+          ) : (
+            <div className="statBar split" aria-hidden="true">
+              {c.hasTraffic && <>
+                <div className="statBarFill up" style={{ width: `${c.upPct}%` }} />
+                <div className="statBarFill down" style={{ width: `${100 - c.upPct}%` }} />
+              </>}
+            </div>
+          )}
+          <small className="dashKpiNote" title={c.note}>{c.note}</small>
+        </div>
+      ))}
+    </div>
             {unreadAttention.length === 0 && attentionSection}
             <div className="dashPeriodBar">
               <h2>流量统计</h2>
@@ -338,9 +367,9 @@ export default function Dashboard() {
                         const isNodeFallback = usage.source === "nodes" && sum > 0;
                         return (
                           <tr key={sv.id}>
-                            <td><button type="button" className="textButton rowLink" onClick={() => goTo("servers", "", { q: sv.name })}><strong>{sv.name}</strong></button><small>{sv.country} · {sv.domain || sv.ipv4 || sv.ipv6}</small></td>
+                            <td><button type="button" className="textButton rowLink" onClick={() => goTo("servers", "", { q: sv.name })}><strong>{sv.name}</strong></button><small className="mono">{sv.country} · {sv.domain || sv.ipv4 || sv.ipv6}</small></td>
                             <td><Status value={sv.status} /></td>
-                            <td>{nodes.filter((n) => n.serverId === sv.id && n.enabled && n.status === "active").length} / {nodes.filter((n) => n.serverId === sv.id).length}</td>
+                            <td className="mono">{nodes.filter((n) => n.serverId === sv.id && n.enabled && n.status === "active").length} / {nodes.filter((n) => n.serverId === sv.id).length}</td>
                             <td
                               className="num"
                               title={isNodeFallback ? "该服务器本周期无整机网卡流量记录，显示的是节点流量合计" : undefined}

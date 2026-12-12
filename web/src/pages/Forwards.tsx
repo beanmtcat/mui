@@ -90,7 +90,7 @@ export default function Forwards() {
                         <td><button type="button" className="textButton rowLink" onClick={() => goTo("servers", "", { q: serverName(f.serverId) })}>{serverName(f.serverId)}</button>{offline && <small>离线管理</small>}</td>
                         <td className="mono">{f.network.toUpperCase().replace("+", " + ")} {f.listen || "0.0.0.0"}:{f.port}</td>
                         <td className="mono">{f.targets.map((t) => `${t.host}:${t.port}`).join("、")}{f.targets.length > 1 && <small>{f.balance === "round-robin" ? "轮询" : "主备"}</small>}</td>
-                        <td>{offline ? <small title="离线机器不向面板回传转发流量">无法远程获取</small> : <>↑ {bytes(f.uplink || 0)} · ↓ {bytes(f.downlink || 0)}</>}</td>
+                        <td className="mono">{offline ? <small title="离线机器不向面板回传转发流量">无法远程获取</small> : <>↑ {bytes(f.uplink || 0)} · ↓ {bytes(f.downlink || 0)}</>}</td>
                         <td className="mono">{manualFirewall(server) ? "外部管理" : f.firewallPolicy === "closed" ? "不开放" : f.firewallPolicy === "manual" ? "手动管理" : f.firewallPolicy === "restricted" ? f.firewallSources.split(",").join("、") : "任意来源"}</td>
                         <td title={offline ? "离线配置需手动在目标机应用；面板无法确认应用结果或实时连通性" : undefined}>
                           <Status value={forwardDisplayStatus(f, server)} />

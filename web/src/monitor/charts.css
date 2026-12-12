@@ -8,9 +8,9 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 3px;
+  padding: 2px;
   border: 1px solid var(--mon-border);
-  border-radius: 10px;
+  border-radius: 6px;
   background: var(--mon-surface-sunken);
   max-width: 100%;
   overflow-x: auto;
@@ -18,15 +18,15 @@
 
 .monitorPage .monitorRangeTabs button {
   border: 0;
-  border-radius: 7px;
+  border-radius: 4px;
   background: transparent;
-  padding: 5px 11px;
+  padding: 4px 10px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--mon-text-secondary);
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
 .monitorPage .monitorRangeTabs button:hover:not(.active) {
@@ -34,9 +34,10 @@
 }
 
 .monitorPage .monitorRangeTabs button.active {
-  background: var(--mon-surface-elev);
+  background: color-mix(in srgb, var(--noc-accent) 16%, transparent);
   color: var(--mon-accent-strong);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
+  font-weight: 600;
+  box-shadow: none;
 }
 
 .monitorPage .monitorChartsGrid {
@@ -208,21 +209,16 @@
   overflow: hidden;
   min-width: 0;
   padding: 14px 15px 12px;
-  border-radius: 12px;
+  border-radius: 8px;
   border: 1px solid var(--mon-border);
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--mon-chart-accent) 4%, var(--mon-surface-elev) 96%) 0%,
-      var(--mon-surface-elev) 48px
-    );
+  background: var(--mon-surface);
 }
 
 .monitorPage .monitorChartCard::before {
   content: "";
   position: absolute;
   inset: 0 0 auto 0;
-  height: 2.5px;
+  height: 2px;
   background: var(--mon-chart-accent);
   opacity: 0.85;
 }

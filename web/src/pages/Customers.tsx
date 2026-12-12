@@ -30,7 +30,7 @@ export default function Customers() {
                   return <tr key={c.id}>
                   <td><strong>{c.name}</strong></td><td>{c.notes || "—"}</td>
                   <td>{memberships.length ? memberships.map((s, i) => <span key={s.id}>{i > 0 && "、"}<button type="button" className="textButton rowLink" onClick={() => goTo("subscriptions", "", { q: s.name })}>{s.name}</button></span>) : "—"}</td>
-                  <td>{onlyShared ? "无法按客户统计" : bytes(memberships.reduce((sum, s) => sum + (s.uplink || 0) + (s.downlink || 0), 0))}{shared && <small>共享凭据节点的流量请在节点中查看{onlyShared ? "" : "；此处仅统计独立凭据节点"}</small>}</td>
+                  <td className="mono">{onlyShared ? "无法按客户统计" : bytes(memberships.reduce((sum, s) => sum + (s.uplink || 0) + (s.downlink || 0), 0))}{shared && <small>共享凭据节点的流量请在节点中查看{onlyShared ? "" : "；此处仅统计独立凭据节点"}</small>}</td>
                   <td><div className="actions"><button onClick={() => openModal({ kind: "customer", form: { ...c } })}>编辑</button><button className="dangerText" onClick={() => deleteItem("/api/customers/" + c.id, "客户")}>删除</button></div></td>
                 </tr>; })}
               </tbody></table>{!visibleCustomers.length && <Empty text={customerQuery ? "没有匹配的客户" : "暂无客户，点击右上角新建"} />}</TableWrap>

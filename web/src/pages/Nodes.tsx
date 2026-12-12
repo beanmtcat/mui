@@ -146,8 +146,8 @@ export default function Nodes() {
                           </small>;
                         })()}
                       </td>
-                      <td>{bytes(n.uplink)}</td>
-                      <td>{bytes(n.downlink)}</td>
+                      <td className="mono">{bytes(n.uplink)}</td>
+                      <td className="mono">{bytes(n.downlink)}</td>
                       <td>
                         <Status value={n.deleting ? "deleting" : n.status} />
                         {n.error && (

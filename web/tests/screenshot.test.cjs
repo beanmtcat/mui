@@ -39,3 +39,18 @@ test('protects modal messages that render in child components', () => {
   const html = renderToStaticMarkup(screenshotView(source, text, new Set()));
   assert.ok(!html.includes('private-machine') && !html.includes('203.0.113.8'));
 });
+
+test('redacts server names rendered as attention name chips', () => {
+  const names = ['private-machine', 'proxy.example.com'];
+  const source = React.createElement('div', { className: 'grow' },
+    React.createElement('div', null, '2 台服务器有可用的 Agent 升级'),
+    React.createElement('div', { className: 'attentionNames' },
+      names.map((name, idx) => React.createElement('span', { className: 'attentionNameTag', key: `${name}-${idx}` }, name)),
+    ),
+  );
+  const html = renderToStaticMarkup(screenshotView(source, text, new Set()));
+  assert.ok(!html.includes('private-machine'), 'raw server name leaked in attention chip');
+  assert.ok(!html.includes('proxy.example.com'), 'raw domain leaked in attention chip');
+  assert.ok(html.includes('服务器 1'), 'expected redacted server label');
+  assert.ok(html.includes('[已隐藏]'), 'expected redacted domain label');
+});

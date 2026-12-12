@@ -548,7 +548,7 @@ export default function Servers() {
                             billingHelp,
                             mutedHelp,
                           ].filter(Boolean).join("\n")} /></span>
-                        <small>{s.managementMode === "external" ? "连接信息由卖家提供" : s.managementMode === "offline" ? (!s.offlineExportedAt || s.offlineExportedRevision !== s.revision ? "配置待导出" : `已导出 v${s.offlineExportedRevision}`) : `Agent ${s.agentVersion || "未接入"} · sing-box ${s.coreBuild ? `已安装 ${s.coreVersion || "版本待上报"}` : "未安装"}`}</small>
+                        <small className="mono">{s.managementMode === "external" ? "连接信息由卖家提供" : s.managementMode === "offline" ? (!s.offlineExportedAt || s.offlineExportedRevision !== s.revision ? "配置待导出" : `已导出 v${s.offlineExportedRevision}`) : `Agent ${s.agentVersion || "未接入"} · sing-box ${s.coreBuild ? `已安装 ${s.coreVersion || "版本待上报"}` : "未安装"}`}</small>
                       </td>
                       <td>
                         <button type="button" className="serverListLink" title={`查看「${s.name}」的防火墙`} aria-label={`查看「${s.name}」的防火墙`} onClick={() => {
@@ -628,10 +628,10 @@ export default function Servers() {
                           </>
                         )}
                       </td>
-                      <td><button type="button" className="serverListLink" title={`查看「${s.name}」的节点`} aria-label={`查看「${s.name}」的节点`} onClick={() => {
+                      <td className="mono"><button type="button" className="serverListLink" title={`查看「${s.name}」的节点`} aria-label={`查看「${s.name}」的节点`} onClick={() => {
                         goTo("nodes", s.id, {});
                       }}>{nodes.filter((n) => n.serverId === s.id).length}</button></td>
-                      <td><button type="button" className="serverListLink" title={`查看「${s.name}」的转发`} aria-label={`查看「${s.name}」的转发`} onClick={() => {
+                      <td className="mono"><button type="button" className="serverListLink" title={`查看「${s.name}」的转发`} aria-label={`查看「${s.name}」的转发`} onClick={() => {
                         goTo("forwards", s.id, {});
                       }}>{forwards.filter((f) => f.serverId === s.id && !f.deleting).length}</button></td>
                       <td>

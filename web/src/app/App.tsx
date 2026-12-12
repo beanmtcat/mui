@@ -1,6 +1,7 @@
 import { lazy, Suspense, useState } from "react";
 import { mutation } from "../api";
 import AgentDownloads from "../components/AgentDownloads";
+import { HeaderClock } from "../components/HeaderClock";
 import HelpPage from "../components/HelpPage";
 import OfflineManager from "../components/OfflineManager";
 import { AppContext } from "./context";
@@ -239,29 +240,41 @@ export default function App() {
         </div>
       </aside>
       <main>
-        <header>
-          <div className="headerTitleGroup">
-            {(activeGroup?.title || activeParent) && (
-              <div className="headerBreadcrumb" aria-label="面包屑导航">
-                {activeGroup?.title && <span>{activeGroup.title}</span>}
-                {activeGroup?.title && activeParent && <span className="sep">/</span>}
-                {activeParent && <span>{activeParent.label}</span>}
-              </div>
-            )}
+        <header className="hudHeader">
+          <div className="hudHeaderLeft">
+            <span
+              className={"hudStatusDot" + (urgent > 0 ? " is-warn" : " is-ok")}
+              title={urgent > 0 ? `有 ${urgent} 项需要处理` : "一切正常"}
+              aria-hidden="true"
+            />
             <h1>{pageTitle}</h1>
+            <div className="headerBreadcrumb" aria-label="面包屑导航">
+              {activeGroup?.title || activeParent ? (
+                <>
+                  {activeGroup?.title && <span>{activeGroup.title}</span>}
+                  {activeGroup?.title && activeParent && <span className="sep">/</span>}
+                  {activeParent && <span>{activeParent.label}</span>}
+                </>
+              ) : (
+                <span>控制面板</span>
+              )}
+            </div>
           </div>
           <div className="headerActions">
+            <HeaderClock />
             <span className="headerRefreshStatus" role="status" aria-live="polite">{refreshing ? "刷新中…" : ""}</span>
             <button className={"iconButton" + (refreshing ? " refreshing" : "")} type="button" disabled={refreshing} aria-busy={refreshing} onClick={() => void refresh(true)} aria-label={refreshing ? "刷新中" : "刷新"} title={refreshing ? "刷新中…" : "刷新"}><Icon name="refresh" /></button>
             <button className="iconButton" type="button" aria-pressed={screenshotMode} onClick={() => { const enabled = !screenshotMode; setScreenshotMode(enabled); localStorage.setItem("mui-screenshot-mode", String(enabled)); }} title={screenshotMode ? "关闭截图脱敏" : "开启截图脱敏"} aria-label={screenshotMode ? "关闭截图脱敏" : "开启截图脱敏"}><Icon name="privacy" /></button>
             <button className="iconButton" type="button" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label={theme === "dark" ? "切换浅色模式" : "切换深色模式"} title={theme === "dark" ? "切换浅色模式" : "切换深色模式"}><Icon name={theme === "dark" ? "sun" : "moon"} /></button>
           </div>
         </header>
-        {screenshotMode && <div className="banner warning" role="status">截图脱敏已开启：名称、地址、凭据已隐藏，表单暂时只读。关闭后恢复显示。</div>}
-        {expiring.length > 0 && <div className="banner warning">{expiring.length} 张 TLS 证书已过期或将在 30 天内到期，请尽快更新。</div>}
-        <Suspense fallback={<div className="loading">正在加载…</div>}>
-          <Page tab={tab} onCopy={(value) => void copy(value)} />
-        </Suspense>
+        <div className="mainBody">
+          {screenshotMode && <div className="banner warning" role="status">截图脱敏已开启：名称、地址、凭据已隐藏，表单暂时只读。关闭后恢复显示。</div>}
+          {expiring.length > 0 && <div className="banner warning">{expiring.length} 张 TLS 证书已过期或将在 30 天内到期，请尽快更新。</div>}
+          <Suspense fallback={<div className="loading">正在加载…</div>}>
+            <Page tab={tab} onCopy={(value) => void copy(value)} />
+          </Suspense>
+        </div>
       </main>
       {offlineServer && <OfflineManager server={servers.find((s) => s.id === offlineServer.id) || offlineServer} onClose={() => setOfflineServer(null)} onExported={() => refresh()} onCopy={(v) => void copy(v)} onDownloadAgent={() => setAgentDownloads({ arch: offlineServer.arch || "amd64" })} screenshotMode={screenshotMode} redact={redactScreenshot} />}
       {agentDownloads && <AgentDownloads initialArch={agentDownloads.arch} releaseVersion={agentReleases.releaseVersion || ""} releaseBuilds={agentReleases} onClose={() => setAgentDownloads(null)} onCopy={(v) => void copy(v)} screenshotMode={screenshotMode} redact={redactScreenshot} />}

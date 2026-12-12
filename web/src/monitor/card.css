@@ -27,12 +27,13 @@
 
 .monitorPage .monitorGroupHead span {
   flex-shrink: 0;
-  padding: 1px 8px;
-  border-radius: 999px;
+  padding: 1px 7px;
+  border-radius: 4px;
   background: var(--mon-fill-tertiary);
-  border: 1px solid var(--mon-border-subtle);
-  font-size: 11.5px;
-  font-weight: 600;
+  border: 1px solid var(--mon-border);
+  font-family: var(--noc-font-mono);
+  font-size: 11px;
+  font-weight: 500;
   color: var(--mon-text-secondary);
 }
 
@@ -54,37 +55,33 @@
   gap: 11px;
   min-width: 0;
   max-width: 100%;
-  padding: 14px 15px;
-  border-radius: 13px;
+  padding: 13px 14px;
+  border-radius: 8px;
   border: 1px solid var(--mon-border);
-  background: var(--mon-surface-elev);
+  background: var(--mon-surface);
   color: var(--mon-text-primary);
+  box-shadow: var(--noc-shadow-card);
   cursor: pointer;
   transition:
-    border-color 0.16s ease,
-    box-shadow 0.16s ease,
-    background-color 0.16s ease;
+    border-color 0.14s ease,
+    background-color 0.14s ease;
 }
 
 .monitorPage .monitorCard:hover {
   border-color: var(--mon-border-strong);
-  box-shadow: 0 6px 18px -10px rgba(15, 23, 42, 0.22);
 }
 
 .monitorPage .monitorCard:focus-visible {
-  outline: 2px solid var(--mon-accent-500);
+  outline: 1px solid var(--mon-accent-500);
   outline-offset: 2px;
 }
 
 .monitorPage .monitorCard.active {
   border-color: var(--mon-accent-500);
-  box-shadow:
-    0 0 0 2px var(--mon-ring),
-    0 8px 20px -12px rgba(37, 99, 235, 0.28);
 }
 
 .monitorPage .monitorCard.offline {
-  background: color-mix(in srgb, var(--mon-surface-sunken) 48%, var(--mon-surface-elev) 52%);
+  opacity: 0.78;
 }
 
 /* Card Header */
@@ -153,12 +150,13 @@
 .monitorPage .monStackBadge {
   display: inline-flex;
   align-items: center;
-  padding: 1px 5.5px;
-  border-radius: 5px;
+  padding: 1px 6px;
+  border-radius: 4px;
   background: var(--mon-fill-tertiary);
-  border: 1px solid var(--mon-border-subtle);
+  border: 1px solid var(--mon-border);
+  font-family: var(--noc-font-mono);
   font-size: 10.5px;
-  font-weight: 650;
+  font-weight: 500;
   line-height: 1.35;
   color: var(--mon-text-secondary);
   flex-shrink: 0;
@@ -177,11 +175,13 @@
 .monitorPage .monTagChip {
   display: inline-flex;
   align-items: center;
-  height: 21px;
-  padding: 0 7px;
-  border-radius: 999px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--mon-border);
+  font-family: var(--noc-font-mono);
   font-size: 11px;
-  font-weight: 650;
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   background: var(--mon-tag-gray-bg);
@@ -212,11 +212,13 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 650;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--mon-status-online) 35%, transparent);
+  font-family: var(--noc-font-mono);
+  font-size: 11px;
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   background: var(--mon-tag-green-bg);
@@ -224,13 +226,14 @@
 }
 
 .monitorPage .monStatusPill[data-online="false"] {
+  border-color: color-mix(in srgb, var(--mon-status-error) 35%, transparent);
   background: var(--mon-tag-red-bg);
   color: var(--mon-tag-red-fg);
 }
 
 .monitorPage .monStatusDot {
-  width: 6.5px;
-  height: 6.5px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   background: currentColor;
   flex-shrink: 0;
@@ -242,7 +245,6 @@
 
 .monitorPage .monStatusPill[data-online="true"] .monStatusDot {
   background: var(--mon-status-online);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mon-status-online) 24%, transparent);
 }
 
 /* Host Info, Public Note & Empty/Upgrade Notices */

@@ -1,4 +1,69 @@
-/* Dashboard figures */
+/* Dashboard figures & NOC KPI Strip */
+.dashKpiStrip {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  margin-top: 20px;
+  margin-bottom: 20px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: none;
+  overflow: hidden;
+  transition: border-color 0.14s ease;
+}
+.dashKpiStrip:first-child {
+  margin-top: 0;
+}
+.dashKpiStrip:hover {
+  border-color: var(--panel-hover-border);
+}
+.dashKpiCell {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 13px 16px;
+  border-right: 1px solid var(--noc-kpi-sep);
+}
+.dashKpiCell:last-child {
+  border-right: 0;
+}
+.dashKpiLabel {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+  color: var(--noc-text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dashKpiValue {
+  display: block;
+  font-family: var(--mono);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--text);
+  font-variant-numeric: tabular-nums slashed-zero;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dashKpiNote {
+  display: block;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--noc-text-muted);
+  font-variant-numeric: tabular-nums slashed-zero;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .statGrid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -17,29 +82,35 @@
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
+  transition: border-color 0.14s ease;
+}
+.statCard:hover {
+  border-color: var(--panel-hover-border);
 }
 .statCard span {
   display: block;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--noc-text-dim);
 }
 .statCard strong {
-  font-size: 22px;
-  font-weight: 700;
+  font-family: var(--mono);
+  font-size: 20px;
+  font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.25;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 .statBar {
   display: flex;
-  height: 5px;
+  height: 3px;
   width: 100%;
-  margin: 4px 0 2px;
+  margin: 2px 0;
   overflow: hidden;
   border-radius: 999px;
-  background: var(--code-bg);
+  background: var(--noc-track);
 }
 .statBarFill {
   height: 100%;
@@ -109,11 +180,53 @@
 .attentionRead {
   color: var(--muted);
 }
+.attentionNames {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+}
+.attentionNameTag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-subtle);
+  color: var(--noc-text-secondary);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums slashed-zero;
+  overflow-wrap: anywhere;
+}
+.attentionNamesToggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border: 1px solid var(--accent-border);
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums slashed-zero;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.attentionNamesToggle:hover {
+  background: color-mix(in srgb, var(--noc-accent) 20%, transparent);
+  border-color: color-mix(in srgb, var(--noc-accent) 50%, transparent);
+}
 td.rank {
   width: 1%;
   vertical-align: middle;
   color: var(--muted);
-  font-variant-numeric: tabular-nums;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 .rankBadge {
   display: inline-flex;
@@ -121,11 +234,13 @@ td.rank {
   justify-content: center;
   width: 22px;
   height: 22px;
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--code-bg);
   color: var(--muted);
-  font-size: 12px;
+  font-family: var(--mono);
+  font-size: 11.5px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 .rankBadge.top {
   background: var(--accent-soft);
@@ -133,23 +248,24 @@ td.rank {
   color: var(--accent);
 }
 .rankBar {
-  height: 4px;
+  height: 3px;
   width: 100%;
   margin-top: 6px;
   overflow: hidden;
   border-radius: 999px;
-  background: var(--code-bg);
+  background: var(--noc-track);
 }
 .rankBarFill {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, var(--accent) 0%, var(--accent-hover) 100%);
+  background: var(--noc-accent);
 }
 td.num,
 th.num {
   text-align: right;
   white-space: nowrap;
-  font-variant-numeric: tabular-nums;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 
 /* First steps */
@@ -219,30 +335,30 @@ th.num {
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 6px;
   background: var(--surface-subtle);
 }
 .dashSegTabs button {
   border: 0;
-  border-radius: 6px;
+  border-radius: 4px;
   background: transparent;
   padding: 4px 10px;
-  min-height: 26px;
+  min-height: 24px;
   font-size: 12px;
   font-weight: 500;
   color: var(--muted);
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 .dashSegTabs button:hover:not(.active) {
   color: var(--text);
 }
 .dashSegTabs button.active {
-  background: var(--surface);
+  background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
 }
 
 /* Traffic chart */
@@ -250,18 +366,20 @@ th.num {
   display: flex;
   gap: 32px;
   padding: 16px 20px 0;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--muted);
 }
 .trafficTotals strong {
   display: block;
+  font-family: var(--mono);
   font-size: 18px;
   font-weight: 600;
   color: var(--text);
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 .trafficChart {
   padding: 14px 20px 18px;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 .trafficChartHead {
   display: flex;
@@ -307,6 +425,7 @@ th.num {
   justify-content: space-between;
   height: 200px;
   color: var(--muted);
+  font-family: var(--mono);
   font-size: 11px;
   white-space: nowrap;
 }
@@ -372,6 +491,7 @@ th.num {
   gap: 4px;
   margin: 4px 0 0 66px;
   color: var(--muted);
+  font-family: var(--mono);
   font-size: 11px;
   white-space: nowrap;
 }
@@ -384,6 +504,7 @@ th.num {
   border: 1px solid var(--line);
   border-radius: 4px;
   background: var(--bg);
+  font-family: var(--mono);
   font-size: 12px;
 }
 .trafficDetails {
@@ -465,13 +586,14 @@ th.num {
 }
 .panelTabCount {
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: 4px;
   background: var(--surface-hover);
   color: var(--muted);
-  font-size: 11.5px;
+  font-family: var(--mono);
+  font-size: 11px;
   font-weight: 600;
   line-height: 1.35;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 .panelTabs button.active .panelTabCount {
   background: var(--accent-soft);
@@ -766,16 +888,16 @@ form.totpBox {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px;
+  padding: 2px;
   width: fit-content;
-  border-radius: 7px;
+  border-radius: 6px;
   border: 1px solid var(--line);
   background: var(--surface-subtle);
 }
 .serverOrderScopeBar button {
   padding: 4px 10px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 4px;
   background: transparent;
   color: var(--muted);
   font-size: 12px;
@@ -783,9 +905,9 @@ form.totpBox {
   cursor: pointer;
 }
 .serverOrderScopeBar button.active {
-  background: var(--surface);
+  background: var(--accent-soft);
   color: var(--accent);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
 }
 .serverOrderEmpty {
   margin: 4px 0;
@@ -1057,9 +1179,41 @@ form.totpBox {
   color: var(--muted);
 }
 
+@media (max-width: 1180px) {
+  .dashKpiStrip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .dashKpiCell:nth-child(3n) {
+    border-right: 0;
+  }
+  .dashKpiCell:nth-child(n + 4) {
+    border-top: 1px solid var(--noc-kpi-sep);
+  }
+}
 @media (max-width: 960px) {
   .statGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
+  .dashKpiStrip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dashKpiCell {
+    padding: 11px 12px;
+    border-right: 1px solid var(--noc-kpi-sep);
+  }
+  .dashKpiCell:nth-child(3n) {
+    border-right: 1px solid var(--noc-kpi-sep);
+  }
+  .dashKpiCell:nth-child(2n) {
+    border-right: 0;
+  }
+  .dashKpiCell:nth-child(n + 3) {
+    border-top: 1px solid var(--noc-kpi-sep);
+  }
+  .dashKpiValue {
+    font-size: 17px;
   }
 }
 @media (max-width: 600px) {

@@ -4,8 +4,8 @@
   max-width: 100%;
   margin-top: 4px;
   padding: 1px 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: 3px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
   overflow-wrap: anywhere;
 }
 .hopList {
@@ -81,8 +81,6 @@
   max-height: min(68vh, 680px);
   overflow: auto;
   background-color: var(--bg);
-  background-image: radial-gradient(var(--line) 1px, transparent 1px);
-  background-size: 16px 16px;
   scrollbar-width: thin;
 }
 .routeMapHint {
@@ -141,12 +139,14 @@
   z-index: 2;
   transform: translate(-50%, -50%);
   padding: 0 5px;
-  border-radius: 3px;
+  border-radius: 4px;
   background: var(--surface);
   box-shadow: 0 0 0 1px var(--line);
   color: var(--tone);
+  font-family: var(--mono);
   font-size: 11px;
   line-height: 16px;
+  font-variant-numeric: tabular-nums slashed-zero;
   white-space: nowrap;
   pointer-events: none;
 }
@@ -207,7 +207,7 @@
   column-gap: 16px;
   align-items: start;
   padding: 12px 16px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--noc-divider);
   transition: background-color 0.12s;
 }
 .routeRow:hover {
@@ -262,14 +262,15 @@
   margin-top: 6px;
 }
 .routeTrafficMeta {
+  font-family: var(--mono);
   font-size: 11.5px;
   line-height: 1.35;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 .routeTrafficBar {
-  height: 5px;
+  height: 3px;
   border-radius: 999px;
-  background: var(--line);
+  background: var(--noc-track);
   overflow: hidden;
 }
 .routeTrafficBar > span {
@@ -287,10 +288,11 @@
 .routeTrafficNote,
 .routeSpeedMeta {
   display: block;
+  font-family: var(--mono);
   font-size: 11px;
   line-height: 1.4;
   color: var(--muted);
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 .routeRowError {
   grid-column: 1 / -1;
@@ -383,9 +385,10 @@
 }
 .routeHostAddress {
   color: var(--muted);
+  font-family: var(--mono);
   font-size: 11px;
   line-height: 14px;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 .routeStageTag {
   position: absolute;
@@ -430,12 +433,14 @@
   position: absolute;
   transform: translate(-50%, -50%);
   padding: 0 5px;
-  border-radius: 3px;
+  border-radius: 4px;
   background: var(--surface);
   box-shadow: 0 0 0 1px var(--line);
   color: var(--tone);
+  font-family: var(--mono);
   font-size: 11px;
   line-height: 16px;
+  font-variant-numeric: tabular-nums slashed-zero;
   white-space: nowrap;
 }
 .routeFanLabel.tone-pending {
