@@ -82,6 +82,7 @@ export default function ServerIDSDialog({ serverId, initialTab = "ids" }: { serv
       initial={null}
       busy={busy || healthBusy}
       wide
+      modalClassName="hostSecurityModal"
     >
       <div className="idsDialogBody">
         <div className="healthTabs" role="tablist" aria-label="主机安全标签页">

@@ -471,6 +471,9 @@ input[type="checkbox"] {
 .installModal {
   width: min(760px, 100%);
 }
+.hostSecurityModal {
+  width: min(1160px, 100%);
+}
 .certificateForm > * + * {
   margin-top: 16px;
 }

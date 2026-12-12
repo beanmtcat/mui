@@ -14,9 +14,9 @@ export function ModalFeedback() {
   </div>);
 }
 
-export function Dialog({ title, value, initial, busy, wide, onClose, children }: { title: string; value: unknown; initial: unknown; busy: boolean; wide?: boolean; onClose?: () => void; children: React.ReactNode }) {
+export function Dialog({ title, value, initial, busy, wide, modalClassName, onClose, children }: { title: string; value: unknown; initial: unknown; busy: boolean; wide?: boolean; modalClassName?: string; onClose?: () => void; children: React.ReactNode }) {
   const { closeModal, setConfirmation, protect } = useApp();
-  return protect(<ModalShell title={title} dirty={JSON.stringify(value) !== JSON.stringify(initial)} busy={busy} wide={wide} onClose={onClose ?? closeModal} onConfirm={setConfirmation} feedback={<ModalFeedback />}>
+  return protect(<ModalShell title={title} dirty={JSON.stringify(value) !== JSON.stringify(initial)} busy={busy} wide={wide} modalClassName={modalClassName} onClose={onClose ?? closeModal} onConfirm={setConfirmation} feedback={<ModalFeedback />}>
     {children}
   </ModalShell>);
 }

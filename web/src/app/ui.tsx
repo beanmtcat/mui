@@ -489,9 +489,9 @@ export function Advanced({ title, open: initiallyOpen = false, children }: { tit
 
 // The frame shared by the editing dialogs. Unsaved input survives a stray
 // click outside or Escape: leaving then asks first.
-export function ModalShell({ title, labelledBy = "edit-modal-title", dirty, busy = false, onClose, onConfirm, feedback, wide, children }: {
+export function ModalShell({ title, labelledBy = "edit-modal-title", dirty, busy = false, onClose, onConfirm, feedback, wide, modalClassName, children }: {
   title: string; labelledBy?: string; dirty: boolean; busy?: boolean; onClose: () => void;
-  onConfirm: (confirmation: Confirmation) => void; feedback?: React.ReactNode; wide?: boolean; children: React.ReactNode;
+  onConfirm: (confirmation: Confirmation) => void; feedback?: React.ReactNode; wide?: boolean; modalClassName?: string; children: React.ReactNode;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const request = useRef(() => {});
@@ -510,7 +510,7 @@ export function ModalShell({ title, labelledBy = "edit-modal-title", dirty, busy
       // A confirmation, tooltip or menu on top handles its own Escape.
       if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector(".confirmationOverlay, .menuList, .helpTipPanel, .pickerPanel")) { e.preventDefault(); request.current(); }
     }}>
-    <div className={"modal" + (wide ? " installModal" : "")} role="dialog" aria-modal="true" aria-labelledby={labelledBy} ref={box}>
+    <div className={"modal" + (wide ? " installModal" : "") + (modalClassName ? " " + modalClassName : "")} role="dialog" aria-modal="true" aria-labelledby={labelledBy} ref={box}>
       <div className="modalHead">
         <div><h2 id={labelledBy}>{title}</h2></div>
         <button type="button" className="closeButton" aria-label="关闭" onClick={() => request.current()}>×</button>
