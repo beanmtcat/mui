@@ -857,14 +857,23 @@ func parseUFWVerboseRuleLine(line string) ([]shared.HealthUFWRule, bool, bool) {
 		fromText = "Anywhere"
 	}
 
-	// Clean "(v6)" and interface qualifiers ("on eth0") from target spec,
-	// while keeping `toText` intact so rules bound to "on lo" remain identifiable.
+	// Clean "(v6)" and capture interface qualifiers ("on eth0", "on lo") into
+	// structured InInterface while keeping `toText` intact for display.
 	specTokens := make([]string, 0, len(toTokens))
+	inInterface := ""
 	for i := 0; i < len(toTokens); i++ {
 		if toTokens[i] == "(v6)" {
 			continue
 		}
-		if toTokens[i] == "on" && i+1 < len(toTokens) {
+		if toTokens[i] == "on" {
+			if i+1 >= len(toTokens) || inInterface != "" {
+				return nil, true, inbound
+			}
+			iface := shared.SanitizeHealthField(toTokens[i+1], 32)
+			if iface == "" || iface == "(v6)" {
+				return nil, true, inbound
+			}
+			inInterface = iface
 			i++
 			continue
 		}
@@ -884,12 +893,13 @@ func parseUFWVerboseRuleLine(line string) ([]shared.HealthUFWRule, bool, bool) {
 	}
 
 	base := shared.HealthUFWRule{
-		To:        shared.SanitizeHealthField(toText, 96),
-		ToAddr:    toAddr,
-		Action:    action,
-		Direction: direction,
-		From:      shared.SanitizeHealthField(fromText, 96),
-		V6:        v6,
+		To:          shared.SanitizeHealthField(toText, 96),
+		ToAddr:      toAddr,
+		InInterface: inInterface,
+		Action:      action,
+		Direction:   direction,
+		From:        shared.SanitizeHealthField(fromText, 96),
+		V6:          v6,
 	}
 
 	if len(specTokens) == 0 {

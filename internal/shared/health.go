@@ -256,18 +256,19 @@ type HealthAccountFacts struct {
 
 // HealthUFWRule represents one parsed rule line from `ufw status verbose`.
 type HealthUFWRule struct {
-	RuleNumber int      `json:"ruleNumber,omitempty"`
-	To         string   `json:"to"`
-	ToAddr     string   `json:"toAddr,omitempty"`
-	Action     string   `json:"action"`              // ALLOW | DENY | REJECT | LIMIT
-	Direction string   `json:"direction,omitempty"` // IN | OUT | FWD
-	From      string   `json:"from"`
-	V6        bool     `json:"v6,omitempty"`
-	AllPorts  bool     `json:"allPorts,omitempty"`
-	PortFrom  int      `json:"portFrom,omitempty"`
-	PortTo    int      `json:"portTo,omitempty"`
-	Protos    []string `json:"protos,omitempty"`
-	App       string   `json:"app,omitempty"`
+	RuleNumber  int      `json:"ruleNumber,omitempty"`
+	To          string   `json:"to"`
+	ToAddr      string   `json:"toAddr,omitempty"`
+	InInterface string   `json:"inInterface,omitempty"`
+	Action      string   `json:"action"`              // ALLOW | DENY | REJECT | LIMIT
+	Direction   string   `json:"direction,omitempty"` // IN | OUT | FWD
+	From        string   `json:"from"`
+	V6          bool     `json:"v6,omitempty"`
+	AllPorts    bool     `json:"allPorts,omitempty"`
+	PortFrom    int      `json:"portFrom,omitempty"`
+	PortTo      int      `json:"portTo,omitempty"`
+	Protos      []string `json:"protos,omitempty"`
+	App         string   `json:"app,omitempty"`
 }
 
 // HealthExposureFacts holds firewall status/rules and non-loopback TCP listeners.
@@ -486,6 +487,7 @@ type HealthSettingsResponse struct {
 
 // HealthIgnoreInfo describes an ignore rule attached to a health check item.
 type HealthIgnoreInfo struct {
+	Version   string    `json:"version,omitempty"`
 	Reason    string    `json:"reason"`
 	Severity  string    `json:"severity,omitempty"`
 	Until     time.Time `json:"until"`

@@ -1153,6 +1153,44 @@ unrecognized malformed rule row without known verb
 	if len(rules3) != 1 || rules3[0].RuleNumber != 0 || rules3[0].PortFrom != 80 {
 		t.Fatalf("expected unreliable RuleNumber=0 after non-action row, got %+v", rules3)
 	}
+
+	// 4. Structured InInterface extraction ("on eth0", "on eth1", "on lo", "on lo0"),
+	// combined ToAddr + InInterface, and malformed/duplicate "on" qualifiers counted as unparsed.
+	sampleIfaces := `Status: active
+Default: deny (incoming)
+
+To                         Action      From
+--                         ------      ----
+5432/tcp on eth0           DENY IN     Anywhere
+5432/tcp on eth1           ALLOW IN    Anywhere
+192.0.2.1 5432/tcp on eth2 ALLOW IN    Anywhere
+Anywhere on lo             ALLOW IN    Anywhere
+5432/tcp on lo0            ALLOW IN    Anywhere
+5432/tcp on                ALLOW IN    Anywhere
+5432/tcp on eth0 on eth1   ALLOW IN    Anywhere
+`
+	_, _, _, _, rules4, unparsed4 := parseUFWStatusVerbose(sampleIfaces)
+	if unparsed4 != 2 {
+		t.Fatalf("expected 2 unparsed malformed interface rows, got %d (rules=%+v)", unparsed4, rules4)
+	}
+	if len(rules4) != 5 {
+		t.Fatalf("expected 5 parsed interface rules, got %d: %+v", len(rules4), rules4)
+	}
+	if rules4[0].InInterface != "eth0" || rules4[0].Action != "DENY" || rules4[0].RuleNumber != 1 {
+		t.Fatalf("rules4[0] unexpected: %+v", rules4[0])
+	}
+	if rules4[1].InInterface != "eth1" || rules4[1].Action != "ALLOW" || rules4[1].RuleNumber != 2 {
+		t.Fatalf("rules4[1] unexpected: %+v", rules4[1])
+	}
+	if rules4[2].ToAddr != "192.0.2.1" || rules4[2].InInterface != "eth2" || rules4[2].PortFrom != 5432 || rules4[2].RuleNumber != 3 {
+		t.Fatalf("rules4[2] unexpected: %+v", rules4[2])
+	}
+	if rules4[3].InInterface != "lo" || !rules4[3].AllPorts || rules4[3].RuleNumber != 4 {
+		t.Fatalf("rules4[3] unexpected: %+v", rules4[3])
+	}
+	if rules4[4].InInterface != "lo0" || rules4[4].PortFrom != 5432 || rules4[4].RuleNumber != 5 {
+		t.Fatalf("rules4[4] unexpected: %+v", rules4[4])
+	}
 }
 
 
