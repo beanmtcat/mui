@@ -27,6 +27,12 @@ export function InstallDialog() {
             {installMethod === "online" ? <div className="commandBox">
               <strong>在「{installInfo.serverName}」服务器上运行以下命令</strong>
               <p className="hint">命令 10 分钟内有效。运行后会从面板下载并校验文件、接入 Agent；修复时 Agent 会重启，运行中的 sing-box 也可能重启。</p>
+              {installInfo.isReenroll && (
+                <div className="healthNoticeBox" role="note">
+                  <span className="pill warn">重新接入提示</span>{" "}
+                  在目标机执行此命令会视为重新接入：全部节点、转发与防火墙配置将重新下发，原有体检忽略会暂停，需重新体检后逐项复核。
+                </div>
+              )}
               <MaskedValue value={installInfo.installCommand} pre><button className="primary" autoFocus type="button" onClick={() => copy(installInfo.installCommand)}>复制命令</button></MaskedValue>
             </div> : <div className="offlineInstall">
               <p className="hint">{installMethod === "standalone" ? "完全离线转发使用 Agent 0.6.7 的本地模式，无需接入令牌和面板连接，仅安装 mui-forward 服务。此标签用于独立手写配置。需要面板编排链路和订阅时，请将服务器设为“离线管理”，使用列表中的“离线配置”。" : `先在本机下载，再上传到「${installInfo.serverName}」。目标机不下载二进制，但仍需访问面板完成接入和心跳。`}</p>
@@ -61,6 +67,12 @@ export function InstallDialog() {
                 <h3>3. 在目标服务器安装</h3>
                 <p className="hint">用上传文件的同一用户执行，自动识别 root / sudo。{localInstallGuide?.signed ? "校验摘要及发布签名后安装服务" : "校验摘要后安装服务（面板未配置发布签名）"}；{installMethod === "standalone" ? "重复安装会重启转发服务，现有连接会中断。修改规则请用 offline apply 命令。" : "修复会重启 Agent，运行中的 sing-box 也可能重启。"}</p>
                 {installMethod !== "standalone" && <p className="hint">接入令牌 10 分钟有效，且只能使用一次；每次重新打开“首次接入 / 手动修复”都会使旧命令立即失效。若已过期，请关闭后重新生成命令；同一发布版本的文件无需重复下载。</p>}
+                {installMethod !== "standalone" && installInfo.isReenroll && (
+                  <div className="healthNoticeBox" role="note">
+                    <span className="pill warn">重新接入提示</span>{" "}
+                    在目标机执行此命令会视为重新接入：全部节点、转发与防火墙配置将重新下发，原有体检忽略会暂停，需重新体检后逐项复核。
+                  </div>
+                )}
                 <div className="commandBox">
                   <MaskedValue value={localInstallGuide?.command || ""} pre><button className="primary" type="button" onClick={() => copy(localInstallGuide!.command)}>{installMethod === "standalone" ? "复制离线安装命令" : "复制手工安装命令"}</button></MaskedValue>
                 </div>

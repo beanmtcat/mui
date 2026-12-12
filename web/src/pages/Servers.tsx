@@ -694,13 +694,14 @@ export default function Servers() {
                             {s.coreBuild ? "一键升级 sing-box" : canHostNodes(s) ? "安装 sing-box" : "安装 sing-box 并设为落地"}
                           </button>
                           <button
+                            title={s.status === "pending" ? undefined : "生成接入命令。在目标机执行后会视为重新接入：全部节点、转发与防火墙配置将重新下发，原有体检忽略会暂停，需重新体检后逐项复核。"}
                             onClick={() =>
                               act(async () => {
                                 const v = await mutation<InstallGuide>(
                                   "/api/servers/" + s.id + "/enrollment",
                                   "POST",
                                 );
-                                showInstall(v, s.name, "online", s.arch);
+                                showInstall(v, s.name, "online", s.arch, s.status !== "pending");
                               }, "首次接入 / 手动修复命令已生成")
                             }
                           >

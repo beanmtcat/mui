@@ -86,7 +86,7 @@ export function useAppState() {
   const [modal, setModal] = useState<ModalSpec | null>(null),
     [confirmation, setConfirmation] = useState<Confirmation | null>(null),
     [batch, setBatch] = useState<BatchRun | null>(null);
-  const [installInfo, setInstallInfo] = useState<(InstallGuide & { serverName: string }) | null>(null),
+  const [installInfo, setInstallInfo] = useState<(InstallGuide & { serverName: string; isReenroll?: boolean }) | null>(null),
     [installMethod, setInstallMethod] = useState<"online" | "offline" | "standalone">("online"),
     [installArch, setInstallArch] = useState("amd64"),
     [issued, setIssued] = useState<{ url: string; format: string } | null>(null),
@@ -633,10 +633,10 @@ export function useAppState() {
     setIssued(null);
     openModal({ kind: "subscription", form: s ? { ...s } : { name: "", format: "sing-box", nodeIds: [], routeIds: [], enabled: true } });
   }, [openModal]);
-  const showInstall = useCallback((guide: InstallGuide, serverNameText: string, method: "online" | "offline", arch: string) => {
+  const showInstall = useCallback((guide: InstallGuide, serverNameText: string, method: "online" | "offline", arch: string, isReenroll = false) => {
     setInstallMethod(method);
     setInstallArch(arch === "arm64" ? "arm64" : "amd64");
-    setInstallInfo({ ...guide, serverName: serverNameText });
+    setInstallInfo({ ...guide, serverName: serverNameText, isReenroll });
   }, []);
   const deleteItem = useCallback((path: string, label: string, feedback?: { message: string; success: string }) => {
     setConfirmation({
