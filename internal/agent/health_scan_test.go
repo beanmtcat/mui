@@ -429,6 +429,11 @@ type fakeHealthEnv struct {
 	dockerSocket    string
 	nonLoopbackAddr func(ipv6 bool) string
 	probeRedis      func(ctx context.Context, localAddr, targetAddr string, port int) string
+	filePerms       map[string]os.FileMode
+	dirPerms        map[string]os.FileMode
+	aptChowned      map[string]bool
+	removedPaths    []string
+	onRun           func(call fakeHealthRunCall)
 }
 
 type fakeHealthRunCall struct {
@@ -450,12 +455,16 @@ func (f *fakeHealthEnv) Run(ctx context.Context, name string, args ...string) (s
 }
 
 func (f *fakeHealthEnv) RunWithOptions(_ context.Context, timeout time.Duration, extraEnv []string, name string, args ...string) (string, error) {
-	f.runCalls = append(f.runCalls, fakeHealthRunCall{
+	call := fakeHealthRunCall{
 		Timeout: timeout,
 		Env:     append([]string(nil), extraEnv...),
 		Name:    name,
 		Args:    append([]string(nil), args...),
-	})
+	}
+	f.runCalls = append(f.runCalls, call)
+	if f.onRun != nil {
+		f.onRun(call)
+	}
 	key := name + " " + strings.Join(args, " ")
 	if r, ok := f.runs[key]; ok {
 		return r.out, r.err
@@ -521,19 +530,42 @@ func (f *fakeHealthEnv) StatModTime(path string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func (f *fakeHealthEnv) MkdirAll(path string, _ os.FileMode) error {
+func (f *fakeHealthEnv) MkdirAll(path string, perm os.FileMode) error {
 	if f.exists == nil {
 		f.exists = map[string]bool{}
 	}
+	if f.dirPerms == nil {
+		f.dirPerms = map[string]os.FileMode{}
+	}
 	f.exists[path] = true
+	f.dirPerms[path] = perm
 	return nil
 }
 
-func (f *fakeHealthEnv) WriteFile(path string, data []byte, _ os.FileMode) error {
+func (f *fakeHealthEnv) WriteFile(path string, data []byte, perm os.FileMode) error {
 	if f.files == nil {
 		f.files = map[string]string{}
 	}
+	if f.filePerms == nil {
+		f.filePerms = map[string]os.FileMode{}
+	}
 	f.files[path] = string(data)
+	f.filePerms[path] = perm
+	return nil
+}
+
+func (f *fakeHealthEnv) Remove(path string) error {
+	f.removedPaths = append(f.removedPaths, path)
+	delete(f.files, path)
+	delete(f.filePerms, path)
+	return nil
+}
+
+func (f *fakeHealthEnv) ChownAPT(path string) error {
+	if f.aptChowned == nil {
+		f.aptChowned = map[string]bool{}
+	}
+	f.aptChowned[path] = true
 	return nil
 }
 
@@ -793,4 +825,62 @@ func TestDeliverHealthUploadRejectionHandling(t *testing.T) {
 		})
 	}
 }
+
+func TestTrimHealthUploadSetsTruncationFlags(t *testing.T) {
+	// Construct a payload exceeding 256 KB driven by large UFW rules, sudoers, and listeners.
+	rules := make([]shared.HealthUFWRule, 300)
+	for i := range rules {
+		rules[i] = shared.HealthUFWRule{
+			To:        strings.Repeat("a", 600),
+			Action:    "ALLOW",
+			Direction: "IN",
+			From:      strings.Repeat("b", 600),
+		}
+	}
+	sudo := make([]shared.HealthSudoRule, 100)
+	for i := range sudo {
+		sudo[i] = shared.HealthSudoRule{
+			File: "/etc/sudoers.d/big",
+			Line: strings.Repeat("NOPASSWD:", 200),
+		}
+	}
+	listeners := make([]shared.IDSListenPort, 200)
+	for i := range listeners {
+		listeners[i] = shared.IDSListenPort{
+			Proto:   "tcp",
+			Address: strings.Repeat("1", 500),
+			Port:    10000 + i,
+			Process: strings.Repeat("p", 500),
+		}
+	}
+	upload := shared.HealthScanUpload{
+		JobID:        "job-trim-flags",
+		AgentVersion: Version,
+		Facts: shared.HealthFacts{
+			Accounts: &shared.HealthAccountFacts{
+				SudoersChecked:   true,
+				SudoersInstalled: true,
+				SudoNoPasswd:     sudo,
+			},
+			Exposure: &shared.HealthExposureFacts{
+				UFWInstalled:     true,
+				UFWStatus:        "active",
+				UFWRules:         rules,
+				ListenersChecked: true,
+				Listeners:        listeners,
+			},
+		},
+	}
+	trimHealthUpload(&upload, shared.MaxHealthReportBytes)
+	if !upload.Facts.Exposure.UFWRulesTruncated {
+		t.Fatal("expected UFWRulesTruncated=true after trimming UFW rules")
+	}
+	if !upload.Facts.Accounts.SudoNoPasswdTruncated {
+		t.Fatal("expected SudoNoPasswdTruncated=true after trimming sudoers rules")
+	}
+	if !upload.Facts.Exposure.ListenersTruncated {
+		t.Fatal("expected ListenersTruncated=true after trimming listeners")
+	}
+}
+
 

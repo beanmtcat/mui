@@ -61,18 +61,19 @@ maxauthtries 4
 
 func TestExpandAuthorizedKeysPath(t *testing.T) {
 	cases := []struct {
-		pattern, user, home, want string
+		pattern, user, uid, home, want string
 	}{
-		{".ssh/authorized_keys", "ops", "/home/ops", "/home/ops/.ssh/authorized_keys"},
-		{"%h/.ssh/authorized_keys2", "root", "/root", "/root/.ssh/authorized_keys2"},
-		{"/etc/ssh/authorized_keys/%u", "ops", "/home/ops", "/etc/ssh/authorized_keys/ops"},
-		{"/etc/ssh/%%h/%u/keys", "ops", "/home/ops", "/etc/ssh/%h/ops/keys"},
+		{".ssh/authorized_keys", "ops", "1001", "/home/ops", "/home/ops/.ssh/authorized_keys"},
+		{"%h/.ssh/authorized_keys2", "root", "0", "/root", "/root/.ssh/authorized_keys2"},
+		{"/etc/ssh/authorized_keys/%u", "ops", "1001", "/home/ops", "/etc/ssh/authorized_keys/ops"},
+		{"/etc/ssh/uid/%U/keys", "ops", "1001", "/home/ops", "/etc/ssh/uid/1001/keys"},
+		{"/etc/ssh/%%h/%u/keys", "ops", "1001", "/home/ops", "/etc/ssh/%h/ops/keys"},
 		// Ensure %h containing "%u" is not double-expanded.
-		{"%h/.ssh/keys", "ops", "/home/%u-dir", "/home/%u-dir/.ssh/keys"},
+		{"%h/.ssh/keys", "ops", "1001", "/home/%u-dir", "/home/%u-dir/.ssh/keys"},
 	}
 	for _, tc := range cases {
-		if got := expandAuthorizedKeysPath(tc.pattern, tc.user, tc.home); got != tc.want {
-			t.Fatalf("expand(%q, %q, %q) = %q, want %q", tc.pattern, tc.user, tc.home, got, tc.want)
+		if got := expandAuthorizedKeysPath(tc.pattern, tc.user, tc.uid, tc.home); got != tc.want {
+			t.Fatalf("expand(%q, %q, %q, %q) = %q, want %q", tc.pattern, tc.user, tc.uid, tc.home, got, tc.want)
 		}
 	}
 }
@@ -216,7 +217,7 @@ func TestCollectSSHKeysSymlinkToShadowNeverLeaksContent(t *testing.T) {
 
 	passwdRaw := "root:x:0:0:root:" + homeDir + ":/bin/bash\n"
 	facts := shared.HealthFacts{Errors: map[string]string{}}
-	collectSSHKeyFacts(env, &facts, "authorizedkeysfile .ssh/authorized_keys\n", passwdRaw, true, func(k string, err error) {
+	collectSSHKeyFacts(env, &facts, "authorizedkeysfile .ssh/authorized_keys\n", "", passwdRaw, true, func(k string, err error) {
 		facts.Errors[k] = err.Error()
 	})
 
@@ -285,7 +286,7 @@ func TestCollectSSHKeysIncompleteFilesAndTruncation(t *testing.T) {
 		env := &fakeHealthEnv{useRealFS: true}
 		passwdRaw := "root:x:0:0:root:" + home + ":/bin/bash\n"
 		facts := shared.HealthFacts{Errors: map[string]string{}}
-		collectSSHKeyFacts(env, &facts, "authorizedkeysfile .ssh/authorized_keys\n", passwdRaw, true, func(k string, err error) {
+		collectSSHKeyFacts(env, &facts, "authorizedkeysfile .ssh/authorized_keys\n", "", passwdRaw, true, func(k string, err error) {
 			facts.Errors[k] = err.Error()
 		})
 
@@ -339,7 +340,7 @@ func TestCollectSSHKeysIncompleteFilesAndTruncation(t *testing.T) {
 		}
 		passwdRaw := "ops:x:1000:1000:Ops:" + home + ":/bin/bash\n"
 		facts := shared.HealthFacts{Errors: map[string]string{}}
-		collectSSHKeyFacts(env, &facts, "authorizedkeysfile .ssh/authorized_keys\n", passwdRaw, true, func(k string, err error) {
+		collectSSHKeyFacts(env, &facts, "authorizedkeysfile .ssh/authorized_keys\n", "", passwdRaw, true, func(k string, err error) {
 			facts.Errors[k] = err.Error()
 		})
 
@@ -387,7 +388,7 @@ func TestCollectSSHKeysIncompleteFilesAndTruncation(t *testing.T) {
 
 		done := make(chan struct{})
 		go func() {
-			collectSSHKeyFacts(env, &facts, "authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2 .ssh/authorized_keys3\n", passwdRaw, true, func(k string, err error) {
+			collectSSHKeyFacts(env, &facts, "authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2 .ssh/authorized_keys3\n", "", passwdRaw, true, func(k string, err error) {
 				facts.Errors[k] = err.Error()
 			})
 			close(done)
@@ -441,7 +442,7 @@ func TestCollectSSHKeysIncompleteFilesAndTruncation(t *testing.T) {
 		}
 		passwdRaw := "u1:x:1001:1001::/home/u1:/bin/bash\nu2:x:1002:1002::/home/u2:/bin/bash\n"
 		facts := shared.HealthFacts{Errors: map[string]string{}}
-		collectSSHKeyFacts(env, &facts, "", passwdRaw, true, func(k string, err error) {
+		collectSSHKeyFacts(env, &facts, "", "", passwdRaw, true, func(k string, err error) {
 			facts.Errors[k] = err.Error()
 		})
 
@@ -478,13 +479,48 @@ func TestCollectSSHKeysIncompleteFilesAndTruncation(t *testing.T) {
 		env := &fakeHealthEnv{useRealFS: true}
 		passwdRaw := "u1:x:1001:1001::" + homeMissing + ":/bin/bash\nu2:x:1002:1002::" + homeNotDir + ":/bin/bash\n"
 		facts := shared.HealthFacts{Errors: map[string]string{}}
-		collectSSHKeyFacts(env, &facts, "authorizedkeysfile .ssh/authorized_keys\n", passwdRaw, true, func(k string, err error) {
+		collectSSHKeyFacts(env, &facts, "authorizedkeysfile .ssh/authorized_keys\n", "", passwdRaw, true, func(k string, err error) {
 			facts.Errors[k] = err.Error()
 		})
 
 		kf := facts.SSH.Keys
 		if len(kf.IncompleteFiles) != 0 || len(kf.Keys) != 0 || kf.Truncated {
 			t.Fatalf("expected clean empty audit on ENOENT/ENOTDIR, got %+v", kf)
+		}
+	})
+
+	t.Run("root Match authorizedkeysfile and %U numeric UID token are honored", func(t *testing.T) {
+		tmp := t.TempDir()
+		rootKeyPath := filepath.Join(tmp, "root-match-keys")
+		uidKeyPath := filepath.Join(tmp, "uid-1001-keys")
+		rootLine, _ := makeTestEd25519Line(t, "root-match")
+		uidLine, _ := makeTestEd25519Line(t, "uid-match")
+		if err := os.WriteFile(rootKeyPath, []byte(rootLine+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(uidKeyPath, []byte(uidLine+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		env := &fakeHealthEnv{useRealFS: true}
+		passwdRaw := fmt.Sprintf("root:x:0:0:root:%s:/bin/bash\nops:x:1001:1001:ops:%s:/bin/bash\n", filepath.Join(tmp, "root"), filepath.Join(tmp, "ops"))
+		globalSSHD := fmt.Sprintf("authorizedkeysfile %s/uid-%%U-keys\nauthorizedkeyscommand none\n", tmp)
+		rootSSHD := fmt.Sprintf("authorizedkeysfile %s\nauthorizedkeyscommand /usr/local/bin/root-keys\n", rootKeyPath)
+		facts := shared.HealthFacts{Errors: map[string]string{}}
+		collectSSHKeyFacts(env, &facts, globalSSHD, rootSSHD, passwdRaw, true, func(k string, err error) {
+			facts.Errors[k] = err.Error()
+		})
+		if !facts.SSH.Keys.HasAuthorizedKeysCommand {
+			t.Fatal("expected root Match authorizedkeyscommand to be detected")
+		}
+		if len(facts.SSH.Keys.Keys) != 2 {
+			t.Fatalf("expected 2 keys (root via Match + ops via %%U), got %+v", facts.SSH.Keys.Keys)
+		}
+		seenUsers := map[string]bool{}
+		for _, k := range facts.SSH.Keys.Keys {
+			seenUsers[k.User] = true
+		}
+		if !seenUsers["root"] || !seenUsers["ops"] {
+			t.Fatalf("expected keys for both root and ops, got %+v", facts.SSH.Keys.Keys)
 		}
 	})
 }

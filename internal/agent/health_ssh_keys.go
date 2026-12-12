@@ -66,6 +66,7 @@ var knownSSHKeyOptionNames = map[string]string{
 type passwdAuditAccount struct {
 	RawName string
 	Name    string
+	UID     string
 	Home    string
 	Shell   string
 	IsRoot  bool
@@ -112,9 +113,9 @@ func parseSSHDAuthorizedKeysCommand(out string) bool {
 	return false
 }
 
-// expandAuthorizedKeysPath expands OpenSSH tokens (%h, %u, %%) in a single
+// expandAuthorizedKeysPath expands OpenSSH tokens (%h, %u, %U, %%) in a single
 // pass and resolves relative paths against the user's home directory.
-func expandAuthorizedKeysPath(pattern, rawUser, home string) string {
+func expandAuthorizedKeysPath(pattern, rawUser, uid, home string) string {
 	var b strings.Builder
 	for i := 0; i < len(pattern); i++ {
 		if pattern[i] == '%' && i+1 < len(pattern) {
@@ -126,6 +127,8 @@ func expandAuthorizedKeysPath(pattern, rawUser, home string) string {
 				b.WriteString(home)
 			case 'u':
 				b.WriteString(rawUser)
+			case 'U':
+				b.WriteString(uid)
 			default:
 				b.WriteByte('%')
 				b.WriteByte(pattern[i])
@@ -159,6 +162,7 @@ func parsePasswdAuditAccounts(content string) []passwdAuditAccount {
 			continue
 		}
 		rawName := fields[0]
+		uid := strings.TrimSpace(fields[2])
 		home := fields[5]
 		shell := shared.SanitizeHealthField(fields[6], healthMaxShellRunes)
 		isRoot := rawName == "root"
@@ -172,6 +176,7 @@ func parsePasswdAuditAccounts(content string) []passwdAuditAccount {
 		out = append(out, passwdAuditAccount{
 			RawName: rawName,
 			Name:    name,
+			UID:     uid,
 			Home:    home,
 			Shell:   shell,
 			IsRoot:  isRoot,
@@ -180,7 +185,7 @@ func parsePasswdAuditAccounts(content string) []passwdAuditAccount {
 	return out
 }
 
-func collectSSHKeyFacts(env healthEnv, facts *shared.HealthFacts, sshdGlobalOut, passwdRaw string, passwdOK bool, recordErr func(string, error)) {
+func collectSSHKeyFacts(env healthEnv, facts *shared.HealthFacts, sshdGlobalOut, sshdRootOut, passwdRaw string, passwdOK bool, recordErr func(string, error)) {
 	if facts.SSH == nil {
 		facts.SSH = &shared.HealthSSHFacts{}
 	}
@@ -192,8 +197,18 @@ func collectSSHKeyFacts(env healthEnv, facts *shared.HealthFacts, sshdGlobalOut,
 		patterns = append([]string(nil), defaultAuthorizedKeysFiles...)
 		kf.UsedDefaultPaths = true
 	}
-	kf.AuthorizedKeysFiles = patterns
-	kf.HasAuthorizedKeysCommand = parseSSHDAuthorizedKeysCommand(sshdGlobalOut)
+	rootPatterns, foundRootPatterns := parseSSHDAuthorizedKeysFile(sshdRootOut)
+	if !foundRootPatterns {
+		rootPatterns = patterns
+	}
+	reportedPatterns := append([]string(nil), patterns...)
+	for _, rp := range rootPatterns {
+		if !slices.Contains(reportedPatterns, rp) {
+			reportedPatterns = append(reportedPatterns, rp)
+		}
+	}
+	kf.AuthorizedKeysFiles = reportedPatterns
+	kf.HasAuthorizedKeysCommand = parseSSHDAuthorizedKeysCommand(sshdGlobalOut) || parseSSHDAuthorizedKeysCommand(sshdRootOut)
 
 	if !passwdOK {
 		recordErr("ssh_keys", errMissingPasswdForSSHKeys)
@@ -221,9 +236,13 @@ func collectSSHKeyFacts(env healthEnv, facts *shared.HealthFacts, sshdGlobalOut,
 	accounts := parsePasswdAuditAccounts(passwdRaw)
 	seenKey := map[string]bool{}
 	for _, acct := range accounts {
+		acctPatterns := patterns
+		if acct.IsRoot {
+			acctPatterns = rootPatterns
+		}
 		seenPath := map[string]bool{}
-		for _, pattern := range patterns {
-			fullPath := expandAuthorizedKeysPath(pattern, acct.RawName, acct.Home)
+		for _, pattern := range acctPatterns {
+			fullPath := expandAuthorizedKeysPath(pattern, acct.RawName, acct.UID, acct.Home)
 			if fullPath == "" || seenPath[fullPath] {
 				continue
 			}

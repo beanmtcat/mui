@@ -66,6 +66,8 @@ type healthEnv interface {
 	StatModTime(path string) (time.Time, bool)
 	MkdirAll(path string, perm os.FileMode) error
 	WriteFile(path string, data []byte, perm os.FileMode) error
+	Remove(path string) error
+	ChownAPT(path string) error
 	StateDir() string
 	Now() time.Time
 	KernelRelease() (string, error)
@@ -116,13 +118,13 @@ func collectHealthFactsWithOptions(parent context.Context, env healthEnv, opts *
 	}
 
 	// 2. SSH effective configuration (global + root Match context).
-	sshdGlobalOut := collectSSHFacts(ctx, env, &facts, recordErr)
+	sshdGlobalOut, sshdRootOut := collectSSHFacts(ctx, env, &facts, recordErr)
 
 	// 3. Accounts (/etc/passwd, /etc/shadow empty passwords only, sudoers).
 	passwdRaw, passwdOK := collectAccountFacts(env, &facts, recordErr)
 
 	// 3b. SSH authorized public keys audit (root + login accounts).
-	collectSSHKeyFacts(env, &facts, sshdGlobalOut, passwdRaw, passwdOK, recordErr)
+	collectSSHKeyFacts(env, &facts, sshdGlobalOut, sshdRootOut, passwdRaw, passwdOK, recordErr)
 
 	// 4. Exposure (UFW verbose + TCP listeners; returns all TCP listeners for Redis probing).
 	allTCPListeners := collectExposureFacts(ctx, env, &facts, recordErr)
@@ -146,38 +148,38 @@ func collectHealthFactsWithOptions(parent context.Context, env healthEnv, opts *
 	return facts
 }
 
-func collectSSHFacts(ctx context.Context, env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) string {
+func collectSSHFacts(ctx context.Context, env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) (string, string) {
 	sshFacts := &shared.HealthSSHFacts{}
 	facts.SSH = sshFacts
 
 	sshdBin, err := env.LookPath("sshd")
 	if err != nil {
 		recordErr("ssh", fmt.Errorf("未找到 sshd 命令: %w", err))
-		return ""
+		return "", ""
 	}
 	sshFacts.Installed = true
 
 	out, err := env.Run(ctx, sshdBin, "-T")
 	if err != nil {
 		recordErr("ssh", err)
-		return ""
+		return "", ""
 	}
 	sshFacts.Global = parseSSHDTest(out)
 	if len(sshFacts.Global) == 0 {
 		recordErr("ssh", errors.New("sshd -T 未输出有效配置"))
-		return out
+		return out, ""
 	}
 
 	rootOut, err := env.Run(ctx, sshdBin, "-T", "-C", "user=root,host=,addr=")
 	if err != nil {
 		recordErr("ssh_root", err)
-		return out
+		return out, ""
 	}
 	sshFacts.Root = parseSSHDTest(rootOut)
 	if len(sshFacts.Root) == 0 {
 		recordErr("ssh_root", errors.New("sshd -T -C user=root,host=,addr= 未输出有效配置"))
 	}
-	return out
+	return out, rootOut
 }
 
 func collectAccountFacts(env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) (string, bool) {
@@ -247,14 +249,16 @@ func collectSudoersFacts(env healthEnv, acct *shared.HealthAccountFacts, recordE
 				return
 			}
 			rules = append(rules, parseSudoersContent(full, string(raw))...)
-			if len(rules) >= healthMaxSudoRules {
+			if len(rules) > healthMaxSudoRules {
 				rules = rules[:healthMaxSudoRules]
+				acct.SudoNoPasswdTruncated = true
 				break
 			}
 		}
 	}
 	if len(rules) > healthMaxSudoRules {
 		rules = rules[:healthMaxSudoRules]
+		acct.SudoNoPasswdTruncated = true
 	}
 	acct.SudoersChecked = true
 	acct.SudoNoPasswd = rules
@@ -281,6 +285,7 @@ func collectExposureFacts(ctx context.Context, env healthEnv, facts *shared.Heal
 			exp.UFWDefaultRouted = defRouted
 			if len(rules) > healthMaxUFWRules {
 				rules = rules[:healthMaxUFWRules]
+				exp.UFWRulesTruncated = true
 			}
 			exp.UFWRules = rules
 		}
@@ -295,6 +300,7 @@ func collectExposureFacts(ctx context.Context, env healthEnv, facts *shared.Heal
 		listeners := parseNonLoopbackTCPListeners(out)
 		if len(listeners) > healthMaxListeners {
 			listeners = listeners[:healthMaxListeners]
+			exp.ListenersTruncated = true
 		}
 		exp.ListenersChecked = true
 		exp.Listeners = listeners
@@ -309,6 +315,7 @@ func collectExposureFacts(ctx context.Context, env healthEnv, facts *shared.Heal
 		listeners := parseNetstatTCPListeners(out)
 		if len(listeners) > healthMaxListeners {
 			listeners = listeners[:healthMaxListeners]
+			exp.ListenersTruncated = true
 		}
 		exp.ListenersChecked = true
 		exp.Listeners = listeners
@@ -997,18 +1004,21 @@ func trimHealthUpload(upload *shared.HealthScanUpload, maxBytes int) {
 	}
 	if upload.Facts.Exposure != nil && len(upload.Facts.Exposure.UFWRules) > 100 {
 		upload.Facts.Exposure.UFWRules = upload.Facts.Exposure.UFWRules[:100]
+		upload.Facts.Exposure.UFWRulesTruncated = true
 	}
 	if encodedLen() <= maxBytes {
 		return
 	}
 	if upload.Facts.Accounts != nil && len(upload.Facts.Accounts.SudoNoPasswd) > 30 {
 		upload.Facts.Accounts.SudoNoPasswd = upload.Facts.Accounts.SudoNoPasswd[:30]
+		upload.Facts.Accounts.SudoNoPasswdTruncated = true
 	}
 	if encodedLen() <= maxBytes {
 		return
 	}
 	if upload.Facts.Exposure != nil && len(upload.Facts.Exposure.Listeners) > 64 {
 		upload.Facts.Exposure.Listeners = upload.Facts.Exposure.Listeners[:64]
+		upload.Facts.Exposure.ListenersTruncated = true
 	}
 	if encodedLen() <= maxBytes {
 		return

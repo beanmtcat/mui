@@ -230,9 +230,9 @@ func extractAllowedVersionEnv(imageEnv, containerEnv []string) map[string]string
 func parseDockerInspectPorts(portMap map[string][]struct {
 	HostIP   string `json:"HostIp"`
 	HostPort string `json:"HostPort"`
-}) []shared.HealthDockerPort {
+}) ([]shared.HealthDockerPort, bool) {
 	if len(portMap) == 0 {
-		return nil
+		return nil, false
 	}
 	var ports []shared.HealthDockerPort
 	for key, bindings := range portMap {
@@ -265,11 +265,11 @@ func parseDockerInspectPorts(portMap map[string][]struct {
 			})
 		}
 	}
-	sortAndCapDockerPorts(&ports)
-	return ports
+	truncated := sortAndCapDockerPorts(&ports)
+	return ports, truncated
 }
 
-func sortAndCapDockerPorts(ports *[]shared.HealthDockerPort) {
+func sortAndCapDockerPorts(ports *[]shared.HealthDockerPort) bool {
 	p := *ports
 	slices.SortFunc(p, func(a, b shared.HealthDockerPort) int {
 		if a.HostPort != b.HostPort {
@@ -285,16 +285,19 @@ func sortAndCapDockerPorts(ports *[]shared.HealthDockerPort) {
 	})
 	// Deduplicate identical bindings.
 	dedup := p[:0]
+	truncated := false
 	for _, item := range p {
 		if len(dedup) > 0 && dedup[len(dedup)-1] == item {
 			continue
 		}
-		dedup = append(dedup, item)
 		if len(dedup) >= dockerMaxPorts {
+			truncated = true
 			break
 		}
+		dedup = append(dedup, item)
 	}
 	*ports = dedup
+	return truncated
 }
 
 func collectDockerFacts(ctx context.Context, env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) {
@@ -389,7 +392,9 @@ func collectDockerFacts(ctx context.Context, env healthEnv, facts *shared.Health
 					Proto:         proto,
 				})
 			}
-			sortAndCapDockerPorts(&fallbackPorts)
+			if sortAndCapDockerPorts(&fallbackPorts) {
+				c.PortsTruncated = true
+			}
 			c.Ports = fallbackPorts
 		}
 
@@ -422,8 +427,9 @@ func collectDockerFacts(ctx context.Context, env healthEnv, facts *shared.Health
 		}
 		c.Privileged = insp.HostConfig.Privileged
 		c.NetworkMode = shared.SanitizeHealthField(insp.HostConfig.NetworkMode, 64)
-		if ports := parseDockerInspectPorts(insp.NetworkSettings.Ports); len(ports) > 0 {
+		if ports, portsTrunc := parseDockerInspectPorts(insp.NetworkSettings.Ports); len(ports) > 0 {
 			c.Ports = ports
+			c.PortsTruncated = portsTrunc
 		}
 
 		if len(insp.Mounts) > 0 {

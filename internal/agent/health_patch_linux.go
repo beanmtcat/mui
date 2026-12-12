@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -25,11 +26,43 @@ func (e *linuxHealthEnv) Now() time.Time {
 }
 
 func (e *linuxHealthEnv) MkdirAll(path string, perm os.FileMode) error {
-	return os.MkdirAll(path, perm)
+	if err := os.MkdirAll(path, perm); err != nil {
+		return err
+	}
+	// Explicitly enforce strict root-only permissions on private directories
+	// even if the directory already existed with looser permissions from an older Agent.
+	if perm == 0700 {
+		return os.Chmod(path, perm)
+	}
+	return nil
 }
 
 func (e *linuxHealthEnv) WriteFile(path string, data []byte, perm os.FileMode) error {
 	return writeFileAtomic(path, data, perm)
+}
+
+func (e *linuxHealthEnv) Remove(path string) error {
+	err := os.Remove(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+func (e *linuxHealthEnv) ChownAPT(path string) error {
+	u, err := user.Lookup("_apt")
+	if err != nil {
+		return nil
+	}
+	uid, err := strconv.Atoi(u.Uid)
+	if err != nil {
+		return nil
+	}
+	gid, err := strconv.Atoi(u.Gid)
+	if err != nil {
+		return nil
+	}
+	return os.Chown(path, uid, gid)
 }
 
 func (e *linuxHealthEnv) StatModTime(path string) (time.Time, bool) {

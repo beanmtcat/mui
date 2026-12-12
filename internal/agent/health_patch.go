@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -43,7 +45,23 @@ var (
 	// Matches concrete Debian/Ubuntu kernel package names such as
 	// linux-image-6.1.0-28-amd64 or linux-image-unsigned-6.8.0-51-generic.
 	debianKernelPkgRe = regexp.MustCompile(`^linux-image-(?:unsigned-)?([0-9][^\s]+)$`)
+	urlCredsRe        = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@:]+(?::[^/\s@]*)?)@`)
 )
+
+func redactURLCredentials(s string) string {
+	return urlCredsRe.ReplaceAllString(s, "${1}[REDACTED]@")
+}
+
+func classifyAPTConfReadError(err error) string {
+	switch {
+	case errors.Is(err, fs.ErrPermission) || os.IsPermission(err):
+		return "permission denied"
+	case errors.Is(err, os.ErrInvalid):
+		return "not a regular file"
+	default:
+		return "read error"
+	}
+}
 
 type parsedSimUpdate struct {
 	Update shared.HealthPackageUpdate
@@ -105,8 +123,7 @@ func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 	}
 
 	var simMap map[string]parsedSimUpdate
-	aptConfPath, prepErr := prepareIsolatedAPTConfig(env, stateDir, aptListsDir, aptCacheDir)
-	if prepErr != nil {
+	if prepErr := prepareIsolatedAPTDirs(env, stateDir, aptListsDir, aptCacheDir); prepErr != nil {
 		recordErr("patch_sim", fmt.Errorf("初始化独立 apt 目录失败: %w", prepErr))
 	} else if !pf.Locked {
 		commonArgs := []string{
@@ -115,8 +132,7 @@ func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 			"-o", "Dir::Cache::pkgcache=",
 			"-o", "Dir::Cache::srcpkgcache=",
 		}
-		aptEnv := []string{
-			"APT_CONFIG=" + aptConfPath,
+		baseEnv := []string{
 			"DEBIAN_FRONTEND=noninteractive",
 		}
 
@@ -124,22 +140,29 @@ func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 		needRefresh := !skipRefresh && (pf.IndexRefreshedAt == nil || listsEmpty || env.Now().Sub(*pf.IndexRefreshedAt) >= healthIndexRefreshInterval)
 		if needRefresh {
 			pf.IndexRefreshAttempted = true
-			updateArgs := append(append([]string(nil), commonArgs...), "update")
-			if _, uerr := env.RunWithOptions(ctx, healthScanUpdateTimeout, aptEnv, aptGetBin, updateArgs...); uerr != nil {
-				pf.IndexRefreshError = shared.SanitizeHealthField(uerr.Error(), healthMaxErrorRunes)
+			aptConfPath, cleanupConf, confErr := createEphemeralAPTHookClearConfig(env, stateDir)
+			if confErr != nil {
+				pf.IndexRefreshError = shared.SanitizeHealthField(redactURLCredentials(confErr.Error()), healthMaxErrorRunes)
 			} else {
-				now := env.Now().UTC()
-				pf.IndexRefreshedAt = &now
-				_ = env.WriteFile(refreshStampPath, []byte(now.Format(time.RFC3339)+"\n"), 0644)
-				listsEmpty = false
+				defer cleanupConf()
+				updateEnv := append(append([]string(nil), baseEnv...), "APT_CONFIG="+aptConfPath)
+				updateArgs := append(append([]string(nil), commonArgs...), "-o", "APT::Update::Error-Mode=any", "update")
+				if _, uerr := env.RunWithOptions(ctx, healthScanUpdateTimeout, updateEnv, aptGetBin, updateArgs...); uerr != nil {
+					pf.IndexRefreshError = shared.SanitizeHealthField(redactURLCredentials(uerr.Error()), healthMaxErrorRunes)
+				} else {
+					now := env.Now().UTC()
+					pf.IndexRefreshedAt = &now
+					_ = env.WriteFile(refreshStampPath, []byte(now.Format(time.RFC3339)+"\n"), 0644)
+					listsEmpty = false
+				}
 			}
 		}
 
 		if !listsEmpty && (pf.IndexRefreshedAt != nil || skipRefresh) {
 			simArgs := append(append([]string(nil), commonArgs...), "-s", "dist-upgrade")
-			simOut, serr := env.RunWithOptions(ctx, healthScanCommandTimeout, aptEnv, aptGetBin, simArgs...)
+			simOut, serr := env.RunWithOptions(ctx, healthScanCommandTimeout, baseEnv, aptGetBin, simArgs...)
 			if serr != nil {
-				recordErr("patch_sim", serr)
+				recordErr("patch_sim", errors.New(redactURLCredentials(serr.Error())))
 			} else {
 				detailed := parseAPTSimulateDetailed(simOut)
 				simMap = indexParsedSimUpdates(detailed)
@@ -154,9 +177,9 @@ func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 				"-o", "Dir::Cache::srcpkgcache=",
 				"-s", "dist-upgrade",
 			}
-			simOut, serr := env.RunWithOptions(ctx, healthScanCommandTimeout, aptEnv, aptGetBin, sysSimArgs...)
+			simOut, serr := env.RunWithOptions(ctx, healthScanCommandTimeout, baseEnv, aptGetBin, sysSimArgs...)
 			if serr != nil {
-				recordErr("patch_sim", serr)
+				recordErr("patch_sim", errors.New(redactURLCredentials(serr.Error())))
 			} else {
 				detailed := parseAPTSimulateDetailed(simOut)
 				simMap = indexParsedSimUpdates(detailed)
@@ -176,48 +199,75 @@ func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 	return simMap
 }
 
-// prepareIsolatedAPTConfig creates private apt-lists/partial and
-// apt-cache/archives/partial directories plus a private APT_CONFIG pointing
-// Dir::Etc::main to a private file that clears APT::Update::Pre-Invoke,
-// Post-Invoke, and Post-Invoke-Success hooks while keeping /etc/apt/apt.conf.d
-// (and any existing /etc/apt/apt.conf proxy settings) active.
-func prepareIsolatedAPTConfig(env healthEnv, stateDir, aptListsDir, aptCacheDir string) (string, error) {
+// prepareIsolatedAPTDirs ensures isolated apt list/cache directories exist,
+// grants _apt ownership on partial download directories, and removes any legacy
+// world-readable 0644 apt config copies left by older Agent builds.
+func prepareIsolatedAPTDirs(env healthEnv, stateDir, aptListsDir, aptCacheDir string) error {
+	// Clean up legacy 0644 config copies created directly inside stateDir.
+	_ = env.Remove(filepath.Join(stateDir, "apt-clear-hooks.conf"))
+	_ = env.Remove(filepath.Join(stateDir, "apt.conf"))
+
+	listsPartial := filepath.Join(aptListsDir, "partial")
+	cachePartial := filepath.Join(aptCacheDir, "archives", "partial")
 	for _, dir := range []string{
 		stateDir,
 		aptListsDir,
-		filepath.Join(aptListsDir, "partial"),
+		listsPartial,
 		aptCacheDir,
 		filepath.Join(aptCacheDir, "archives"),
-		filepath.Join(aptCacheDir, "archives", "partial"),
+		cachePartial,
 	} {
-		// 0755 root-owned allows apt's _apt sandbox user to traverse to partial/
-		// while preventing unprivileged users from modifying helper state.
+		// 0755 allows apt's _apt sandbox user to traverse to partial/ while
+		// preventing unprivileged users from modifying helper state.
 		if err := env.MkdirAll(dir, 0755); err != nil {
-			return "", err
+			return err
 		}
 	}
+	_ = env.ChownAPT(listsPartial)
+	_ = env.ChownAPT(cachePartial)
+	return nil
+}
 
-	clearHooksPath := filepath.Join(stateDir, "apt-clear-hooks.conf")
+// createEphemeralAPTHookClearConfig writes a root-only (0700 dir, 0600 files)
+// temporary APT_CONFIG only for the duration of `apt-get update` so
+// APT::Update::* hooks are cleared without leaving any persistent or
+// world-readable copy of /etc/apt/apt.conf on disk.
+func createEphemeralAPTHookClearConfig(env healthEnv, stateDir string) (string, func(), error) {
+	privateDir := filepath.Join(stateDir, "apt-private")
+	if err := env.MkdirAll(privateDir, 0700); err != nil {
+		return "", nil, err
+	}
+	clearHooksPath := filepath.Join(privateDir, "apt-clear-hooks.conf")
+	aptConfPath := filepath.Join(privateDir, "apt.conf")
+	cleanup := func() {
+		_ = env.Remove(clearHooksPath)
+		_ = env.Remove(aptConfPath)
+	}
+
 	var clearBuf strings.Builder
-	if existing, err := env.ReadRegularFileLimit("/etc/apt/apt.conf", healthMaxAPTMainConfBytes); err == nil && len(existing) > 0 {
+	existing, err := env.ReadRegularFileLimit("/etc/apt/apt.conf", healthMaxAPTMainConfBytes)
+	if err == nil && len(existing) > 0 {
 		clearBuf.Write(existing)
 		if existing[len(existing)-1] != '\n' {
 			clearBuf.WriteByte('\n')
 		}
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) && !os.IsNotExist(err) {
+		return "", nil, fmt.Errorf("读取 /etc/apt/apt.conf 失败: %s", classifyAPTConfReadError(err))
 	}
 	clearBuf.WriteString("#clear APT::Update::Pre-Invoke;\n")
 	clearBuf.WriteString("#clear APT::Update::Post-Invoke;\n")
 	clearBuf.WriteString("#clear APT::Update::Post-Invoke-Success;\n")
-	if err := env.WriteFile(clearHooksPath, []byte(clearBuf.String()), 0644); err != nil {
-		return "", err
+	if err := env.WriteFile(clearHooksPath, []byte(clearBuf.String()), 0600); err != nil {
+		cleanup()
+		return "", nil, err
 	}
 
-	aptConfPath := filepath.Join(stateDir, "apt.conf")
 	aptConf := fmt.Sprintf("Dir::Etc::main %q;\n", clearHooksPath)
-	if err := env.WriteFile(aptConfPath, []byte(aptConf), 0644); err != nil {
-		return "", err
+	if err := env.WriteFile(aptConfPath, []byte(aptConf), 0600); err != nil {
+		cleanup()
+		return "", nil, err
 	}
-	return aptConfPath, nil
+	return aptConfPath, cleanup, nil
 }
 
 func collectAPTRebootFacts(ctx context.Context, env healthEnv, pf *shared.HealthPatchFacts) {

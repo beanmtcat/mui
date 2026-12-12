@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -234,7 +235,15 @@ func TestCollectAPTPatchFactsIsolatedConfigThrottleAndLocks(t *testing.T) {
 	aptCache := filepath.Join(stateDir, "apt-cache")
 	commonPrefix := fmt.Sprintf("/usr/bin/apt-get -o Dir::State::Lists=%s -o Dir::Cache=%s -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=", aptLists, aptCache)
 
-	t.Run("fresh update clears hooks, preserves /etc/apt/apt.conf, uses 90s timeout", func(t *testing.T) {
+	t.Run("fresh update clears hooks, preserves /etc/apt/apt.conf ephemerally with 0600, uses 90s timeout", func(t *testing.T) {
+		privateDir := filepath.Join(stateDir, "apt-private")
+		clearPath := filepath.Join(privateDir, "apt-clear-hooks.conf")
+		aptConfPath := filepath.Join(privateDir, "apt.conf")
+		legacyClear := filepath.Join(stateDir, "apt-clear-hooks.conf")
+		legacyConf := filepath.Join(stateDir, "apt.conf")
+
+		var seenClearConf, seenAptConf string
+		var seenClearPerm, seenAptPerm, seenDirPerm os.FileMode
 		env := &fakeHealthEnv{
 			stateDir:  stateDir,
 			now:       now,
@@ -246,21 +255,32 @@ func TestCollectAPTPatchFactsIsolatedConfigThrottleAndLocks(t *testing.T) {
 				"systemctl":  "/usr/bin/systemctl",
 			},
 			files: map[string]string{
-				"/etc/apt/apt.conf":            `Acquire::http::Proxy "http://proxy.internal:3128";` + "\n",
+				"/etc/apt/apt.conf":             `Acquire::http::Proxy "http://aptuser:s3cr3t@proxy.internal:3128";` + "\n",
 				"/var/run/reboot-required.pkgs": "linux-image-6.8.0-51-generic\nlibssl3t64\n",
+				legacyClear:                     "stale 0644 copy",
+				legacyConf:                      "stale 0644 conf",
 			},
 			modTimes: map[string]time.Time{
-				"/var/run/reboot-required":          now.Add(-48 * time.Hour),
-				"/boot/vmlinuz-6.8.0-51-generic":    now.Add(-72 * time.Hour),
+				"/var/run/reboot-required":       now.Add(-48 * time.Hour),
+				"/boot/vmlinuz-6.8.0-51-generic": now.Add(-72 * time.Hour),
 			},
 			runs: map[string]struct{ out string; err error }{
-				commonPrefix + " update":                                                       {out: "Reading package lists...\n"},
-				commonPrefix + " -s dist-upgrade":                                              {out: sampleRealUbuntu2404APTSim},
-				"/usr/bin/dpkg-query -W -f=${Status}\t${Package}\t${Version}\n linux-image-*":  {out: "install ok installed\tlinux-image-6.8.0-51-generic\t6.8.0-51.52\n"},
-				"/usr/bin/dpkg-query -W -f=${Status}\n unattended-upgrades":                    {out: "install ok installed\n"},
-				"/usr/bin/apt-config dump APT::Periodic::Unattended-Upgrade":                   {out: sampleRealUbuntu2404APTConfigDump},
-				"/usr/bin/systemctl is-enabled apt-daily-upgrade.timer":                        {out: "enabled\n"},
+				commonPrefix + " -o APT::Update::Error-Mode=any update":                       {out: "Reading package lists...\n"},
+				commonPrefix + " -s dist-upgrade":                                             {out: sampleRealUbuntu2404APTSim},
+				"/usr/bin/dpkg-query -W -f=${Status}\t${Package}\t${Version}\n linux-image-*": {out: "install ok installed\tlinux-image-6.8.0-51-generic\t6.8.0-51.52\n"},
+				"/usr/bin/dpkg-query -W -f=${Status}\n unattended-upgrades":                   {out: "install ok installed\n"},
+				"/usr/bin/apt-config dump APT::Periodic::Unattended-Upgrade":                  {out: sampleRealUbuntu2404APTConfigDump},
+				"/usr/bin/systemctl is-enabled apt-daily-upgrade.timer":                       {out: "enabled\n"},
 			},
+		}
+		env.onRun = func(call fakeHealthRunCall) {
+			if call.Name == "/usr/bin/apt-get" && len(call.Args) > 0 && call.Args[len(call.Args)-1] == "update" {
+				seenClearConf = env.files[clearPath]
+				seenAptConf = env.files[aptConfPath]
+				seenClearPerm = env.filePerms[clearPath]
+				seenAptPerm = env.filePerms[aptConfPath]
+				seenDirPerm = env.dirPerms[privateDir]
+			}
 		}
 
 		facts := shared.HealthFacts{OSFamily: "ubuntu", Errors: map[string]string{}}
@@ -268,20 +288,31 @@ func TestCollectAPTPatchFactsIsolatedConfigThrottleAndLocks(t *testing.T) {
 			facts.Errors[k] = err.Error()
 		})
 
-		// Verify apt.conf and apt-clear-hooks.conf written properly.
-		clearConf := env.files[filepath.Join(stateDir, "apt-clear-hooks.conf")]
-		if !strings.Contains(clearConf, `Acquire::http::Proxy "http://proxy.internal:3128";`) {
-			t.Fatalf("existing /etc/apt/apt.conf should be preserved: %q", clearConf)
+		// Ephemeral files must have existed during apt-get update with strict 0700/0600 permissions.
+		if seenDirPerm != 0700 || seenClearPerm != 0600 || seenAptPerm != 0600 {
+			t.Fatalf("expected 0700 dir and 0600 files during update, got dir=%o clear=%o conf=%o", seenDirPerm, seenClearPerm, seenAptPerm)
 		}
-		if !strings.Contains(clearConf, "#clear APT::Update::Post-Invoke;") || !strings.Contains(clearConf, "#clear APT::Update::Post-Invoke-Success;") {
-			t.Fatalf("missing #clear hook directives: %q", clearConf)
+		if !strings.Contains(seenClearConf, `Acquire::http::Proxy "http://aptuser:s3cr3t@proxy.internal:3128";`) {
+			t.Fatalf("existing /etc/apt/apt.conf should be preserved during update: %q", seenClearConf)
 		}
-		aptConf := env.files[filepath.Join(stateDir, "apt.conf")]
-		if !strings.Contains(aptConf, "Dir::Etc::main") {
-			t.Fatalf("apt.conf missing Dir::Etc::main: %q", aptConf)
+		if !strings.Contains(seenClearConf, "#clear APT::Update::Post-Invoke;") || !strings.Contains(seenClearConf, "#clear APT::Update::Post-Invoke-Success;") {
+			t.Fatalf("missing #clear hook directives: %q", seenClearConf)
+		}
+		if !strings.Contains(seenAptConf, "Dir::Etc::main") {
+			t.Fatalf("apt.conf missing Dir::Etc::main: %q", seenAptConf)
+		}
+		// After collectPatchFacts returns, neither ephemeral nor legacy copies may remain on disk.
+		for _, p := range []string{clearPath, aptConfPath, legacyClear, legacyConf} {
+			if _, exists := env.files[p]; exists {
+				t.Fatalf("apt config copy leaked persistently on disk: %s", p)
+			}
+		}
+		// Partial download dirs must be chowned to _apt.
+		if !env.aptChowned[filepath.Join(aptLists, "partial")] || !env.aptChowned[filepath.Join(aptCache, "archives", "partial")] {
+			t.Fatalf("expected partial dirs chowned to _apt: %+v", env.aptChowned)
 		}
 
-		// Verify apt-get update used 90s timeout and APT_CONFIG env var.
+		// Verify apt-get update used 90s timeout, strict error mode, and private APT_CONFIG env var.
 		foundUpdate := false
 		for _, call := range env.runCalls {
 			if call.Name == "/usr/bin/apt-get" && len(call.Args) > 0 && call.Args[len(call.Args)-1] == "update" {
@@ -291,12 +322,12 @@ func TestCollectAPTPatchFactsIsolatedConfigThrottleAndLocks(t *testing.T) {
 				}
 				hasEnv := false
 				for _, ev := range call.Env {
-					if ev == "APT_CONFIG="+filepath.Join(stateDir, "apt.conf") {
+					if ev == "APT_CONFIG="+aptConfPath {
 						hasEnv = true
 					}
 				}
 				if !hasEnv {
-					t.Fatalf("apt-get update missing APT_CONFIG env: %v", call.Env)
+					t.Fatalf("apt-get update missing private APT_CONFIG env: %v", call.Env)
 				}
 			}
 		}
@@ -351,13 +382,14 @@ func TestCollectAPTPatchFactsIsolatedConfigThrottleAndLocks(t *testing.T) {
 			now:      now,
 			bins:     map[string]string{"apt-get": "/usr/bin/apt-get"},
 			files: map[string]string{
+				"/etc/apt/apt.conf":                               `Acquire::http::Proxy "http://aptuser:s3cr3t@proxy.internal:3128";` + "\n",
 				filepath.Join(stateDir, "apt-index-refreshed-at"): stale.Format(time.RFC3339) + "\n",
 			},
 			dirs: map[string][]string{
 				aptLists: {"deb.debian.org_InRelease"},
 			},
 			runs: map[string]struct{ out string; err error }{
-				commonPrefix + " update":          {err: errors.New("apt-get: temporary failure resolving mirror")},
+				commonPrefix + " -o APT::Update::Error-Mode=any update": {err: errors.New("apt-get: temporary failure via http://aptuser:s3cr3t@proxy.internal:3128")},
 				commonPrefix + " -s dist-upgrade": {out: sampleRealDebian12APTSim},
 			},
 		}
@@ -368,6 +400,9 @@ func TestCollectAPTPatchFactsIsolatedConfigThrottleAndLocks(t *testing.T) {
 		pf := facts.Patches
 		if !pf.IndexRefreshAttempted || pf.IndexRefreshError == "" {
 			t.Fatalf("expected IndexRefreshError recorded: %+v", pf)
+		}
+		if strings.Contains(pf.IndexRefreshError, "s3cr3t") || strings.Contains(pf.IndexRefreshError, "aptuser") {
+			t.Fatalf("proxy credentials leaked into IndexRefreshError: %q", pf.IndexRefreshError)
 		}
 		if pf.IndexRefreshedAt == nil || !pf.IndexRefreshedAt.Equal(stale) {
 			t.Fatalf("expected previous IndexRefreshedAt preserved, got %v", pf.IndexRefreshedAt)
@@ -383,7 +418,7 @@ func TestCollectAPTPatchFactsIsolatedConfigThrottleAndLocks(t *testing.T) {
 			now:      now,
 			bins:     map[string]string{"apt-get": "/usr/bin/apt-get"},
 			runs: map[string]struct{ out string; err error }{
-				commonPrefix + " update": {err: errors.New("network unreachable")},
+				commonPrefix + " -o APT::Update::Error-Mode=any update": {err: errors.New("network unreachable")},
 			},
 		}
 		facts := shared.HealthFacts{OSFamily: "debian", Errors: map[string]string{}}
@@ -501,13 +536,14 @@ func TestCollectPatchFactsSkipIndexRefreshAndSignature(t *testing.T) {
 			now:      now,
 			bins:     map[string]string{"apt-get": "/usr/bin/apt-get"},
 			files: map[string]string{
+				"/etc/apt/apt.conf":                               `Acquire::http::Proxy "http://aptuser:s3cr3t@proxy.internal:3128";` + "\n",
 				filepath.Join(stateDir, "apt-index-refreshed-at"): stale.Format(time.RFC3339) + "\n",
 			},
 			dirs: map[string][]string{
 				aptLists: {"deb.debian.org_InRelease"},
 			},
 			runs: map[string]struct{ out string; err error }{
-				commonPrefix + " update":          {err: errors.New("apt-get update must NOT be called")},
+				commonPrefix + " -o APT::Update::Error-Mode=any update": {err: errors.New("apt-get update must NOT be called")},
 				commonPrefix + " -s dist-upgrade": {out: sampleRealDebian12APTSim},
 			},
 		}
@@ -525,6 +561,16 @@ func TestCollectPatchFactsSkipIndexRefreshAndSignature(t *testing.T) {
 		for _, c := range env.runCalls {
 			if strings.Contains(strings.Join(c.Args, " "), "update") {
 				t.Fatalf("apt-get update should not have been called when SkipIndexRefresh=true, calls=%+v", env.runCalls)
+			}
+			for _, ev := range c.Env {
+				if strings.HasPrefix(ev, "APT_CONFIG=") {
+					t.Fatalf("SkipIndexRefresh=true should not create/use APT_CONFIG copy, env=%v", c.Env)
+				}
+			}
+		}
+		for p := range env.files {
+			if p != "/etc/apt/apt.conf" && (strings.Contains(p, "apt-clear-hooks") || strings.HasSuffix(p, "/apt.conf")) {
+				t.Fatalf("SkipIndexRefresh=true must never copy /etc/apt/apt.conf: %s", p)
 			}
 		}
 	})
@@ -590,13 +636,14 @@ func TestCollectPatchFactsSkipIndexRefreshAndSignature(t *testing.T) {
 			now:      now,
 			bins:     map[string]string{"apt-get": "/usr/bin/apt-get"},
 			files: map[string]string{
+				"/etc/apt/apt.conf":                               `Acquire::http::Proxy "http://aptuser:s3cr3t@proxy.internal:3128";` + "\n",
 				filepath.Join(stateDir, "apt-index-refreshed-at"): stale.Format(time.RFC3339) + "\n",
 			},
 			dirs: map[string][]string{
 				aptLists: {"deb.debian.org_InRelease"},
 			},
 			runs: map[string]struct{ out string; err error }{
-				commonPrefix + " update":          {out: "Hit:1 https://deb.debian.org/debian bookworm InRelease\n"},
+				commonPrefix + " -o APT::Update::Error-Mode=any update": {out: "Hit:1 https://deb.debian.org/debian bookworm InRelease\n"},
 				commonPrefix + " -s dist-upgrade": {out: sampleRealDebian12APTSim},
 			},
 		}

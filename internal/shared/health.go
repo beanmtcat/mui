@@ -246,9 +246,10 @@ type HealthAccountFacts struct {
 	Users              []HealthPasswdUser `json:"users,omitempty"`
 	ShadowRead         bool               `json:"shadowRead"`
 	EmptyPasswordUsers []string           `json:"emptyPasswordUsers,omitempty"`
-	SudoersChecked     bool               `json:"sudoersChecked"`
-	SudoersInstalled   bool               `json:"sudoersInstalled"`
-	SudoNoPasswd       []HealthSudoRule   `json:"sudoNoPasswd,omitempty"`
+	SudoersChecked        bool               `json:"sudoersChecked"`
+	SudoersInstalled      bool               `json:"sudoersInstalled"`
+	SudoNoPasswd          []HealthSudoRule   `json:"sudoNoPasswd,omitempty"`
+	SudoNoPasswdTruncated bool               `json:"sudoNoPasswdTruncated,omitempty"`
 }
 
 // HealthUFWRule represents one parsed rule line from `ufw status verbose`.
@@ -273,8 +274,10 @@ type HealthExposureFacts struct {
 	UFWDefaultOutgoing string          `json:"ufwDefaultOutgoing,omitempty"`
 	UFWDefaultRouted   string          `json:"ufwDefaultRouted,omitempty"`
 	UFWRules           []HealthUFWRule `json:"ufwRules,omitempty"`
+	UFWRulesTruncated  bool            `json:"ufwRulesTruncated,omitempty"`
 	ListenersChecked   bool            `json:"listenersChecked"`
 	Listeners          []IDSListenPort `json:"listeners,omitempty"`
+	ListenersTruncated bool            `json:"listenersTruncated,omitempty"`
 }
 
 // HealthSystemFacts holds basic host health facts such as clock synchronization.
@@ -363,6 +366,7 @@ type HealthDockerContainer struct {
 	Privileged      bool                `json:"privileged,omitempty"`
 	NetworkMode     string              `json:"networkMode,omitempty"`
 	Ports           []HealthDockerPort  `json:"ports,omitempty"`
+	PortsTruncated  bool                `json:"portsTruncated,omitempty"`
 	Mounts          []HealthDockerMount `json:"mounts,omitempty"`
 	MountsTruncated bool                `json:"mountsTruncated,omitempty"`
 	VersionEnv      map[string]string   `json:"versionEnv,omitempty"`
@@ -568,9 +572,10 @@ type ServerHealthSummary struct {
 	Grade             string         `json:"grade"`
 	Counts            HealthCounts   `json:"counts"`
 	ScannedAt         *time.Time     `json:"scannedAt,omitempty"`
-	AgentVersion      string         `json:"agentVersion,omitempty"`
-	IncompleteReason  string         `json:"incompleteReason,omitempty"`
-	ActiveScan        *HealthScanRef `json:"activeScan,omitempty"`
+	AgentVersion       string         `json:"agentVersion,omitempty"`
+	IncompleteReason   string         `json:"incompleteReason,omitempty"`
+	StaleAfterReenroll bool           `json:"staleAfterReenroll,omitempty"`
+	ActiveScan         *HealthScanRef `json:"activeScan,omitempty"`
 }
 
 // HealthBatchSkippedItem explains why a server was skipped in a batch scan.
@@ -650,6 +655,8 @@ type ServerHealthReport struct {
 	Grade                string                  `json:"grade"`
 	Counts               HealthCounts            `json:"counts"`
 	IncompleteReason     string                  `json:"incompleteReason,omitempty"`
+	ReportVersion        string                  `json:"reportVersion,omitempty"`
+	StaleAfterReenroll   bool                    `json:"staleAfterReenroll,omitempty"`
 	ScannedAt            *time.Time              `json:"scannedAt,omitempty"`
 	AgentVersion         string                  `json:"agentVersion,omitempty"`
 	VersionDataStale     bool                    `json:"versionDataStale,omitempty"`
