@@ -432,3 +432,133 @@ func TestCollectDockerFirewallFacts_TruncationAndSanitization(t *testing.T) {
 		t.Fatalf("expected >1 MiB nat output to set DNATTruncated=true and only parse rules before cap, got %+v", dfBig.Firewall)
 	}
 }
+
+func TestCollectDockerFirewallFacts_BackendVariantAndLegacyWarning(t *testing.T) {
+	t.Run("legacy_warning_fixture_and_version_variants", func(t *testing.T) {
+		env := &fakeHealthEnv{
+			bins: map[string]string{
+				"iptables-save":  "/usr/sbin/iptables-save",
+				"ip6tables-save": "/usr/sbin/ip6tables-save",
+			},
+			runs: map[string]struct {
+				out string
+				err error
+			}{
+				"/usr/sbin/iptables-save --version":  {out: "iptables-save v1.8.9 (nf_tables)\n"},
+				"/usr/sbin/iptables-save -t nat":     {out: mustReadAgentFixture(t, "iptables_debian12_nft_legacy_warning_nat.txt")},
+				"/usr/sbin/iptables-save -t filter":  {out: ""},
+				"/usr/sbin/ip6tables-save --version": {out: "ip6tables-save v1.8.7 (legacy)\n"},
+				"/usr/sbin/ip6tables-save -t nat":    {out: ""},
+				"/usr/sbin/ip6tables-save -t filter": {out: mustReadAgentFixture(t, "ip6tables_debian12_nft_legacy_warning_filter.txt")},
+			},
+		}
+
+		df := &shared.HealthDockerFacts{DockerPresent: true}
+		collectDockerFirewallFacts(context.Background(), env, df)
+		fw := df.Firewall
+		if fw.IPTablesVariant4 != "nf_tables" {
+			t.Fatalf("expected IPTablesVariant4=nf_tables, got %q", fw.IPTablesVariant4)
+		}
+		if fw.IPTablesVariant6 != "legacy" {
+			t.Fatalf("expected IPTablesVariant6=legacy, got %q", fw.IPTablesVariant6)
+		}
+		if !fw.LegacyTablesPresent4 {
+			t.Fatalf("expected LegacyTablesPresent4=true from first-line nat warning, got %+v", fw)
+		}
+		if !fw.LegacyTablesPresent6 {
+			t.Fatalf("expected LegacyTablesPresent6=true from trailing filter warning, got %+v", fw)
+		}
+		// Ensure only *-save commands were run (never iptables-legacy-save or nft) and with 10s timeout.
+		for _, call := range env.runCalls {
+			base := filepath.Base(call.Name)
+			if base != "iptables-save" && base != "ip6tables-save" {
+				t.Fatalf("disallowed command executed: %+v", call)
+			}
+			if call.Timeout != dockerIPTablesTimeout {
+				t.Fatalf("expected 10s timeout on %s %v, got %s", base, call.Args, call.Timeout)
+			}
+		}
+	})
+
+	t.Run("daemon_json_firewall_backend_nftables_and_validation", func(t *testing.T) {
+		env := &fakeHealthEnv{
+			files: map[string]string{
+				"/etc/docker/daemon.json": `{"firewall-backend": "NFTables"}`,
+			},
+		}
+		df := &shared.HealthDockerFacts{DockerPresent: true}
+		collectDockerFirewallFacts(context.Background(), env, df)
+		fw := df.Firewall
+		if !fw.DaemonConfigRead || fw.FirewallBackend != "nftables" {
+			t.Fatalf("expected FirewallBackend=nftables, got %+v", fw)
+		}
+
+		// Non-string firewall-backend: ignored + recorded in Errors["daemon_json"], valid iptables still preserved.
+		envBad := &fakeHealthEnv{
+			files: map[string]string{
+				"/etc/docker/daemon.json": `{"iptables": false, "firewall-backend": 123}`,
+			},
+		}
+		dfBad := &shared.HealthDockerFacts{DockerPresent: true}
+		collectDockerFirewallFacts(context.Background(), envBad, dfBad)
+		fwBad := dfBad.Firewall
+		if !fwBad.DaemonConfigRead || fwBad.IPTables == nil || *fwBad.IPTables != false || fwBad.FirewallBackend != "" {
+			t.Fatalf("expected non-string firewall-backend ignored while keeping iptables=false, got %+v", fwBad)
+		}
+		if !strings.Contains(fwBad.Errors["daemon_json"], "firewall-backend") {
+			t.Fatalf("expected daemon_json error for non-string firewall-backend, got %+v", fwBad.Errors)
+		}
+
+		// Custom backend truncated to 32 chars and lowercased.
+		envCustom := &fakeHealthEnv{
+			files: map[string]string{
+				"/etc/docker/daemon.json": `{"firewall-backend": "` + strings.Repeat("CustomBackend", 5) + `"}`,
+			},
+		}
+		dfCustom := &shared.HealthDockerFacts{DockerPresent: true}
+		collectDockerFirewallFacts(context.Background(), envCustom, dfCustom)
+		if len([]rune(dfCustom.Firewall.FirewallBackend)) != 32 || dfCustom.Firewall.FirewallBackend != strings.ToLower(dfCustom.Firewall.FirewallBackend) {
+			t.Fatalf("expected custom firewall-backend lowercased and capped to 32 chars, got %q", dfCustom.Firewall.FirewallBackend)
+		}
+	})
+
+	t.Run("cmdline_firewall_backend_eq_and_space_forms", func(t *testing.T) {
+		envEq := &fakeHealthEnv{
+			files: map[string]string{
+				"/proc/700/comm":          "dockerd\n",
+				"/proc/700/cmdline":       "/usr/bin/dockerd\x00--firewall-backend=NFTABLES\x00",
+				"/etc/docker/daemon.json": `{"firewall-backend": "iptables"}`,
+			},
+		}
+		dfEq := &shared.HealthDockerFacts{DockerPresent: true}
+		collectDockerFirewallFacts(context.Background(), envEq, dfEq)
+		if dfEq.Firewall.FirewallBackend != "iptables" || dfEq.Firewall.CmdlineFirewallBackend != "nftables" {
+			t.Fatalf("expected daemon=iptables cmdline=nftables, got %+v", dfEq.Firewall)
+		}
+
+		envSpace := &fakeHealthEnv{
+			files: map[string]string{
+				"/proc/701/comm":          "dockerd\n",
+				"/proc/701/cmdline":       "/usr/bin/dockerd\x00--firewall-backend\x00iptables\x00",
+				"/etc/docker/daemon.json": `{"firewall-backend": "nftables"}`,
+			},
+		}
+		dfSpace := &shared.HealthDockerFacts{DockerPresent: true}
+		collectDockerFirewallFacts(context.Background(), envSpace, dfSpace)
+		if dfSpace.Firewall.FirewallBackend != "nftables" || dfSpace.Firewall.CmdlineFirewallBackend != "iptables" {
+			t.Fatalf("expected daemon=nftables cmdline=iptables (space form), got %+v", dfSpace.Firewall)
+		}
+	})
+
+	t.Run("parse_iptables_variant_edge_cases", func(t *testing.T) {
+		if got := parseIPTablesVariant("iptables-save v1.8.10 (nf_tables)"); got != "nf_tables" {
+			t.Fatalf("want nf_tables, got %q", got)
+		}
+		if got := parseIPTablesVariant("iptables-save v1.8.7 (legacy)"); got != "legacy" {
+			t.Fatalf("want legacy, got %q", got)
+		}
+		if got := parseIPTablesVariant("iptables-save v1.6.2"); got != "" {
+			t.Fatalf("want empty for unknown variant, got %q", got)
+		}
+	})
+}

@@ -22,6 +22,8 @@ const (
 	dockerDaemonJSONMaxBytes      = 256 << 10 // 256 KiB
 	dockerIPTablesTimeout         = 10 * time.Second
 	dockerIPTablesMaxOutputBytes  = 1 << 20 // 1 MiB
+	dockerIPTablesVersionMaxBytes = 4096
+	dockerFirewallBackendMaxRunes = 32
 	dockerMaxDNATRules            = 512
 	dockerMaxUserRules            = 128
 	dockerUserRawMaxRunes         = 300
@@ -129,8 +131,8 @@ func parseBoolFlagVal(s string) (bool, bool) {
 }
 
 // parseDockerdCmdlineArgs extracts ONLY --iptables, --ip6tables,
-// --userland-proxy, and --config-file from dockerd argv. All other flags and
-// values are strictly ignored and never retained.
+// --userland-proxy, --firewall-backend, and --config-file from dockerd argv.
+// All other flags and values are strictly ignored and never retained.
 func parseDockerdCmdlineArgs(args []string, fw *shared.HealthDockerFirewallFacts) (configPath string, invalidConfigPath bool) {
 	if len(args) <= 1 {
 		return "", false
@@ -169,6 +171,15 @@ func parseDockerdCmdlineArgs(args []string, fw *shared.HealthDockerFirewallFacts
 			} else {
 				setBoolFlag(name, true)
 			}
+		case "--firewall-backend":
+			rawVal := ""
+			if hasEq {
+				rawVal = eqVal
+			} else if i+1 < len(args) {
+				rawVal = args[i+1]
+				i++
+			}
+			fw.CmdlineFirewallBackend = normalizeDockerFirewallBackend(rawVal)
 		case "--config-file":
 			rawPath := ""
 			if hasEq {
@@ -188,6 +199,10 @@ func parseDockerdCmdlineArgs(args []string, fw *shared.HealthDockerFirewallFacts
 		}
 	}
 	return configPath, invalidConfigPath
+}
+
+func normalizeDockerFirewallBackend(raw string) string {
+	return strings.ToLower(shared.SanitizeHealthField(raw, dockerFirewallBackendMaxRunes))
 }
 
 func collectDockerDaemonJSON(env healthEnv, path string, fw *shared.HealthDockerFirewallFacts, recordErr func(string, string)) {
@@ -247,7 +262,44 @@ func collectDockerDaemonJSON(env healthEnv, path string, fw *shared.HealthDocker
 	fw.IPTables = ipt
 	fw.IP6Tables = ip6t
 	fw.UserlandProxy = up
+	if fbRaw, exists := obj["firewall-backend"]; exists {
+		trimmed := strings.TrimSpace(string(fbRaw))
+		if trimmed != "" && trimmed != "null" {
+			var fb string
+			if err := json.Unmarshal(fbRaw, &fb); err != nil {
+				// Non-string firewall-backend: ignore value and record error without dropping valid boolean keys.
+				recordErr("daemon_json", "daemon.json 中 firewall-backend 字段类型无效")
+			} else {
+				fw.FirewallBackend = normalizeDockerFirewallBackend(fb)
+			}
+		}
+	}
 	fw.DaemonConfigRead = true
+}
+
+func parseIPTablesVariant(out string) string {
+	low := strings.ToLower(out)
+	switch {
+	case strings.Contains(low, "(nf_tables)"):
+		return "nf_tables"
+	case strings.Contains(low, "(legacy)"):
+		return "legacy"
+	default:
+		return ""
+	}
+}
+
+func hasIPTablesLegacyTablesWarning(out string) bool {
+	for _, rawLine := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if !strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.Contains(strings.ToLower(line), "legacy tables present") {
+			return true
+		}
+	}
+	return false
 }
 
 func collectIPTablesFamily(
@@ -270,8 +322,30 @@ func collectIPTablesFamily(
 		return
 	}
 
+	// 0. Detect backend variant (nf_tables / legacy) via read-only `*-save --version`.
+	if verOut, _, verErr := env.RunWithLimit(ctx, dockerIPTablesTimeout, dockerIPTablesVersionMaxBytes, nil, binPath, "--version"); verErr == nil {
+		variant := parseIPTablesVariant(verOut)
+		if v6 {
+			fw.IPTablesVariant6 = variant
+		} else {
+			fw.IPTablesVariant4 = variant
+		}
+	}
+
+	markLegacyWarning := func(out string) {
+		if !hasIPTablesLegacyTablesWarning(out) {
+			return
+		}
+		if v6 {
+			fw.LegacyTablesPresent6 = true
+		} else {
+			fw.LegacyTablesPresent4 = true
+		}
+	}
+
 	// 1. nat table: extract -A DOCKER ... -j DNAT rules.
 	natOut, natTrunc, natErr := env.RunWithLimit(ctx, dockerIPTablesTimeout, dockerIPTablesMaxOutputBytes, nil, binPath, "-t", "nat")
+	markLegacyWarning(natOut)
 	if natErr != nil {
 		recordErr(natKey, natErr.Error())
 	} else {
@@ -296,6 +370,7 @@ func collectIPTablesFamily(
 
 	// 2. filter table: extract -A DOCKER-USER rules.
 	filterOut, filterTrunc, filterErr := env.RunWithLimit(ctx, dockerIPTablesTimeout, dockerIPTablesMaxOutputBytes, nil, binPath, "-t", "filter")
+	markLegacyWarning(filterOut)
 	if filterErr != nil {
 		recordErr(filterKey, filterErr.Error())
 	} else {

@@ -411,23 +411,29 @@ type HealthDockerUserRule struct {
 // HealthDockerFirewallFacts captures read-only Docker daemon firewall settings
 // and live iptables/ip6tables nat DOCKER + filter DOCKER-USER rules.
 type HealthDockerFirewallFacts struct {
-	Checked              bool                   `json:"checked"`
-	DaemonConfigRead     bool                   `json:"daemonConfigRead,omitempty"`
-	IPTables             *bool                  `json:"iptables,omitempty"`
-	IP6Tables            *bool                  `json:"ip6tables,omitempty"`
-	UserlandProxy        *bool                  `json:"userlandProxy,omitempty"`
-	CmdlineIPTables      *bool                  `json:"cmdlineIptables,omitempty"`
-	CmdlineIP6Tables     *bool                  `json:"cmdlineIp6tables,omitempty"`
-	CmdlineUserlandProxy *bool                  `json:"cmdlineUserlandProxy,omitempty"`
-	NATChecked4          bool                   `json:"natChecked4,omitempty"`
-	NATChecked6          bool                   `json:"natChecked6,omitempty"`
-	DNAT                 []HealthDockerDNAT     `json:"dnat,omitempty"`
-	DNATTruncated        bool                   `json:"dnatTruncated,omitempty"`
-	DockerUserChecked4   bool                   `json:"dockerUserChecked4,omitempty"`
-	DockerUserChecked6   bool                   `json:"dockerUserChecked6,omitempty"`
-	DockerUserRules      []HealthDockerUserRule `json:"dockerUserRules,omitempty"`
-	DockerUserTruncated  bool                   `json:"dockerUserTruncated,omitempty"`
-	Errors               map[string]string      `json:"errors,omitempty"`
+	Checked                bool                   `json:"checked"`
+	DaemonConfigRead       bool                   `json:"daemonConfigRead,omitempty"`
+	IPTables               *bool                  `json:"iptables,omitempty"`
+	IP6Tables              *bool                  `json:"ip6tables,omitempty"`
+	UserlandProxy          *bool                  `json:"userlandProxy,omitempty"`
+	FirewallBackend        string                 `json:"firewallBackend,omitempty"`
+	CmdlineIPTables        *bool                  `json:"cmdlineIptables,omitempty"`
+	CmdlineIP6Tables       *bool                  `json:"cmdlineIp6tables,omitempty"`
+	CmdlineUserlandProxy   *bool                  `json:"cmdlineUserlandProxy,omitempty"`
+	CmdlineFirewallBackend string                 `json:"cmdlineFirewallBackend,omitempty"`
+	IPTablesVariant4       string                 `json:"iptablesVariant4,omitempty"`
+	IPTablesVariant6       string                 `json:"iptablesVariant6,omitempty"`
+	LegacyTablesPresent4   bool                   `json:"legacyTablesPresent4,omitempty"`
+	LegacyTablesPresent6   bool                   `json:"legacyTablesPresent6,omitempty"`
+	NATChecked4            bool                   `json:"natChecked4,omitempty"`
+	NATChecked6            bool                   `json:"natChecked6,omitempty"`
+	DNAT                   []HealthDockerDNAT     `json:"dnat,omitempty"`
+	DNATTruncated          bool                   `json:"dnatTruncated,omitempty"`
+	DockerUserChecked4     bool                   `json:"dockerUserChecked4,omitempty"`
+	DockerUserChecked6     bool                   `json:"dockerUserChecked6,omitempty"`
+	DockerUserRules        []HealthDockerUserRule `json:"dockerUserRules,omitempty"`
+	DockerUserTruncated    bool                   `json:"dockerUserTruncated,omitempty"`
+	Errors                 map[string]string      `json:"errors,omitempty"`
 }
 
 // HealthDockerFacts holds read-only facts collected from the local Docker Engine socket.
