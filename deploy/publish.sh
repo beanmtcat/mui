@@ -9,15 +9,17 @@ service=all
 init_env=
 with_agent=0
 with_status_cli=0
+with_trivy_cli=0
 
 usage() {
   cat <<'HELP'
 用法：deploy/publish.sh [选项]
   --config FILE         SSH 发布配置，默认 deploy/publish.env
-  --service NAME        all（默认）、backend、frontend 或 status
-  --init-env FILE        首次上传生产 .env；远程已存在时拒绝覆盖
+  --service NAME        all（默认）、backend、frontend、status 或 trivy
+  --init-env FILE        首次上传生产 .env；远程已存在时拒绝覆盖（自动补全 MUI_TRIVY_TOKEN）
   --with-agent          同步本地 bin/ 下已构建的 Agent/sing-box 发布文件
   --with-status         随 --service all 一并构建并启动公开状态页容器 mui-status
+  --with-trivy          随 --service all 一并拉取并启动镜像漏洞扫描容器 mui-trivy
   -h, --help            显示帮助
 
 首次：cp deploy/publish.env.example deploy/publish.env，填写 SSH 主机和目录。
@@ -25,6 +27,7 @@ usage() {
 更新：deploy/publish.sh
       deploy/publish.sh --service frontend
       deploy/publish.sh --service status
+      deploy/publish.sh --service trivy
 HELP
 }
 die() { printf '发布失败：%s\n' "$*" >&2; exit 1; }
@@ -36,11 +39,12 @@ while [[ $# -gt 0 ]]; do
       shift 2;;
     --with-agent) with_agent=1; shift;;
     --with-status) with_status_cli=1; shift;;
+    --with-trivy) with_trivy_cli=1; shift;;
     -h|--help) usage; exit 0;;
     *) die "未知选项：$1（使用 --help 查看用法）";;
   esac
 done
-case "$service" in all|backend|frontend|status) ;; *) die '--service 只能是 all/backend/frontend/status';; esac
+case "$service" in all|backend|frontend|status|trivy) ;; *) die '--service 只能是 all/backend/frontend/status/trivy';; esac
 [[ -f "$config" ]] || die "请复制 deploy/publish.env.example 为 $config 并填写配置"
 # Bash expands an unquoted ~/ assignment on this machine when sourcing the
 # configuration. Reject it before it silently becomes a path on the remote host.
@@ -60,12 +64,17 @@ SSH_KEY=${SSH_KEY:-}
 COMPOSE_PROJECT=${COMPOSE_PROJECT:-mui}
 COMPOSE_FILES=${COMPOSE_FILES:-compose.yaml}
 HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-120}
+TRIVY_HEALTH_TIMEOUT=${TRIVY_HEALTH_TIMEOUT:-900}
 WITH_STATUS=${WITH_STATUS:-0}
 if [[ "$with_status_cli" == 1 ]]; then WITH_STATUS=1; fi
 [[ "$WITH_STATUS" == 0 || "$WITH_STATUS" == 1 ]] || die 'WITH_STATUS 只能是 0 或 1'
+WITH_TRIVY=${WITH_TRIVY:-0}
+if [[ "$with_trivy_cli" == 1 ]]; then WITH_TRIVY=1; fi
+[[ "$WITH_TRIVY" == 0 || "$WITH_TRIVY" == 1 ]] || die 'WITH_TRIVY 只能是 0 或 1'
 [[ "$SSH_HOST" != -* && "$SSH_HOST" != *[$'\r\n\t ']* ]] || die 'SSH_HOST 应为 SSH 配置别名或 user@host'
 [[ "$SSH_PORT" =~ ^[0-9]+$ && ${#SSH_PORT} -le 5 && 10#$SSH_PORT -ge 1 && 10#$SSH_PORT -le 65535 ]] || die 'SSH_PORT 无效'
 [[ "$HEALTH_TIMEOUT" =~ ^[0-9]+$ && ${#HEALTH_TIMEOUT} -le 5 && 10#$HEALTH_TIMEOUT -ge 1 ]] || die 'HEALTH_TIMEOUT 必须是 1–99999 秒'
+[[ "$TRIVY_HEALTH_TIMEOUT" =~ ^[0-9]+$ && ${#TRIVY_HEALTH_TIMEOUT} -le 5 && 10#$TRIVY_HEALTH_TIMEOUT -ge 1 ]] || die 'TRIVY_HEALTH_TIMEOUT 必须是 1–99999 秒'
 [[ "$REMOTE_DIR" == /* && "$REMOTE_DIR" != *[$'\r\n']* ]] || die 'REMOTE_DIR 必须是绝对路径'
 while [[ "$REMOTE_DIR" == */ ]]; do REMOTE_DIR=${REMOTE_DIR%/}; done
 [[ -n "$REMOTE_DIR" && "$REMOTE_DIR" != */../* && "$REMOTE_DIR" != */.. && "$REMOTE_DIR" != */./* && "$REMOTE_DIR" != */. ]] || die 'REMOTE_DIR 不能是根目录或含 .、.. 段'
@@ -99,6 +108,37 @@ if [[ "$COMPOSE_FILES" == *compose.web.yaml* && "$service" != frontend ]]; then
 fi
 if [[ ("$service" == status || "$WITH_STATUS" == 1) && "$COMPOSE_FILES" != *compose.yaml* ]]; then
   die '发布公开状态页需要 compose.yaml'
+fi
+if [[ ("$service" == trivy || ("$service" == all && "$WITH_TRIVY" == 1)) && "$COMPOSE_FILES" != *compose.yaml* ]]; then
+  die '发布镜像漏洞扫描服务 mui-trivy 需要 compose.yaml'
+fi
+check_trivy_image_consistency() {
+  local compose_file="$repo_dir/deploy/compose.yaml"
+  local dockerfile="$repo_dir/deploy/Mui.Dockerfile"
+  [[ -f "$compose_file" && -f "$dockerfile" ]] || die '缺少 deploy/compose.yaml 或 deploy/Mui.Dockerfile，无法校验 Trivy 镜像一致性'
+  local compose_re='^[[:space:]]*image:[[:space:]]*["'"'"']?(aquasec/trivy:[^[:space:]"'"'"'#]+)'
+  local docker_re='^[[:space:]]*COPY[[:space:]]+--from=["'"'"']?(aquasec/trivy:[^[:space:]"'"'"']+)'
+  local pinned_re='^aquasec/trivy:[^:@[:space:]]+@sha256:[0-9a-f]{64}$'
+  local compose_refs=() dockerfile_refs=() line ref
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ $compose_re ]]; then
+      compose_refs+=("${BASH_REMATCH[1]}")
+    fi
+  done < "$compose_file"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ $docker_re ]]; then
+      dockerfile_refs+=("${BASH_REMATCH[1]}")
+    fi
+  done < "$dockerfile"
+  [[ ${#compose_refs[@]} -eq 1 ]] || die "deploy/compose.yaml 必须且只能包含一处 aquasec/trivy 镜像引用（当前找到 ${#compose_refs[@]} 处）"
+  [[ ${#dockerfile_refs[@]} -eq 1 ]] || die "deploy/Mui.Dockerfile 必须且只能包含一处 COPY --from=aquasec/trivy 镜像引用（当前找到 ${#dockerfile_refs[@]} 处）"
+  for ref in "${compose_refs[0]}" "${dockerfile_refs[0]}"; do
+    [[ "$ref" =~ $pinned_re && "$ref" != aquasec/trivy:latest@* ]] || die "Trivy 镜像必须同时固定非 latest 版本号与 sha256 摘要：$ref"
+  done
+  [[ "${compose_refs[0]}" == "${dockerfile_refs[0]}" ]] || die "deploy/compose.yaml（${compose_refs[0]}）与 deploy/Mui.Dockerfile（${dockerfile_refs[0]}）中的 Trivy 镜像引用不一致"
+}
+if [[ "$COMPOSE_FILES" == *compose.yaml* ]]; then
+  check_trivy_image_consistency
 fi
 # Explicit allowlist: no Git metadata, local .env, SSH/signing keys, TLS keys,
 # database files, node_modules or build caches can enter the source archive.
@@ -182,17 +222,33 @@ COPYFILE_DISABLE=1 tar ${tar_flags[@]+"${tar_flags[@]}"} -czf - -C "$repo_dir" "
 if [[ -n "$init_env" ]]; then
   ssh "${ssh_args[@]}" "$SSH_HOST" "umask 077; cat > $(quote "$stage/.publish-env")" < "$init_env"
 fi
-remote "$REMOTE_DIR" "$stage" "$service" "$COMPOSE_PROJECT" "$HEALTH_TIMEOUT" "$with_agent" "$WITH_STATUS" "${compose_files[@]}" <<'PUBLISH'
+remote "$REMOTE_DIR" "$stage" "$service" "$COMPOSE_PROJECT" "$HEALTH_TIMEOUT" "$with_agent" "$WITH_STATUS" "$WITH_TRIVY" "$TRIVY_HEALTH_TIMEOUT" "${compose_files[@]}" <<'PUBLISH'
 set -euo pipefail
 umask 077
-root=$1; stage=$2; service=$3; project=$4; timeout=$5; with_agent=$6; with_status=$7
-shift 7
+root=$1; stage=$2; service=$3; project=$4; timeout=$5; with_agent=$6; with_status=$7; with_trivy=$8; trivy_timeout=$9
+shift 9
 exec 9>"$root/.publish.lock"
 flock -n 9 || { echo '另一场发布正在进行，请稍后重试' >&2; exit 1; }
 if [[ -f "$stage/.publish-env" ]]; then
   [[ ! -e "$root/deploy/.env" ]] || { echo '远程 .env 已存在，拒绝覆盖' >&2; exit 1; }
   install -m 600 "$stage/.publish-env" "$root/deploy/.env"
   rm -- "$stage/.publish-env"
+  if ! grep -Eq '^[[:space:]]*MUI_TRIVY_TOKEN=[^[:space:]#]+' "$root/deploy/.env"; then
+    trivy_token=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n\r\t')
+    [[ "${#trivy_token}" -eq 64 ]] || { echo '生成 MUI_TRIVY_TOKEN 失败' >&2; exit 1; }
+    if grep -Eq '^[[:space:]]*MUI_TRIVY_TOKEN=[[:space:]]*$' "$root/deploy/.env"; then
+      tmp_env=$(mktemp "$root/deploy/.env.tmp.XXXXXXXX")
+      awk -v tok="$trivy_token" '/^[[:space:]]*MUI_TRIVY_TOKEN=[[:space:]]*$/ { print "MUI_TRIVY_TOKEN=" tok; next } { print }' "$root/deploy/.env" > "$tmp_env"
+      install -m 600 "$tmp_env" "$root/deploy/.env"
+      rm -f -- "$tmp_env"
+    else
+      if [[ -s "$root/deploy/.env" && -n "$(tail -c 1 "$root/deploy/.env" 2>/dev/null)" ]]; then
+        printf '\n' >> "$root/deploy/.env"
+      fi
+      printf 'MUI_TRIVY_TOKEN=%s\n' "$trivy_token" >> "$root/deploy/.env"
+    fi
+    unset trivy_token
+  fi
 fi
 [[ -s "$root/deploy/.env" ]] || { echo '远程生产 .env 不存在或为空' >&2; exit 1; }
 release="$root/releases/$(date -u +%Y%m%dT%H%M%SZ)-${stage##*.publish-}"
@@ -215,19 +271,70 @@ fi
 # Build sources first; running containers are untouched if validation/build fails.
 compose=(docker compose --project-name "$project" --env-file "$root/deploy/.env")
 for file in "$@"; do compose+=(-f "$release/deploy/$file"); done
-if [[ "$service" == status || ("$service" == all && "$with_status" == 1) ]]; then compose+=(--profile status); fi
+use_status=0
+if [[ "$service" == status || ("$service" == all && "$with_status" == 1) ]]; then
+  use_status=1
+  compose+=(--profile status)
+fi
+use_trivy=0
+if [[ "$service" == trivy || ("$service" == all && "$with_trivy" == 1) ]]; then
+  use_trivy=1
+  compose+=(--profile trivy)
+fi
+if [[ "$use_trivy" == 1 ]]; then
+  grep -Eq '^[[:space:]]*MUI_TRIVY_TOKEN=[^[:space:]#]+' "$root/deploy/.env" || {
+    echo '启用 mui-trivy 需要在远程 .env 中配置非空的 MUI_TRIVY_TOKEN' >&2
+    exit 1
+  }
+fi
+build_services=()
+pull_services=()
+panel_services=()
+all_services=()
 case "$service" in
-  all) services=(mui-service mui-web); [[ "$with_status" == 1 ]] && services+=(mui-status);;
-  backend) services=(mui-service);;
-  frontend) services=(mui-web);;
-  status) services=(mui-status);;
+  all)
+    build_services=(mui-service mui-web)
+    panel_services=(mui-service mui-web)
+    if [[ "$with_status" == 1 ]]; then
+      build_services+=(mui-status)
+      panel_services+=(mui-status)
+    fi
+    if [[ "$with_trivy" == 1 ]]; then
+      pull_services=(mui-trivy)
+    fi
+    all_services=("${panel_services[@]}" ${pull_services[@]+"${pull_services[@]}"})
+    ;;
+  backend)
+    build_services=(mui-service)
+    panel_services=(mui-service)
+    all_services=(mui-service)
+    ;;
+  frontend)
+    build_services=(mui-web)
+    panel_services=(mui-web)
+    all_services=(mui-web)
+    ;;
+  status)
+    build_services=(mui-status)
+    panel_services=(mui-status)
+    all_services=(mui-status)
+    ;;
+  trivy)
+    pull_services=(mui-trivy)
+    all_services=(mui-trivy)
+    ;;
 esac
 "${compose[@]}" config --quiet
-# The target host resolves package registries through its host network. Newer
-# Compose invokes Bake, which requires network.host to be granted explicitly.
-# Keep Compose as the source of build contexts, tags and selected services.
-"${compose[@]}" build --print "${services[@]}" |
-  docker buildx bake --file - --allow=network.host --load
+if [[ ${#build_services[@]} -gt 0 ]]; then
+  # The target host resolves package registries through its host network. Newer
+  # Compose invokes Bake, which requires network.host to be granted explicitly.
+  # Keep Compose as the source of build contexts, tags and selected services.
+  "${compose[@]}" build --print "${build_services[@]}" |
+    docker buildx bake --file - --allow=network.host --load
+fi
+if [[ ${#pull_services[@]} -gt 0 ]]; then
+  "${compose[@]}" pull "${pull_services[@]}"
+fi
 if [[ "$with_agent" == 1 ]]; then
   for arch in amd64 arm64; do
     [[ -d "$release/bin/$arch" ]] || continue
@@ -245,17 +352,25 @@ if [[ "$with_agent" == 1 ]]; then
 fi
 chmod 755 "$root/bin"
 ln -s -- "$root/bin" "$release/bin"
-"${compose[@]}" up -d --no-build --no-deps --wait --wait-timeout "$timeout" "${services[@]}"
+if [[ "$use_trivy" == 1 ]]; then
+  trivy_wait_timeout=$trivy_timeout
+  if (( timeout > trivy_wait_timeout )); then trivy_wait_timeout=$timeout; fi
+  "${compose[@]}" up -d --no-build --no-deps --wait --wait-timeout "$trivy_wait_timeout" mui-trivy
+  "${compose[@]}" exec -T mui-trivy wget -T 10 -q -O /dev/null http://127.0.0.1:4954/healthz </dev/null
+fi
+if [[ ${#panel_services[@]} -gt 0 ]]; then
+  "${compose[@]}" up -d --no-build --no-deps --wait --wait-timeout "$timeout" "${panel_services[@]}"
+fi
 if [[ "$service" == all || "$service" == frontend ]]; then
   # Check the real API through inner Nginx too; /nginx-health checks static serving only.
   # SSH feeds this Bash program over stdin. Do not let Compose consume the
   # remaining program while forwarding stdin into the health-check process.
   "${compose[@]}" exec -T mui-web wget -T 10 -q -O /dev/null http://127.0.0.1:8086/healthz </dev/null
 fi
-if [[ "$service" == status || ("$service" == all && "$with_status" == 1) ]]; then
+if [[ "$use_status" == 1 ]]; then
   "${compose[@]}" exec -T mui-status wget -T 10 -q -O /dev/null http://127.0.0.1:8089/healthz </dev/null
 fi
-"${compose[@]}" ps "${services[@]}"
+"${compose[@]}" ps "${all_services[@]}"
 previous_name=
 if [[ -L "$root/current" ]]; then
   previous=$(readlink -f -- "$root/current" || true)

@@ -13,7 +13,9 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* && useradd --system --home /app mui
 WORKDIR /app
 COPY --from=go-builder /out/mui-server ./mui-server
-RUN mkdir /app/data && chown mui:mui /app/data
+# Keep image version+digest identical to mui-trivy in deploy/compose.yaml.
+COPY --from=aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 /usr/local/bin/trivy /usr/local/bin/trivy
+RUN mkdir -p /app/data /app/scan-tmp /trivy-cache && chown mui:mui /app/data /app/scan-tmp /trivy-cache
 USER mui
 ENV MUI_LISTEN=:8087
 EXPOSE 8087

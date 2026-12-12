@@ -33,6 +33,8 @@ services:
       MUI_LISTEN: :8087
       MUI_STATUS_LISTEN: ${MUI_STATUS_LISTEN:-}
       MUI_STATUS_URL: ${MUI_STATUS_URL:-}
+      MUI_TRIVY_URL: ${MUI_TRIVY_URL:-}
+      MUI_TRIVY_TOKEN: ${MUI_TRIVY_TOKEN:-}
     # Allow Linux containers to reach a PostgreSQL instance on the host.
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -41,8 +43,11 @@ services:
     volumes:
       # Built by deploy/build-agent.sh; the panel serves these files to new servers.
       - ../bin:/app/bin:ro
+      - mui-trivy-cache:/trivy-cache:ro
+      - mui-trivy-tmp:/app/scan-tmp
     networks:
       - default
+      - mui-trivy
     healthcheck:
       # The backend image includes bash, so no extra HTTP client is required.
       test: ["CMD-SHELL", "bash -c 'cat < /dev/null > /dev/tcp/127.0.0.1/8087'"]
@@ -54,7 +59,7 @@ services:
       resources:
         limits:
           cpus: "1.0"
-          memory: 512M
+          memory: 1G
         reservations:
           memory: 256M
     logging:
@@ -132,7 +137,45 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+  mui-trivy:
+    # Keep image version+digest identical to COPY --from in deploy/Mui.Dockerfile.
+    image: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+    container_name: mui-trivy
+    profiles:
+      - trivy
+    restart: unless-stopped
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'test -n "$$TRIVY_TOKEN" || { echo "MUI_TRIVY_TOKEN is required for mui-trivy" >&2; exit 1; }; exec trivy server --listen 0.0.0.0:4954 --token-header X-Mui-Trivy-Token'
+    environment:
+      TRIVY_TOKEN: ${MUI_TRIVY_TOKEN:-}
+    volumes:
+      - mui-trivy-cache:/root/.cache/trivy
+    networks:
+      - mui-trivy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:4954/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 600s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 networks:
   default:
     external: true
     name: docker_default
+  mui-trivy:
+    driver: bridge
+volumes:
+  mui-trivy-cache:
+  mui-trivy-tmp:

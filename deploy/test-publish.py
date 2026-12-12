@@ -4,6 +4,7 @@ import json
 import hashlib
 import os
 from pathlib import Path
+import re
 import shlex
 import stat
 import subprocess
@@ -100,9 +101,14 @@ else: raise SystemExit(subprocess.call(['/bin/mv',*args]))
         return (self.remote / "current").resolve()
 
     def test_first_publish_preserves_secrets_and_excludes_local_files(self):
-        release = self.initialize()
+        result = self.run_publish("--init-env", str(self.production))
+        release = (self.remote / "current").resolve()
         remote_env = self.remote / "deploy/.env"
-        self.assertEqual(remote_env.read_bytes(), self.production.read_bytes())
+        remote_text = remote_env.read_text()
+        self.assertTrue(remote_text.startswith(self.production.read_text()))
+        token_match = re.search(r"^MUI_TRIVY_TOKEN=([0-9a-f]{64})$", remote_text, re.M)
+        self.assertIsNotNone(token_match, remote_text)
+        self.assertNotIn(token_match.group(1), result.stdout + result.stderr)
         self.assertEqual(stat.S_IMODE(remote_env.stat().st_mode), 0o600)
         self.assertFalse(list(release.rglob(".env")))
         self.assertFalse(list(release.rglob("publish.env")))
@@ -118,6 +124,14 @@ else: raise SystemExit(subprocess.call(['/bin/mv',*args]))
         builds = [call for call in self.calls() if "build" in call]
         self.assertEqual(builds[-1][-2:], ["mui-service", "mui-web"])
         self.assertTrue(any("exec" in call and call[-1] == "http://127.0.0.1:8086/healthz" for call in self.calls()))
+
+    def test_init_env_preserves_existing_trivy_token(self):
+        existing = "a" * 64
+        self.production.write_text(self.production.read_text() + f"MUI_TRIVY_TOKEN={existing}\n")
+        result = self.run_publish("--init-env", str(self.production))
+        remote_env = self.remote / "deploy/.env"
+        self.assertEqual(remote_env.read_bytes(), self.production.read_bytes())
+        self.assertNotIn(existing, result.stdout + result.stderr)
 
     def test_update_keeps_existing_env_and_only_builds_frontend(self):
         previous = self.initialize()
@@ -216,6 +230,9 @@ else: raise SystemExit(subprocess.call(['/bin/mv',*args]))
             path = source / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("fixture")
+        pinned_trivy = "aquasec/trivy:0.77.0@sha256:" + ("0" * 64)
+        (source / "deploy/compose.yaml").write_text(f"services:\n  mui-trivy:\n    image: {pinned_trivy}\n")
+        (source / "deploy/Mui.Dockerfile").write_text(f"COPY --from={pinned_trivy} /usr/local/bin/trivy /usr/local/bin/trivy\n")
         for name in ("cmd", "internal", "web/src", "status-web/src", "status-web/scripts", "deploy/nginx"):
             (source / name).mkdir(parents=True, exist_ok=True)
         self.script = source / "deploy/publish.sh"
@@ -334,6 +351,86 @@ assert pathlib.Path(args[3]).read_text() == 'private-fixture-key'
                             for call in self.calls()))
         self.assertTrue(any("exec" in call and "mui-status" in call and call[-1] == "http://127.0.0.1:8089/healthz"
                             for call in self.calls()))
+
+    def test_trivy_only_service_pulls_starts_and_probes_without_building(self):
+        self.initialize()
+        self.log.unlink()
+        self.run_publish("--service", "trivy")
+        calls = self.calls()
+        self.assertFalse(any("build" in call for call in calls))
+        self.assertFalse(any(call[:2] == ["buildx", "bake"] for call in calls))
+        pulls = [call for call in calls if "pull" in call]
+        self.assertEqual(len(pulls), 1)
+        self.assertIn("--profile", pulls[0])
+        self.assertIn("trivy", pulls[0])
+        self.assertEqual(pulls[0][-1], "mui-trivy")
+        ups = [call for call in calls if "up" in call and "--help" not in call]
+        self.assertEqual(len(ups), 1)
+        self.assertEqual(ups[0][-1], "mui-trivy")
+        self.assertIn("--wait-timeout", ups[0])
+        self.assertEqual(ups[0][ups[0].index("--wait-timeout") + 1], "900")
+        self.assertNotIn("mui-service", ups[0])
+        self.assertNotIn("mui-web", ups[0])
+        self.assertTrue(any("exec" in call and "mui-trivy" in call and call[-1] == "http://127.0.0.1:4954/healthz"
+                            for call in calls))
+        self.assertFalse(any("exec" in call and "mui-web" in call for call in calls))
+
+    def test_trivy_only_works_with_backend_compose_overlay(self):
+        self.config.write_text("SSH_HOST=test-target\nREMOTE_DIR=" + shlex.quote(str(self.remote)) +
+                               '\nCOMPOSE_PROJECT=mui\nCOMPOSE_FILES="compose.yaml compose.backend.yaml"\n')
+        self.initialize()
+        self.log.unlink()
+        self.run_publish("--service", "trivy")
+        ups = [call for call in self.calls() if "up" in call and "--help" not in call]
+        self.assertEqual(len(ups), 1)
+        self.assertEqual(ups[0][-1], "mui-trivy")
+        self.assertTrue(any(arg.endswith("compose.backend.yaml") for arg in ups[0]))
+
+    def test_all_with_trivy_pulls_trivy_and_builds_panel(self):
+        with self.config.open("a") as stream:
+            stream.write("WITH_TRIVY=1\n")
+        self.run_publish("--init-env", str(self.production))
+        calls = self.calls()
+        builds = [call for call in calls if "build" in call]
+        self.assertEqual(builds[-1][-2:], ["mui-service", "mui-web"])
+        self.assertNotIn("mui-trivy", builds[-1])
+        pulls = [call for call in calls if "pull" in call]
+        self.assertEqual(pulls[-1][-1], "mui-trivy")
+        self.assertTrue(any("exec" in call and "mui-trivy" in call and call[-1] == "http://127.0.0.1:4954/healthz"
+                            for call in calls))
+        self.assertTrue(any("exec" in call and "mui-web" in call and call[-1] == "http://127.0.0.1:8086/healthz"
+                            for call in calls))
+
+    def test_frontend_and_backend_never_touch_trivy_even_with_with_trivy_set(self):
+        with self.config.open("a") as stream:
+            stream.write("WITH_TRIVY=1\n")
+        self.initialize()
+        for svc in ("frontend", "backend"):
+            with self.subTest(service=svc):
+                self.log.unlink()
+                self.run_publish("--service", svc)
+                for call in self.calls():
+                    self.assertNotIn("mui-trivy", call)
+                    self.assertNotIn("trivy", call)
+
+    def test_mismatched_trivy_image_refs_abort_before_ssh(self):
+        self.agent_fixture()
+        (self.base / "source/deploy/Mui.Dockerfile").write_text(
+            "COPY --from=aquasec/trivy:0.77.0@sha256:" + ("1" * 64) + " /usr/local/bin/trivy /usr/local/bin/trivy\n"
+        )
+        result = self.run_publish("--init-env", str(self.production), ok=False)
+        self.assertIn("Trivy 镜像引用不一致", result.stderr)
+        self.assertFalse(self.calls())
+
+    def test_unpinned_trivy_image_ref_aborts_before_ssh(self):
+        self.agent_fixture()
+        for bad in ("aquasec/trivy:latest", "aquasec/trivy:0.77.0", "aquasec/trivy:latest@sha256:" + ("0" * 64)):
+            with self.subTest(ref=bad):
+                (self.base / "source/deploy/compose.yaml").write_text(f"services:\n  mui-trivy:\n    image: {bad}\n")
+                (self.base / "source/deploy/Mui.Dockerfile").write_text(f"COPY --from={bad} /usr/local/bin/trivy /usr/local/bin/trivy\n")
+                result = self.run_publish("--init-env", str(self.production), ok=False)
+                self.assertIn("非 latest 版本号与 sha256 摘要", result.stderr)
+                self.assertFalse(self.calls())
 
 
 if __name__ == "__main__":
