@@ -164,7 +164,9 @@ func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 			if serr != nil {
 				recordErr("patch_sim", errors.New(redactURLCredentials(serr.Error())))
 			} else {
-				detailed := parseAPTSimulateDetailed(simOut)
+				trimmedOut, outTrunc := boundPatchSimulateOutput(simOut)
+				pf.SimulateOutputTruncated = outTrunc
+				detailed := parseAPTSimulateDetailed(trimmedOut)
 				simMap = indexParsedSimUpdates(detailed)
 				applyParsedUpdates(pf, extractSimUpdates(detailed))
 			}
@@ -181,7 +183,9 @@ func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 			if serr != nil {
 				recordErr("patch_sim", errors.New(redactURLCredentials(serr.Error())))
 			} else {
-				detailed := parseAPTSimulateDetailed(simOut)
+				trimmedOut, outTrunc := boundPatchSimulateOutput(simOut)
+				pf.SimulateOutputTruncated = outTrunc
+				detailed := parseAPTSimulateDetailed(trimmedOut)
 				simMap = indexParsedSimUpdates(detailed)
 				applyParsedUpdates(pf, extractSimUpdates(detailed))
 			}
@@ -435,7 +439,9 @@ func collectAPKPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 						recordErr("patch_sim", serr)
 					}
 				} else {
-					updates := parseAPKUpgradeSimulate(simOut)
+					trimmedOut, outTrunc := boundPatchSimulateOutput(simOut)
+					pf.SimulateOutputTruncated = outTrunc
+					updates := parseAPKUpgradeSimulate(trimmedOut)
 					simMap = indexAPKSimUpdates(updates)
 					applyParsedUpdates(pf, updates)
 				}
@@ -449,7 +455,9 @@ func collectAPKPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 						recordErr("patch_sim", serr)
 					}
 				} else {
-					updates := parseAPKUpgradeSimulate(simOut)
+					trimmedOut, outTrunc := boundPatchSimulateOutput(simOut)
+					pf.SimulateOutputTruncated = outTrunc
+					updates := parseAPKUpgradeSimulate(trimmedOut)
 					simMap = indexAPKSimUpdates(updates)
 					applyParsedUpdates(pf, updates)
 				}
@@ -714,6 +722,21 @@ func parseAPKUpgradeSimulate(out string) []shared.HealthPackageUpdate {
 		})
 	}
 	return updates
+}
+
+// boundPatchSimulateOutput detects when apt/apk simulation stdout exceeded
+// healthMaxOutputBytes (runFixedCommandEnv retains +1 sentinel byte). When
+// truncated, any partial trailing line past the last newline is dropped so
+// parsers only evaluate complete lines while reporting SimulateOutputTruncated.
+func boundPatchSimulateOutput(out string) (string, bool) {
+	if len(out) <= healthMaxOutputBytes {
+		return out, false
+	}
+	capped := out[:healthMaxOutputBytes]
+	if nl := strings.LastIndexByte(capped, '\n'); nl >= 0 {
+		capped = capped[:nl+1]
+	}
+	return capped, true
 }
 
 // applyParsedUpdates records totals and enforces the 500-package upload cap.

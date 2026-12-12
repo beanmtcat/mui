@@ -699,3 +699,106 @@ func TestCollectPatchFactsSkipIndexRefreshAndSignature(t *testing.T) {
 		}
 	})
 }
+
+func TestPatchSimulateOutputTruncationExactAndOverByOne(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	stateDir := "/var/lib/mui-agent-helper/health"
+	aptLists := filepath.Join(stateDir, "apt-lists")
+	aptCache := filepath.Join(stateDir, "apt-cache")
+	apkCache := filepath.Join(stateDir, "apk-cache")
+	aptSimCmd := fmt.Sprintf("/usr/bin/apt-get -o Dir::State::Lists=%s -o Dir::Cache=%s -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -s dist-upgrade", aptLists, aptCache)
+	apkSimCmd := fmt.Sprintf("/sbin/apk --no-network --cache-dir %s upgrade --simulate", apkCache)
+	fresh := now.Add(-1 * time.Hour)
+
+	runAPT := func(simOut string) *shared.HealthPatchFacts {
+		env := &fakeHealthEnv{
+			stateDir: stateDir,
+			now:      now,
+			bins:     map[string]string{"apt-get": "/usr/bin/apt-get"},
+			files: map[string]string{
+				filepath.Join(stateDir, "apt-index-refreshed-at"): fresh.Format(time.RFC3339) + "\n",
+			},
+			dirs: map[string][]string{
+				aptLists: {"deb.debian.org_InRelease"},
+			},
+			runs: map[string]struct{ out string; err error }{
+				aptSimCmd: {out: simOut},
+			},
+		}
+		facts := shared.HealthFacts{OSFamily: "debian", Errors: map[string]string{}}
+		collectPatchFactsWithOptions(context.Background(), env, &facts, &shared.HealthScanOptions{SkipIndexRefresh: true}, func(k string, err error) {
+			facts.Errors[k] = err.Error()
+		})
+		return facts.Patches
+	}
+
+	secLine := "Inst libssl3 [3.0.13-1] (3.0.15-1~deb12u1 Debian-Security:12/stable-security [amd64])\n"
+
+	// 1. Exact healthMaxOutputBytes (512 KiB) ending in a security update -> NOT truncated, security update detected!
+	padExact := strings.Repeat("#", healthMaxOutputBytes-len(secLine)-1) + "\n"
+	outExact := padExact + secLine
+	if len(outExact) != healthMaxOutputBytes {
+		t.Fatalf("test setup error: len=%d want=%d", len(outExact), healthMaxOutputBytes)
+	}
+	pfExact := runAPT(outExact)
+	if pfExact.SimulateOutputTruncated || pfExact.SecurityUpdates != 1 {
+		t.Fatalf("exact 512 KiB must not be truncated and must detect security update: %+v", pfExact)
+	}
+
+	// 2. Exceeding by 1 byte with security update AFTER cutoff -> SimulateOutputTruncated=true, UpdatesTruncated=false, SecurityUpdates=0.
+	padOver := strings.Repeat("#", healthMaxOutputBytes) + "\n"
+	outOverAfter := padOver + secLine
+	if len(outOverAfter) <= healthMaxOutputBytes {
+		t.Fatalf("test setup error: len=%d", len(outOverAfter))
+	}
+	// Simulate runFixedCommandEnv keeping 512 KiB + 1 byte.
+	pfOverAfter := runAPT(outOverAfter[:healthMaxOutputBytes+1])
+	if !pfOverAfter.SimulateOutputTruncated || pfOverAfter.UpdatesTruncated || pfOverAfter.SecurityUpdates != 0 {
+		t.Fatalf("over-by-1 output with security update after cutoff must flag SimulateOutputTruncated=true: %+v", pfOverAfter)
+	}
+
+	// 3. Exceeding by 1 byte with security update BEFORE cutoff -> SimulateOutputTruncated=true AND SecurityUpdates=1.
+	padTail := strings.Repeat("#", healthMaxOutputBytes-len(secLine)+2) + "\n"
+	outOverBefore := secLine + padTail
+	pfOverBefore := runAPT(outOverBefore[:healthMaxOutputBytes+1])
+	if !pfOverBefore.SimulateOutputTruncated || pfOverBefore.SecurityUpdates != 1 {
+		t.Fatalf("over-by-1 output with security update before cutoff must preserve SecurityUpdates=1 and set SimulateOutputTruncated=true: %+v", pfOverBefore)
+	}
+
+	// 4. Complete output (<= 512 KiB) with 510 upgrades -> SimulateOutputTruncated=false, UpdatesTruncated=true, TotalUpdates=510.
+	var sb strings.Builder
+	for i := 0; i < 510; i++ {
+		fmt.Fprintf(&sb, "Inst pkg-%03d [1.0] (1.1 Debian:12/stable [amd64])\n", i)
+	}
+	if sb.Len() > healthMaxOutputBytes {
+		t.Fatalf("510 short Inst lines unexpectedly exceeded 512 KiB: %d", sb.Len())
+	}
+	pf510 := runAPT(sb.String())
+	if pf510.SimulateOutputTruncated || !pf510.UpdatesTruncated || pf510.TotalUpdates != 510 {
+		t.Fatalf("complete 510-pkg output must set UpdatesTruncated=true and SimulateOutputTruncated=false: %+v", pf510)
+	}
+
+	// 5. APK simulation exceeding 512 KiB -> SimulateOutputTruncated=true.
+	apkOver := "(1/1) Upgrading busybox (1.36.1-r28 -> 1.36.1-r29)\n" + strings.Repeat(" ", healthMaxOutputBytes) + "\n"
+	envAPK := &fakeHealthEnv{
+		stateDir: stateDir,
+		now:      now,
+		bins:     map[string]string{"apk": "/sbin/apk"},
+		files: map[string]string{
+			filepath.Join(stateDir, "apk-index-refreshed-at"): fresh.Format(time.RFC3339) + "\n",
+		},
+		dirs: map[string][]string{
+			apkCache: {"APKINDEX.tar.gz"},
+		},
+		runs: map[string]struct{ out string; err error }{
+			apkSimCmd: {out: apkOver[:healthMaxOutputBytes+1]},
+		},
+	}
+	factsAPK := shared.HealthFacts{OSFamily: "alpine", Errors: map[string]string{}}
+	collectPatchFactsWithOptions(context.Background(), envAPK, &factsAPK, &shared.HealthScanOptions{SkipIndexRefresh: true}, func(k string, err error) {
+		factsAPK.Errors[k] = err.Error()
+	})
+	if !factsAPK.Patches.SimulateOutputTruncated || factsAPK.Patches.SecurityUpdates != 1 {
+		t.Fatalf("APK over-512KiB simulation must flag SimulateOutputTruncated=true and keep parsed count=1: %+v", factsAPK.Patches)
+	}
+}

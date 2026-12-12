@@ -316,11 +316,12 @@ func collectExposureFacts(ctx context.Context, env healthEnv, facts *shared.Heal
 				out = out[:healthMaxOutputBytes]
 				exp.UFWRulesTruncated = true
 			}
-			status, defIn, defOut, defRouted, rules := parseUFWStatusVerbose(out)
+			status, defIn, defOut, defRouted, rules, unparsed := parseUFWStatusVerbose(out)
 			exp.UFWStatus = status
 			exp.UFWDefaultIncoming = defIn
 			exp.UFWDefaultOutgoing = defOut
 			exp.UFWDefaultRouted = defRouted
+			exp.UFWUnparsedRules = unparsed
 			if len(rules) > healthMaxUFWRules {
 				rules = rules[:healthMaxUFWRules]
 				exp.UFWRulesTruncated = true
@@ -712,12 +713,15 @@ func stripSudoersInlineComment(line string) string {
 }
 
 // parseUFWStatusVerbose parses `ufw status verbose` output across Debian,
-// Ubuntu, and Alpine. Each parsed UFW row receives a 1-based RuleNumber matching
-// `ufw status numbered`; expanded multi-port entries share their source RuleNumber.
-func parseUFWStatusVerbose(out string) (status, defIn, defOut, defRouted string, rules []shared.HealthUFWRule) {
+// Ubuntu, and Alpine. Each UFW rule row increments the 1-based RuleNumber
+// matching `ufw status numbered`; expanded multi-port entries share their
+// source RuleNumber. If an unrecognized non-empty table row prevents reliable
+// numbering, subsequent rules omit RuleNumber (0) and unparsedCount is returned.
+func parseUFWStatusVerbose(out string) (status, defIn, defOut, defRouted string, rules []shared.HealthUFWRule, unparsedCount int) {
 	status = "unknown"
 	inTable := false
 	ruleNum := 0
+	numberingReliable := true
 	for _, raw := range strings.Split(out, "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" {
@@ -761,22 +765,59 @@ func parseUFWStatusVerbose(out string) (status, defIn, defOut, defRouted string,
 		if !inTable {
 			continue
 		}
-		parsed := parseUFWVerboseRuleLine(line)
-		if len(parsed) > 0 {
+		parsed, hasAction, affectsInbound := parseUFWVerboseRuleLine(line)
+		if hasAction {
 			ruleNum++
+		} else {
+			// A table row without a recognized UFW action means we cannot be sure
+			// whether UFW counts it in `ufw status numbered`.
+			numberingReliable = false
+			unparsedCount++
+			continue
+		}
+		if affectsInbound {
+			unparsedCount++
+		}
+		if len(parsed) == 0 {
+			continue
+		}
+		if numberingReliable {
 			for i := range parsed {
 				parsed[i].RuleNumber = ruleNum
 			}
-			rules = append(rules, parsed...)
 		}
+		rules = append(rules, parsed...)
 	}
-	return status, defIn, defOut, defRouted, rules
+	return status, defIn, defOut, defRouted, rules, unparsedCount
+}
+
+func parseUFWTargetAddr(tok string) (norm string, isV6 bool, ok bool) {
+	s := strings.TrimSpace(tok)
+	if s == "" {
+		return "", false, false
+	}
+	if ip, err := netip.ParseAddr(s); err == nil {
+		ip = ip.Unmap()
+		return ip.String(), ip.Is6(), true
+	}
+	if pfx, err := netip.ParsePrefix(s); err == nil {
+		masked := pfx.Masked()
+		return masked.String(), masked.Addr().Is6(), true
+	}
+	return "", false, false
 }
 
 // parseUFWVerboseRuleLine parses one rule row from `ufw status verbose`,
-// expanding comma-separated multi-port specs (e.g. "80,443/tcp") into
+// supporting optional destination IP/CIDR prefixes (e.g. "192.0.2.1 5432/tcp")
+// and expanding comma-separated multi-port specs (e.g. "80,443/tcp") into
 // individual HealthUFWRule records.
-func parseUFWVerboseRuleLine(line string) []shared.HealthUFWRule {
+//
+// It returns (parsedRules, hasAction, affectsInbound):
+//   - hasAction is true whenever the row carries a recognized UFW action token
+//     (ALLOW/DENY/REJECT/LIMIT), so callers can keep 1-based UFW numbering aligned.
+//   - affectsInbound is true when a row with no parsed rules may still affect
+//     incoming TCP evaluation (e.g. an unrecognized inbound target syntax).
+func parseUFWVerboseRuleLine(line string) ([]shared.HealthUFWRule, bool, bool) {
 	body := line
 	if i := strings.Index(body, "#"); i >= 0 {
 		body = strings.TrimSpace(body[:i])
@@ -792,7 +833,7 @@ func parseUFWVerboseRuleLine(line string) []shared.HealthUFWRule {
 		}
 	}
 	if actionAt < 1 {
-		return nil
+		return nil, false, true
 	}
 	toTokens := fields[:actionAt]
 	rest := fields[actionAt+1:]
@@ -801,11 +842,12 @@ func parseUFWVerboseRuleLine(line string) []shared.HealthUFWRule {
 		direction = rest[0]
 		rest = rest[1:]
 	}
+	inbound := direction == "" || direction == "IN"
 	v6 := slices.Contains(toTokens, "(v6)") || slices.Contains(rest, "(v6)")
 	toText := strings.Join(toTokens, " ")
 	fromTokens := make([]string, 0, len(rest))
 	for _, tok := range rest {
-		if tok == "(v6)" {
+		if tok == "(v6)" || tok == "(log)" || tok == "(log-all)" {
 			continue
 		}
 		fromTokens = append(fromTokens, tok)
@@ -815,7 +857,7 @@ func parseUFWVerboseRuleLine(line string) []shared.HealthUFWRule {
 		fromText = "Anywhere"
 	}
 
-	// Clean "(v6)" and interface qualifiers ("on eth0") from target port spec,
+	// Clean "(v6)" and interface qualifiers ("on eth0") from target spec,
 	// while keeping `toText` intact so rules bound to "on lo" remain identifiable.
 	specTokens := make([]string, 0, len(toTokens))
 	for i := 0; i < len(toTokens); i++ {
@@ -829,24 +871,41 @@ func parseUFWVerboseRuleLine(line string) []shared.HealthUFWRule {
 		specTokens = append(specTokens, toTokens[i])
 	}
 	if len(specTokens) == 0 {
-		return nil
+		return nil, true, inbound
 	}
-	spec := specTokens[0]
+
+	toAddr := ""
+	if addr, addrV6, isAddr := parseUFWTargetAddr(specTokens[0]); isAddr {
+		toAddr = addr
+		if addrV6 {
+			v6 = true
+		}
+		specTokens = specTokens[1:]
+	}
+
 	base := shared.HealthUFWRule{
 		To:        shared.SanitizeHealthField(toText, 96),
+		ToAddr:    toAddr,
 		Action:    action,
 		Direction: direction,
 		From:      shared.SanitizeHealthField(fromText, 96),
 		V6:        v6,
 	}
 
+	if len(specTokens) == 0 {
+		// Destination IP/CIDR with no port qualifier applies to all ports on that destination.
+		base.AllPorts = true
+		return []shared.HealthUFWRule{base}, true, false
+	}
+
+	spec := specTokens[0]
 	if spec == "Anywhere" {
 		base.AllPorts = true
-		return []shared.HealthUFWRule{base}
+		return []shared.HealthUFWRule{base}, true, false
 	}
 	if spec[0] < '0' || spec[0] > '9' {
 		base.App = shared.SanitizeHealthField(strings.Join(specTokens, " "), 64)
-		return []shared.HealthUFWRule{base}
+		return []shared.HealthUFWRule{base}, true, false
 	}
 
 	// Handle e.g. "22/tcp", "8000:8010/tcp", "80,443/tcp", "3306".
@@ -854,14 +913,20 @@ func parseUFWVerboseRuleLine(line string) []shared.HealthUFWRule {
 	portPart := spec
 	if i := strings.LastIndex(portPart, "/"); i >= 0 {
 		proto := strings.ToLower(portPart[i+1:])
-		if proto != "tcp" && proto != "udp" {
-			return nil
+		switch proto {
+		case "tcp", "udp":
+			protos = []string{proto}
+			portPart = portPart[:i]
+		case "esp", "ah", "gre", "igmp", "ipv6", "icmp", "vrrp":
+			// Non-TCP L3/L4 protocols do not open TCP listeners.
+			return nil, true, false
+		default:
+			return nil, true, inbound
 		}
-		protos = []string{proto}
-		portPart = portPart[:i]
 	}
 
 	var out []shared.HealthUFWRule
+	anyInvalidSeg := false
 	for _, seg := range strings.Split(portPart, ",") {
 		seg = strings.TrimSpace(seg)
 		if seg == "" {
@@ -874,6 +939,7 @@ func parseUFWVerboseRuleLine(line string) []shared.HealthUFWRule {
 		pf, err1 := strconv.Atoi(fromStr)
 		pt, err2 := strconv.Atoi(toStr)
 		if err1 != nil || err2 != nil || pf < 1 || pt < pf || pt > 65535 {
+			anyInvalidSeg = true
 			continue
 		}
 		rule := base
@@ -882,7 +948,10 @@ func parseUFWVerboseRuleLine(line string) []shared.HealthUFWRule {
 		rule.Protos = slices.Clone(protos)
 		out = append(out, rule)
 	}
-	return out
+	if len(out) == 0 || anyInvalidSeg {
+		return out, true, inbound
+	}
+	return out, true, false
 }
 
 func normalizeHealthListenerFamily(rawProto, addr string) (family, proto, normAddr string) {

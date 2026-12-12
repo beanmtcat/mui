@@ -301,7 +301,10 @@ func TestForgedUsernameSanitization(t *testing.T) {
 
 func TestParseUFWStatusVerboseAcrossDistros(t *testing.T) {
 	t.Run("Debian 12 active deny", func(t *testing.T) {
-		status, defIn, defOut, defRouted, rules := parseUFWStatusVerbose(sampleDebian12UFW)
+		status, defIn, defOut, defRouted, rules, unparsed := parseUFWStatusVerbose(sampleDebian12UFW)
+		if unparsed != 0 {
+			t.Fatalf("unexpected unparsed count: %d", unparsed)
+		}
 		if status != "active" || defIn != "deny" || defOut != "allow" || defRouted != "disabled" {
 			t.Fatalf("got status=%q in=%q out=%q routed=%q", status, defIn, defOut, defRouted)
 		}
@@ -317,7 +320,10 @@ func TestParseUFWStatusVerboseAcrossDistros(t *testing.T) {
 	})
 
 	t.Run("Ubuntu 24.04 multiport range deny out lo", func(t *testing.T) {
-		status, defIn, _, _, rules := parseUFWStatusVerbose(sampleUbuntu2404UFW)
+		status, defIn, _, _, rules, unparsed := parseUFWStatusVerbose(sampleUbuntu2404UFW)
+		if unparsed != 0 {
+			t.Fatalf("unexpected unparsed count: %d", unparsed)
+		}
 		if status != "active" || defIn != "allow" {
 			t.Fatalf("got status=%q defIn=%q", status, defIn)
 		}
@@ -346,7 +352,7 @@ func TestParseUFWStatusVerboseAcrossDistros(t *testing.T) {
 	})
 
 	t.Run("Alpine 3.22 inactive", func(t *testing.T) {
-		status, defIn, _, _, rules := parseUFWStatusVerbose(sampleAlpine322UFWInactive)
+		status, defIn, _, _, rules, _ := parseUFWStatusVerbose(sampleAlpine322UFWInactive)
 		if status != "inactive" || defIn != "" || len(rules) != 0 {
 			t.Fatalf("unexpected inactive parse: status=%q defIn=%q rules=%d", status, defIn, len(rules))
 		}
@@ -1028,7 +1034,10 @@ func TestSingleFileSudoers101RulesAndByteLimitsSetTruncationFlags(t *testing.T) 
 
 func TestUFWStatusVerbosePreservesSourceRuleNumbers(t *testing.T) {
 	// sampleUbuntu2404UFW has 6 source rows, with row 2 ("80,443/tcp") expanding into 2 structs.
-	_, _, _, _, rules := parseUFWStatusVerbose(sampleUbuntu2404UFW)
+	_, _, _, _, rules, unparsed := parseUFWStatusVerbose(sampleUbuntu2404UFW)
+	if unparsed != 0 {
+		t.Fatalf("unexpected unparsed count: %d", unparsed)
+	}
 	wantNums := []int{1, 2, 2, 3, 4, 5, 6}
 	if len(rules) != len(wantNums) {
 		t.Fatalf("expected %d rules, got %d", len(wantNums), len(rules))
@@ -1069,6 +1078,80 @@ func TestSSHKeyRootFallbackFlagAndLegacyAPTCleanupError(t *testing.T) {
 	err := prepareIsolatedAPTDirs(env2, "/tmp/fake-state", "/tmp/fake-state/apt-lists", "/tmp/fake-state/apt-cache")
 	if err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Fatalf("expected sanitized permission denied error from prepareIsolatedAPTDirs, got %v", err)
+	}
+}
+
+func TestUFWDestinationAddrAndUnparsedRows(t *testing.T) {
+	// 1. Destination IPv4 address + port followed by plain port preserves BOTH rules and accurate 1, 2 numbering.
+	sampleDest := `Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), disabled (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+192.0.2.1 5432/tcp         ALLOW IN    Anywhere
+80/tcp                     ALLOW IN    Anywhere
+2001:db8::1 5432/tcp       ALLOW IN    Anywhere (v6)
+192.0.2.0/24               ALLOW IN    Anywhere
+2001:db8::2 3306/tcp       ALLOW IN    Anywhere
+`
+	_, _, _, _, rules, unparsed := parseUFWStatusVerbose(sampleDest)
+	if unparsed != 0 {
+		t.Fatalf("expected 0 unparsed rules, got %d (rules=%+v)", unparsed, rules)
+	}
+	if len(rules) != 5 {
+		t.Fatalf("expected 5 parsed rules, got %d: %+v", len(rules), rules)
+	}
+	if rules[0].RuleNumber != 1 || rules[0].ToAddr != "192.0.2.1" || rules[0].PortFrom != 5432 || rules[0].PortTo != 5432 || rules[0].V6 {
+		t.Fatalf("rule[0] unexpected: %+v", rules[0])
+	}
+	if rules[1].RuleNumber != 2 || rules[1].ToAddr != "" || rules[1].PortFrom != 80 {
+		t.Fatalf("rule[1] unexpected: %+v", rules[1])
+	}
+	if rules[2].RuleNumber != 3 || rules[2].ToAddr != "2001:db8::1" || rules[2].PortFrom != 5432 || !rules[2].V6 {
+		t.Fatalf("rule[2] unexpected: %+v", rules[2])
+	}
+	if rules[3].RuleNumber != 4 || rules[3].ToAddr != "192.0.2.0/24" || !rules[3].AllPorts || rules[3].V6 {
+		t.Fatalf("rule[3] CIDR all-ports unexpected: %+v", rules[3])
+	}
+	// IPv6 destination without "(v6)" suffix must still be marked V6=true.
+	if rules[4].RuleNumber != 5 || rules[4].ToAddr != "2001:db8::2" || rules[4].PortFrom != 3306 || !rules[4].V6 {
+		t.Fatalf("rule[4] IPv6 dest without (v6) suffix unexpected: %+v", rules[4])
+	}
+
+	// 2. Leading unrecognized inbound action row (invalid port/proto) increments unparsed AND keeps row 2 numbered 2 (not 1!).
+	sampleUnparsedAction := `Status: active
+Default: deny (incoming)
+
+To                         Action      From
+--                         ------      ----
+5432/unknownproto          ALLOW IN    Anywhere
+80/tcp                     ALLOW IN    Anywhere                   (log)
+`
+	_, _, _, _, rules2, unparsed2 := parseUFWStatusVerbose(sampleUnparsedAction)
+	if unparsed2 != 1 {
+		t.Fatalf("expected unparsed=1 for unrecognized inbound proto, got %d", unparsed2)
+	}
+	if len(rules2) != 1 || rules2[0].RuleNumber != 2 || rules2[0].PortFrom != 80 || rules2[0].From != "Anywhere" {
+		t.Fatalf("expected second rule to preserve RuleNumber=2 and strip (log), got %+v", rules2)
+	}
+
+	// 3. Leading non-action unrecognized line makes rule numbering unreliable -> RuleNumber omitted (0) + unparsed incremented.
+	sampleNonAction := `Status: active
+Default: deny (incoming)
+
+To                         Action      From
+--                         ------      ----
+unrecognized malformed rule row without known verb
+80/tcp                     ALLOW IN    Anywhere
+`
+	_, _, _, _, rules3, unparsed3 := parseUFWStatusVerbose(sampleNonAction)
+	if unparsed3 != 1 {
+		t.Fatalf("expected unparsed=1 for malformed non-action row, got %d", unparsed3)
+	}
+	if len(rules3) != 1 || rules3[0].RuleNumber != 0 || rules3[0].PortFrom != 80 {
+		t.Fatalf("expected unreliable RuleNumber=0 after non-action row, got %+v", rules3)
 	}
 }
 

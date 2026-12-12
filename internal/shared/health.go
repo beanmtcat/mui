@@ -219,8 +219,9 @@ type HealthPatchFacts struct {
 	IndexRefreshAttempted bool                  `json:"indexRefreshAttempted,omitempty"`
 	IndexRefreshDisabled  bool                  `json:"indexRefreshDisabled,omitempty"`
 	IndexRefreshError     string                `json:"indexRefreshError,omitempty"`
-	Simulated             bool                  `json:"simulated,omitempty"`
-	TotalUpdates          int                   `json:"totalUpdates,omitempty"`
+	Simulated               bool                  `json:"simulated,omitempty"`
+	SimulateOutputTruncated bool                  `json:"simulateOutputTruncated,omitempty"`
+	TotalUpdates            int                   `json:"totalUpdates,omitempty"`
 	SecurityUpdates       int                   `json:"securityUpdates,omitempty"`
 	UpdatesTruncated      bool                  `json:"updatesTruncated,omitempty"`
 	Updates               []HealthPackageUpdate `json:"updates,omitempty"`
@@ -257,7 +258,8 @@ type HealthAccountFacts struct {
 type HealthUFWRule struct {
 	RuleNumber int      `json:"ruleNumber,omitempty"`
 	To         string   `json:"to"`
-	Action    string   `json:"action"`              // ALLOW | DENY | REJECT | LIMIT
+	ToAddr     string   `json:"toAddr,omitempty"`
+	Action     string   `json:"action"`              // ALLOW | DENY | REJECT | LIMIT
 	Direction string   `json:"direction,omitempty"` // IN | OUT | FWD
 	From      string   `json:"from"`
 	V6        bool     `json:"v6,omitempty"`
@@ -277,6 +279,7 @@ type HealthExposureFacts struct {
 	UFWDefaultRouted   string          `json:"ufwDefaultRouted,omitempty"`
 	UFWRules           []HealthUFWRule `json:"ufwRules,omitempty"`
 	UFWRulesTruncated  bool            `json:"ufwRulesTruncated,omitempty"`
+	UFWUnparsedRules   int             `json:"ufwUnparsedRules,omitempty"`
 	ListenersChecked   bool            `json:"listenersChecked"`
 	Listeners          []IDSListenPort `json:"listeners,omitempty"`
 	ListenersTruncated bool            `json:"listenersTruncated,omitempty"`
