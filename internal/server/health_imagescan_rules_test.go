@@ -515,3 +515,177 @@ func TestHealthSettingsDockerHubCredsEncryptionAuditAndHostScoping(t *testing.T)
 		t.Fatalf("expected cleared dockerHub status, got %+v", clearResp.DockerHub)
 	}
 }
+
+func TestContainerPubliclyExposed_HostNetworkAndBridge(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	// Use a deterministic version snapshot where PostgreSQL 16 is active and latest is 16.9,
+	// so postgres:16.4 reliably triggers app.patch_behind without depending on current date.
+	vSnap := buildVersionDataSnapshot(nil, builtinVersionDataFile{
+		GeneratedAt: "2026-12-01",
+		Products: map[string]productVersionData{
+			"postgresql": {
+				Product: "postgresql",
+				Cycles: []versionCycle{
+					{Cycle: "16", Latest: "16.9", EOLDate: "2028-11-09"},
+				},
+			},
+		},
+	})
+
+	baseEvalCtx := healthEvalContext{
+		Now:              now,
+		TrivyConfigured:  true,
+		ImageScanEnabled: true,
+		VersionData:      vSnap,
+		ImageScans: map[imageScanKey]storedImageScan{
+			{Digest: testDigestA, Platform: "linux/amd64"}: {
+				Digest: testDigestA, Platform: "linux/amd64", Status: shared.ImageScanStatusDone, FinishedAt: now,
+				Result: &shared.HealthImageScanResult{CriticalFixable: 1, Total: 1, JavaDBSkipped: true},
+			},
+		},
+	}
+
+	makeHostContainer := func(networkMode string) shared.HealthDockerContainer {
+		return shared.HealthDockerContainer{
+			ID:          "abcdef1234567890",
+			Name:        "pg",
+			Image:       "postgres:16.4",
+			RepoDigests: []string{"postgres@" + testDigestA},
+			ImageOS:     "linux",
+			ImageArch:   "amd64",
+			NetworkMode: networkMode,
+		}
+	}
+
+	// 1. host network container + container-owned 0.0.0.0 / :: listener -> exposed!
+	//    image.vuln -> high, app.patch_behind -> medium, host-network note present, NO Docker-UFW-bypass note.
+	for _, addr := range []string{"0.0.0.0", "::"} {
+		t.Run("host_network_nonloopback_"+addr, func(t *testing.T) {
+			c := makeHostContainer("host")
+			facts := shared.HealthFacts{
+				Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: []shared.HealthDockerContainer{c}},
+				Exposure: &shared.HealthExposureFacts{
+					ListenersChecked: true,
+					Listeners:        []shared.IDSListenPort{{Proto: "tcp", Address: addr, Port: 5432, Process: "postgres", PID: 100}},
+				},
+				Apps: &shared.HealthAppsFacts{
+					ListenersChecked: true,
+					Listeners:        []shared.HealthListenerProcess{{Process: "postgres", Ports: []int{5432}, Owner: shared.ListenerOwnerContainer}},
+				},
+			}
+			if !containerPubliclyExposed(c, facts) {
+				t.Fatalf("expected host-network container with %s listener to be exposed", addr)
+			}
+			iv := evalImageVuln(facts, baseEvalCtx)
+			if iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityHigh {
+				t.Fatalf("image.vuln want fail/high, got %s/%s", iv.Status, iv.Severity)
+			}
+			if !strings.Contains(iv.Actual, "宿主机网络容器，按非回环监听保守判定为对外开放") || strings.Contains(iv.Actual, "绕过 UFW") {
+				t.Fatalf("image.vuln unexpected Actual: %q", iv.Actual)
+			}
+			pb := evalAppPatchBehind(facts, baseEvalCtx)
+			if pb.Status != shared.HealthStatusFail || pb.Severity != shared.HealthSeverityMedium {
+				t.Fatalf("app.patch_behind want fail/medium, got %s/%s", pb.Status, pb.Severity)
+			}
+			if !strings.Contains(pb.Actual, "宿主机网络容器，按非回环监听保守判定为对外开放") || strings.Contains(pb.Actual, "绕过 UFW") {
+				t.Fatalf("app.patch_behind unexpected Actual: %q", pb.Actual)
+			}
+		})
+	}
+
+	// 2. host network container listening ONLY on 127.0.0.1 -> NOT exposed!
+	//    (covers both real-Agent case where non-loopback Apps.Listeners has no container listener,
+	//     and synthetic case where Exposure.Listeners lists 127.0.0.1).
+	t.Run("host_network_loopback_only", func(t *testing.T) {
+		c := makeHostContainer("host")
+		for _, tc := range []struct {
+			name  string
+			facts shared.HealthFacts
+		}{
+			{
+				name: "no_nonloopback_container_listeners",
+				facts: shared.HealthFacts{
+					Docker:   &shared.HealthDockerFacts{DockerPresent: true, Containers: []shared.HealthDockerContainer{c}},
+					Exposure: &shared.HealthExposureFacts{ListenersChecked: true, Listeners: []shared.IDSListenPort{{Proto: "tcp", Address: "0.0.0.0", Port: 22, Process: "sshd"}}},
+					Apps:     &shared.HealthAppsFacts{ListenersChecked: true, Listeners: []shared.HealthListenerProcess{{Process: "sshd", Ports: []int{22}, Owner: shared.ListenerOwnerPackage}}},
+				},
+			},
+			{
+				name: "explicit_loopback_listener_only",
+				facts: shared.HealthFacts{
+					Docker:   &shared.HealthDockerFacts{DockerPresent: true, Containers: []shared.HealthDockerContainer{c}},
+					Exposure: &shared.HealthExposureFacts{ListenersChecked: true, Listeners: []shared.IDSListenPort{{Proto: "tcp", Address: "127.0.0.1", Port: 5432, Process: "postgres"}}},
+					Apps:     &shared.HealthAppsFacts{ListenersChecked: true, Listeners: []shared.HealthListenerProcess{{Process: "postgres", Ports: []int{5432}, Owner: shared.ListenerOwnerContainer}}},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if containerPubliclyExposed(c, tc.facts) {
+					t.Fatalf("expected loopback-only host-network container NOT exposed")
+				}
+				iv := evalImageVuln(tc.facts, baseEvalCtx)
+				if iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityMedium {
+					t.Fatalf("image.vuln want fail/medium, got %s/%s", iv.Status, iv.Severity)
+				}
+				pb := evalAppPatchBehind(tc.facts, baseEvalCtx)
+				if pb.Status != shared.HealthStatusFail || pb.Severity != shared.HealthSeverityLow {
+					t.Fatalf("app.patch_behind want fail/low, got %s/%s", pb.Status, pb.Severity)
+				}
+			})
+		}
+	})
+
+	// 3. Listener collection truncated (or failed) -> host-network container conservatively exposed!
+	t.Run("host_network_listeners_truncated", func(t *testing.T) {
+		c := makeHostContainer("host")
+		facts := shared.HealthFacts{
+			Docker:   &shared.HealthDockerFacts{DockerPresent: true, Containers: []shared.HealthDockerContainer{c}},
+			Exposure: &shared.HealthExposureFacts{ListenersChecked: true, ListenersTruncated: true},
+			Apps:     &shared.HealthAppsFacts{ListenersChecked: true},
+		}
+		if !containerPubliclyExposed(c, facts) {
+			t.Fatalf("expected truncated listeners to conservatively mark host-network container exposed")
+		}
+		iv := evalImageVuln(facts, baseEvalCtx)
+		if iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityHigh {
+			t.Fatalf("image.vuln truncated want fail/high, got %s/%s", iv.Status, iv.Severity)
+		}
+		if !strings.Contains(iv.Actual, "截断") || strings.Contains(iv.Actual, "绕过 UFW") {
+			t.Fatalf("image.vuln truncated unexpected Actual: %q", iv.Actual)
+		}
+		pb := evalAppPatchBehind(facts, baseEvalCtx)
+		if pb.Status != shared.HealthStatusFail || pb.Severity != shared.HealthSeverityMedium {
+			t.Fatalf("app.patch_behind truncated want fail/medium, got %s/%s", pb.Status, pb.Severity)
+		}
+		if !strings.Contains(pb.Actual, "截断") || strings.Contains(pb.Actual, "绕过 UFW") {
+			t.Fatalf("app.patch_behind truncated unexpected Actual: %q", pb.Actual)
+		}
+	})
+
+	// 4. bridge mode without published ports -> NOT exposed even if another container listens on 0.0.0.0!
+	t.Run("bridge_without_published_ports", func(t *testing.T) {
+		c := makeHostContainer("bridge")
+		facts := shared.HealthFacts{
+			Docker: &shared.HealthDockerFacts{DockerPresent: true, Containers: []shared.HealthDockerContainer{c}},
+			Exposure: &shared.HealthExposureFacts{
+				ListenersChecked: true,
+				Listeners:        []shared.IDSListenPort{{Proto: "tcp", Address: "0.0.0.0", Port: 5432, Process: "postgres"}},
+			},
+			Apps: &shared.HealthAppsFacts{
+				ListenersChecked: true,
+				Listeners:        []shared.HealthListenerProcess{{Process: "postgres", Ports: []int{5432}, Owner: shared.ListenerOwnerContainer}},
+			},
+		}
+		if containerPubliclyExposed(c, facts) {
+			t.Fatalf("bridge container without published ports must NOT be exposed")
+		}
+		iv := evalImageVuln(facts, baseEvalCtx)
+		if iv.Status != shared.HealthStatusFail || iv.Severity != shared.HealthSeverityMedium {
+			t.Fatalf("image.vuln bridge want fail/medium, got %s/%s", iv.Status, iv.Severity)
+		}
+		pb := evalAppPatchBehind(facts, baseEvalCtx)
+		if pb.Status != shared.HealthStatusFail || pb.Severity != shared.HealthSeverityLow {
+			t.Fatalf("app.patch_behind bridge want fail/low, got %s/%s", pb.Status, pb.Severity)
+		}
+	})
+}

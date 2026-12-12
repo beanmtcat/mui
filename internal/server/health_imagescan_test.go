@@ -143,7 +143,7 @@ func TestResolveContainerImageTarget(t *testing.T) {
 		ImageOS:      "",
 		ImageArch:    "arm64",
 		ImageVariant: "v8",
-	})
+	}, shared.HealthFacts{})
 	if !tgt.Supported || tgt.ImageRef != "ghcr.io/org/app@"+testDigestA || tgt.Platform != "linux/arm64/v8" || tgt.RegistryHost != "ghcr.io" {
 		t.Fatalf("unexpected resolved target: %+v", tgt)
 	}
@@ -154,7 +154,7 @@ func TestResolveContainerImageTarget(t *testing.T) {
 		Image:     "my-local-app:dev",
 		ImageOS:   "linux",
 		ImageArch: "amd64",
-	})
+	}, shared.HealthFacts{})
 	if local.Supported || !strings.Contains(local.Reason, "RepoDigests") {
 		t.Fatalf("expected unsupported local image, got %+v", local)
 	}
@@ -166,7 +166,7 @@ func TestResolveContainerImageTarget(t *testing.T) {
 		RepoDigests: []string{"registry.corp.example/app@" + testDigestA},
 		ImageOS:     "linux",
 		ImageArch:   "amd64",
-	})
+	}, shared.HealthFacts{})
 	if priv.Supported || !strings.Contains(priv.Reason, "镜像仓库不在可扫描范围内（registry.corp.example）") {
 		t.Fatalf("expected allowlist rejection, got %+v", priv)
 	}

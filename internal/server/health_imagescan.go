@@ -66,6 +66,7 @@ type resolvedContainerImageTarget struct {
 	ContainerName string
 	Image         string
 	Exposed       bool
+	Exposure      containerExposureInfo
 	Supported     bool
 	Reason        string // populated when !Supported
 	RegistryHost  string // canonical host when Supported
@@ -360,15 +361,17 @@ func normalizeContainerPlatform(imageOS, imageArch, imageVariant string) (string
 
 // resolveContainerImageTarget turns one Agent-reported Docker container into a
 // strictly validated scan target (or an unsupported target with a clear reason).
-func resolveContainerImageTarget(c shared.HealthDockerContainer) resolvedContainerImageTarget {
+func resolveContainerImageTarget(c shared.HealthDockerContainer, facts shared.HealthFacts) resolvedContainerImageTarget {
 	name := strings.TrimSpace(c.Name)
 	if name == "" {
 		name = strings.TrimSpace(c.ID)
 	}
+	exp := evaluateContainerExposure(c, facts)
 	out := resolvedContainerImageTarget{
 		ContainerName: shared.SanitizeHealthField(name, 128),
 		Image:         shared.SanitizeHealthField(c.Image, 256),
-		Exposed:       containerHasNonLoopbackPort(c),
+		Exposed:       exp.Exposed,
+		Exposure:      exp,
 	}
 
 	platform, platErr := normalizeContainerPlatform(c.ImageOS, c.ImageArch, c.ImageVariant)

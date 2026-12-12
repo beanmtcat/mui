@@ -246,13 +246,128 @@ func identifyContainerVersionProduct(c shared.HealthDockerContainer) (product, d
 	return product, displayName, "", false
 }
 
-func containerHasNonLoopbackPort(c shared.HealthDockerContainer) bool {
+type containerExposureKind int
+
+const (
+	containerExposureNone containerExposureKind = iota
+	containerExposurePublishedPort
+	containerExposureHostNetworkListener
+	containerExposureHostNetworkIncomplete
+)
+
+type containerExposureInfo struct {
+	Exposed bool
+	Kind    containerExposureKind
+	Note    string
+}
+
+// evaluateContainerExposure is the single source of truth used by image.vuln,
+// app.patch_behind, and app.eol to determine whether a Docker container is
+// publicly exposed and why:
+//  1. Published non-loopback host ports (Docker iptables port forwarding).
+//  2. network_mode == "host": inspects B2-1 non-loopback listener ownership
+//     (facts.Exposure.Listeners + facts.Apps.Listeners with Owner=="container").
+//     Because Agent 0.6.37/0.6.38 records Owner=="container" without a per-
+//     container ID, any non-loopback container listener — or listener collection
+//     failure/truncation — is conservatively treated as exposed with an explicit
+//     note rather than the Docker-port-bypass-UFW warning.
+//  3. All other modes without non-loopback published ports: not exposed.
+func evaluateContainerExposure(c shared.HealthDockerContainer, facts shared.HealthFacts) containerExposureInfo {
 	for _, p := range c.Ports {
 		if p.HostPort > 0 && !isLoopbackListenAddr(p.HostIP) {
-			return true
+			return containerExposureInfo{
+				Exposed: true,
+				Kind:    containerExposurePublishedPort,
+			}
 		}
 	}
-	return false
+	if !strings.EqualFold(strings.TrimSpace(c.NetworkMode), "host") {
+		return containerExposureInfo{}
+	}
+
+	if facts.Errors["listeners"] != "" ||
+		facts.Exposure == nil || !facts.Exposure.ListenersChecked ||
+		facts.Apps == nil || !facts.Apps.ListenersChecked {
+		return containerExposureInfo{
+			Exposed: true,
+			Kind:    containerExposureHostNetworkIncomplete,
+			Note:    "宿主机网络容器，监听端口采集失败，保守判定为对外开放",
+		}
+	}
+	if facts.Exposure.ListenersTruncated || facts.Apps.ListenersTruncated {
+		return containerExposureInfo{
+			Exposed: true,
+			Kind:    containerExposureHostNetworkIncomplete,
+			Note:    "宿主机网络容器，监听端口列表被截断，保守判定为对外开放",
+		}
+	}
+
+	// Build port -> address-loopback lookup from facts.Exposure.Listeners when present.
+	anyPortInExposure := make(map[int]bool, len(facts.Exposure.Listeners))
+	nonLoopbackPort := make(map[int]bool, len(facts.Exposure.Listeners))
+	for _, l := range facts.Exposure.Listeners {
+		if l.Port <= 0 {
+			continue
+		}
+		anyPortInExposure[l.Port] = true
+		if !isLoopbackListenAddr(l.Address) {
+			nonLoopbackPort[l.Port] = true
+		}
+	}
+
+	for _, lp := range facts.Apps.Listeners {
+		if lp.Owner != shared.ListenerOwnerContainer {
+			continue
+		}
+		if len(lp.Ports) == 0 {
+			// Agent 0.6.37/0.6.38 only places non-loopback listeners in Apps.Listeners.
+			return containerExposureInfo{
+				Exposed: true,
+				Kind:    containerExposureHostNetworkListener,
+				Note:    "宿主机网络容器，按非回环监听保守判定为对外开放",
+			}
+		}
+		for _, port := range lp.Ports {
+			if nonLoopbackPort[port] || !anyPortInExposure[port] {
+				return containerExposureInfo{
+					Exposed: true,
+					Kind:    containerExposureHostNetworkListener,
+					Note:    "宿主机网络容器，按非回环监听保守判定为对外开放",
+				}
+			}
+		}
+	}
+	return containerExposureInfo{}
+}
+
+func containerPubliclyExposed(c shared.HealthDockerContainer, facts shared.HealthFacts) bool {
+	return evaluateContainerExposure(c, facts).Exposed
+}
+
+func appendExposureNotes(actual string, hasPublishedPort bool, hostNotes []string) string {
+	if hasPublishedPort {
+		actual += "。注意：Docker 发布的非回环端口直接写入 iptables，会绕过 UFW 规则，视为对公网开放"
+	}
+	seen := make(map[string]bool, len(hostNotes))
+	for _, note := range hostNotes {
+		if note == "" || seen[note] {
+			continue
+		}
+		seen[note] = true
+		actual += "。" + note
+	}
+	return actual
+}
+
+func containerExposureInlineTag(exp containerExposureInfo) string {
+	switch exp.Kind {
+	case containerExposurePublishedPort:
+		return "，对外发布端口"
+	case containerExposureHostNetworkListener, containerExposureHostNetworkIncomplete:
+		return "，宿主机网络对外开放"
+	default:
+		return ""
+	}
 }
 
 type appVersionTarget struct {
@@ -263,6 +378,7 @@ type appVersionTarget struct {
 	Version       string
 	FromImageTag  bool
 	Exposed       bool
+	Exposure      containerExposureInfo
 }
 
 func collectAppVersionTargets(facts shared.HealthFacts) []appVersionTarget {
@@ -288,6 +404,7 @@ func collectAppVersionTargets(facts shared.HealthFacts) []appVersionTarget {
 		if name == "" {
 			name = c.ID
 		}
+		exp := evaluateContainerExposure(c, facts)
 		targets = append(targets, appVersionTarget{
 			Product:       prod,
 			DisplayName:   disp,
@@ -295,7 +412,8 @@ func collectAppVersionTargets(facts shared.HealthFacts) []appVersionTarget {
 			ContainerName: name,
 			Version:       ver,
 			FromImageTag:  fromTag,
-			Exposed:       containerHasNonLoopbackPort(c),
+			Exposed:       exp.Exposed,
+			Exposure:      exp,
 		})
 	}
 	return targets
@@ -387,22 +505,22 @@ func evalAppEOL(facts shared.HealthFacts, ctx healthEvalContext) shared.HealthCh
 			res.Summary = fmt.Sprintf("发现 %d 个已停止维护的软件版本", len(eolFindings))
 		}
 		details := make([]string, 0, len(eolFindings))
+		anyPublishedPort := false
+		var hostNotes []string
 		for _, f := range eolFindings {
 			eolDesc := "已停止维护"
 			if f.eolDate != "" {
 				eolDesc = "停止维护日期 " + f.eolDate
 			}
-			expTag := ""
-			if f.target.Exposed {
-				expTag = "，对外发布端口"
+			expTag := containerExposureInlineTag(f.target.Exposure)
+			if f.target.Exposure.Kind == containerExposurePublishedPort {
+				anyPublishedPort = true
+			} else if f.target.Exposure.Note != "" {
+				hostNotes = append(hostNotes, f.target.Exposure.Note)
 			}
 			details = append(details, fmt.Sprintf("%s（%s，当前 %s，大版本 %s，%s%s）", f.target.DisplayName, f.target.SourceLabel, f.target.Version, f.cycle.Cycle, eolDesc, expTag))
 		}
-		actual := strings.Join(details, "；")
-		if anyExposed {
-			actual += "。注意：Docker 发布的非回环端口直接写入 iptables，会绕过 UFW 规则，视为对公网开放"
-		}
-		res.Actual = actual
+		res.Actual = appendExposureNotes(strings.Join(details, "；"), anyPublishedPort, hostNotes)
 		res.Risk = "已停止维护的大版本不再获得上游安全补丁，新披露的高危漏洞将长期存在风险；对外暴露的容器端口还会绕过 UFW 直接面向公网。"
 
 		first := eolFindings[0]
@@ -525,18 +643,18 @@ func evalAppPatchBehind(facts shared.HealthFacts, ctx healthEvalContext) shared.
 			res.Summary = fmt.Sprintf("发现 %d 个软件版本落后于同大版本最新版本", len(behind))
 		}
 		details := make([]string, 0, len(behind))
+		anyPublishedPort := false
+		var hostNotes []string
 		for _, f := range behind {
-			expTag := ""
-			if f.target.Exposed {
-				expTag = "，对外发布端口"
+			expTag := containerExposureInlineTag(f.target.Exposure)
+			if f.target.Exposure.Kind == containerExposurePublishedPort {
+				anyPublishedPort = true
+			} else if f.target.Exposure.Note != "" {
+				hostNotes = append(hostNotes, f.target.Exposure.Note)
 			}
 			details = append(details, fmt.Sprintf("%s（%s%s）：%s → %s", f.target.DisplayName, f.target.SourceLabel, expTag, f.target.Version, f.cycle.Latest))
 		}
-		actual := strings.Join(details, "；")
-		if anyExposed {
-			actual += "。注意：Docker 发布的非回环端口直接写入 iptables，会绕过 UFW 规则，视为对公网开放"
-		}
-		res.Actual = actual
+		res.Actual = appendExposureNotes(strings.Join(details, "；"), anyPublishedPort, hostNotes)
 		res.Risk = "同一大版本内的小版本更新通常包含安全修复与缺陷修补；容器和上游二进制不会获得发行版回移补丁，长期停留在旧小版本会暴露已知漏洞。"
 
 		first := behind[0]

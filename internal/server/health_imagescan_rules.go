@@ -28,7 +28,7 @@ func collectImageScanKeysForFacts(facts shared.HealthFacts) []imageScanKey {
 	keys := make([]imageScanKey, 0, len(facts.Docker.Containers))
 	seen := make(map[imageScanKey]bool, len(facts.Docker.Containers))
 	for _, c := range facts.Docker.Containers {
-		t := resolveContainerImageTarget(c)
+		t := resolveContainerImageTarget(c, facts)
 		if !t.Supported {
 			continue
 		}
@@ -50,7 +50,7 @@ func resolveServerImageContainerScans(facts shared.HealthFacts, ctx healthEvalCo
 	pendingKeys := make(map[imageScanKey]bool)
 
 	for _, c := range facts.Docker.Containers {
-		t := resolveContainerImageTarget(c)
+		t := resolveContainerImageTarget(c, facts)
 		view := shared.HealthImageContainerScan{
 			ContainerName: t.ContainerName,
 			Image:         t.Image,
@@ -228,10 +228,7 @@ func formatContainerVulnSummaryLine(it evaluatedContainerImage) string {
 	if r == nil {
 		return ""
 	}
-	expTag := ""
-	if it.View.Exposed {
-		expTag = "，对外发布端口"
-	}
+	expTag := containerExposureInlineTag(it.Target.Exposure)
 	return fmt.Sprintf("%s（%s%s）：有修复版本 严重 %d / 高危 %d，无修复版本 严重 %d / 高危 %d，中危 %d / 低危 %d",
 		it.View.ContainerName, it.View.Image, expTag,
 		r.CriticalFixable, r.HighFixable,
@@ -261,6 +258,8 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 	anyCritPublic := false
 	anyCritPrivate := false
 	anyHighFixable := false
+	anyCritPublishedPort := false
+	var critHostNotes []string
 
 	for _, it := range items {
 		if it.Pending {
@@ -276,6 +275,11 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 		if r.CriticalFixable > 0 {
 			if it.View.Exposed {
 				anyCritPublic = true
+				if it.Target.Exposure.Kind == containerExposurePublishedPort {
+					anyCritPublishedPort = true
+				} else if it.Target.Exposure.Note != "" {
+					critHostNotes = append(critHostNotes, it.Target.Exposure.Note)
+				}
 			} else {
 				anyCritPrivate = true
 			}
@@ -305,11 +309,7 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 		if len(pendingNames) > 0 {
 			actualParts = append(actualParts, fmt.Sprintf("扫描中：%s", strings.Join(pendingNames, "、")))
 		}
-		actual := strings.Join(actualParts, "；")
-		if anyCritPublic {
-			actual += "。注意：Docker 发布的非回环端口直接写入 iptables，会绕过 UFW 规则，视为对公网开放"
-		}
-		res.Actual = actual
+		res.Actual = appendExposureNotes(strings.Join(actualParts, "；"), anyCritPublishedPort, critHostNotes)
 		res.Risk = "容器镜像内的系统包或应用依赖存在已知且已有修复版本的严重或高危漏洞，及时重建升级镜像可消除此类已知风险。"
 		res.Remediation = buildImageVulnRemediation(vulnItems, effectiveVersionSnapshot(ctx))
 		return res
@@ -417,7 +417,7 @@ func (a *App) enqueueServerContainerImageScans(containers []shared.HealthDockerC
 	seenSupported := make(map[imageScanKey]bool)
 	seenUnsupported := make(map[imageScanKey]bool)
 	for _, c := range containers {
-		t := resolveContainerImageTarget(c)
+		t := resolveContainerImageTarget(c, shared.HealthFacts{})
 		if !t.Supported {
 			dk, pk := unsupportedScanStorageKey(t)
 			uk := imageScanKey{Digest: dk, Platform: pk}
@@ -480,7 +480,7 @@ func (a *App) reconcileImageScanWriteback(digest, platform string) {
 			continue
 		}
 		for _, c := range rep.Facts.Docker.Containers {
-			t := resolveContainerImageTarget(c)
+			t := resolveContainerImageTarget(c, rep.Facts)
 			if t.Supported && t.Digest == digest && t.Platform == platform {
 				matchedServerIDs = append(matchedServerIDs, srvID)
 				break
@@ -513,7 +513,7 @@ func (a *App) writebackServerImageChecks(serverID, digest, platform string) {
 	}
 	stillMatches := false
 	for _, c := range rep.Facts.Docker.Containers {
-		t := resolveContainerImageTarget(c)
+		t := resolveContainerImageTarget(c, rep.Facts)
 		if t.Supported && t.Digest == digest && t.Platform == platform {
 			stillMatches = true
 			break
