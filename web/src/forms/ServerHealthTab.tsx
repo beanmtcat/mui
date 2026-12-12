@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { createPortal } from "react-dom";
 import {
   api,
+  apiErrorDetail,
   mutation,
   type HealthCheckResult,
   type HealthCounts,
@@ -17,6 +18,11 @@ import {
 import { useApp } from "../app/context";
 import { setNotice } from "../app/feedback";
 import { supportsGitHubUpgrade } from "../app/helpers";
+import {
+  runConfirmHealthBaseline,
+  runRemoveHealthIgnore,
+  runSubmitHealthIgnore,
+} from "./healthMutationHelpers";
 
 export const HEALTH_GRADE_META: Record<HealthGrade, { label: string; cls: string }> = {
   critical: { label: "危险", cls: "pill bad" },
@@ -681,19 +687,19 @@ export default function ServerHealthTab({
   const [baselineError, setBaselineError] = useState("");
   const wasScanningRef = useRef(false);
 
-  const load = useCallback(async (silent = false) => {
-    if (!silent) setLoadError("");
+  const load = useCallback(async (silent = false, preserveError = false) => {
+    if (!silent && !preserveError) setLoadError("");
     try {
       const data = await api<ServerHealthReport>(`/api/servers/${encodeURIComponent(serverId)}/health`);
       setReport(data);
-      setLoadError("");
+      if (!preserveError) setLoadError("");
       const nowScanning = !!data.activeScan;
       if (wasScanningRef.current && !nowScanning) {
         void reloadHealth();
       }
       wasScanningRef.current = nowScanning;
     } catch (e) {
-      if (!silent) setLoadError((e as Error).message);
+      if (!silent) setLoadError(apiErrorDetail(e));
     }
   }, [serverId, reloadHealth]);
 
@@ -768,29 +774,27 @@ export default function ServerHealthTab({
   const submitIgnore = async (reason: string, days: number) => {
     if (!ignoreTarget) return;
     setMutating(true);
-    setIgnoreError("");
     try {
-      const next = await mutation<ServerHealthReport>(
-        `/api/servers/${encodeURIComponent(serverId)}/health/ignores`,
-        "POST",
+      await runSubmitHealthIgnore(
+        mutation,
         {
-          checkId: ignoreTarget.check.id,
+          serverId,
+          check: ignoreTarget.check,
           reason,
           days,
-          reportVersion: ignoreTarget.reportVersion || "",
-          ignoreVersion: ignoreTarget.ignoreVersion || "",
+          reportVersion: ignoreTarget.reportVersion,
+          ignoreVersion: ignoreTarget.ignoreVersion,
+        },
+        {
+          setReport,
+          setNotice,
+          setLoadError,
+          setModalError: setIgnoreError,
+          closeModal: () => setIgnoreTarget(null),
+          reloadReport: () => void load(true, true),
+          reloadOverview: () => void reloadHealth(),
         },
       );
-      setReport(next);
-      setIgnoreTarget(null);
-      setNotice(`已忽略「${ignoreTarget.check.title}」（${days} 天）`);
-      void reloadHealth();
-    } catch (e) {
-      const msg = (e as Error).message.replace(/^\/api\/[^\s:]+:\s*/, "");
-      setIgnoreError(msg);
-      if (msg.includes("已更新") || msg.includes("已修改") || msg.includes("重新接入")) {
-        void load(true);
-      }
     } finally {
       setMutating(false);
     }
@@ -798,22 +802,18 @@ export default function ServerHealthTab({
 
   const removeIgnore = async (check: HealthCheckResult) => {
     setMutating(true);
-    setLoadError("");
     try {
-      const version = check.ignore?.version || "";
-      const next = await mutation<ServerHealthReport>(
-        `/api/servers/${encodeURIComponent(serverId)}/health/ignores/${encodeURIComponent(check.id)}?version=${encodeURIComponent(version)}`,
-        "DELETE",
+      await runRemoveHealthIgnore(
+        mutation,
+        { serverId, check },
+        {
+          setReport,
+          setNotice,
+          setLoadError,
+          reloadReport: () => void load(true, true),
+          reloadOverview: () => void reloadHealth(),
+        },
       );
-      setReport(next);
-      setNotice(`已取消忽略「${check.title}」`);
-      void reloadHealth();
-    } catch (e) {
-      const msg = (e as Error).message.replace(/^\/api\/[^\s:]+:\s*/, "");
-      setLoadError(msg);
-      if (msg.includes("已修改") || msg.includes("已更新") || msg.includes("未找到") || msg.includes("重新接入")) {
-        void load(true);
-      }
     } finally {
       setMutating(false);
     }
@@ -861,31 +861,26 @@ export default function ServerHealthTab({
   const confirmBaseline = async () => {
     if (!baselineModal) return;
     setMutating(true);
-    setBaselineError("");
     try {
-      const body: Record<string, unknown> = {
-        kind: baselineModal.kind,
-        values: baselineModal.items.map((i) => i.value),
-        reportVersion: baselineModal.reportVersion || "",
-      };
-      if (baselineModal.all) {
-        body.all = true;
-      }
-      const next = await mutation<ServerHealthReport>(
-        `/api/servers/${encodeURIComponent(serverId)}/health/baseline`,
-        "POST",
-        body,
+      await runConfirmHealthBaseline(
+        mutation,
+        {
+          serverId,
+          kind: baselineModal.kind,
+          all: baselineModal.all,
+          values: baselineModal.items.map((i) => i.value),
+          reportVersion: baselineModal.reportVersion,
+        },
+        {
+          setReport,
+          setNotice,
+          setLoadError,
+          setModalError: setBaselineError,
+          closeModal: () => setBaselineModal(null),
+          reloadReport: () => void load(true, true),
+          reloadOverview: () => void reloadHealth(),
+        },
       );
-      setReport(next);
-      setBaselineModal(null);
-      setNotice(`已加入${baselineModal.kind === "ssh_key" ? "公钥" : "账户"}基线（共 ${baselineModal.items.length} 项）`);
-      void reloadHealth();
-    } catch (e) {
-      const msg = (e as Error).message.replace(/^\/api\/[^\s:]+:\s*/, "");
-      setBaselineError(msg);
-      if (msg.includes("已更新") || msg.includes("重新接入")) {
-        void load(true);
-      }
     } finally {
       setMutating(false);
     }
@@ -1076,7 +1071,7 @@ export default function ServerHealthTab({
                                     setIgnoreTarget({
                                       check,
                                       reportVersion: report.reportVersion,
-                                      ignoreVersion: check.ignore?.version || "",
+                                      ignoreVersion: check.ignoreVersion || check.ignore?.version || "",
                                     });
                                   }}
                                 >

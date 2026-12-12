@@ -558,6 +558,7 @@ type HealthCheckResult struct {
 	NewLoginUsers                  []HealthLoginUserFinding `json:"newLoginUsers,omitempty"`
 	FirstFailedAt                  *time.Time               `json:"firstFailedAt,omitempty"`
 	Ignored                        bool                     `json:"ignored,omitempty"`
+	IgnoreVersion                  string                   `json:"ignoreVersion,omitempty"`
 	Ignore                         *HealthIgnoreInfo        `json:"ignore,omitempty"`
 	IgnoreExpiredBySeverity        bool                     `json:"ignoreExpiredBySeverity,omitempty"`
 	IgnorePausedByReenroll         bool                     `json:"ignorePausedByReenroll,omitempty"`

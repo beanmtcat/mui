@@ -325,6 +325,7 @@ export type HealthCheckResult = {
   newLoginUsers?: HealthLoginUserFinding[];
   firstFailedAt?: string;
   ignored?: boolean;
+  ignoreVersion?: string;
   ignore?: HealthIgnoreInfo;
   ignoreExpiredBySeverity?: boolean;
   ignorePausedByReenroll?: boolean;
@@ -721,6 +722,22 @@ export type PingMinuteRecord = {
   sent: number;
   lost: number;
 };
+export class ApiError extends Error {
+  status: number;
+  path: string;
+  detail: string;
+  constructor(status: number, path: string, detail: string) {
+    super(`${path}: ${detail}`);
+    this.name = "ApiError";
+    this.status = status;
+    this.path = path;
+    this.detail = detail;
+  }
+}
+export function apiErrorDetail(err: unknown): string {
+  if (err instanceof ApiError) return err.detail;
+  return (err instanceof Error ? err.message : String(err)).replace(/^\/api\/[^\s:]+:\s*/, "");
+}
 export async function api<T>(
   path: string,
   options: RequestInit = {},
@@ -734,11 +751,11 @@ export async function api<T>(
   if (res.status === 204) return undefined as T;
   const body = await res.json().catch(() => ({ error: "服务器响应无效" }));
   if (!res.ok) {
-    if (res.status === 401 && path !== "/api/login" && path !== "/api/me") {
+    if (res.status === 401 && path !== "/api/login" && path !== "/api/me" && typeof window !== "undefined") {
       window.dispatchEvent(new Event("mui:session-expired"));
     }
     const detail = body.error === "服务器响应无效" ? `HTTP ${res.status}` : body.error || `HTTP ${res.status}`;
-    throw new Error(`${path}: ${detail}`);
+    throw new ApiError(res.status, path, detail);
   }
   return body as T;
 }

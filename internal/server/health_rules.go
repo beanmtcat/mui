@@ -1521,8 +1521,9 @@ type ipInterval struct {
 // ipRangeSet is a sorted slice of disjoint, non-adjacent inclusive IP intervals.
 type ipRangeSet []ipInterval
 
+// ip128FromAddr converts ip into a 128-bit integer WITHOUT unmapping IPv4-mapped
+// IPv6 addresses so prefix widths (32 vs 128 bits) always match the address family.
 func ip128FromAddr(ip netip.Addr) (ip128, bool) {
-	ip = ip.Unmap()
 	if ip.Is4() {
 		b := ip.As4()
 		return ip128{0, uint64(binary.BigEndian.Uint32(b[:]))}, false
@@ -1694,8 +1695,17 @@ func listenerIPDomain(lp shared.IDSListenPort, v6 bool) ipRangeSet {
 	if err != nil {
 		return nil
 	}
-	ip = ip.Unmap()
-	if ip.IsLoopback() || ip.Is6() != v6 {
+	if !v6 {
+		if ip.Is4In6() {
+			ip = ip.Unmap()
+		}
+		if !ip.Is4() || ip.IsLoopback() {
+			return nil
+		}
+		v, _ := ip128FromAddr(ip)
+		return ipRangeSet{{start: v, end: v}}
+	}
+	if !ip.Is6() || ip.IsLoopback() || (ip.Is4In6() && ip.Unmap().IsLoopback()) {
 		return nil
 	}
 	v, _ := ip128FromAddr(ip)
@@ -1708,18 +1718,40 @@ func ufwRuleDestIPSet(r shared.HealthUFWRule, v6 bool) (ipRangeSet, bool) {
 		return fullFamilyIPSet(v6), true
 	}
 	if ip, err := netip.ParseAddr(toAddr); err == nil {
-		ip = ip.Unmap()
-		if ip.Is6() != v6 {
+		if !v6 {
+			if ip.Is4In6() {
+				ip = ip.Unmap()
+			}
+			if !ip.Is4() {
+				return nil, true
+			}
+			v, _ := ip128FromAddr(ip)
+			return ipRangeSet{{start: v, end: v}}, true
+		}
+		if !ip.Is6() {
 			return nil, true
 		}
 		v, _ := ip128FromAddr(ip)
 		return ipRangeSet{{start: v, end: v}}, true
 	}
 	if pfx, err := netip.ParsePrefix(toAddr); err == nil {
-		iv, isV6 := ipIntervalFromPrefix(pfx)
-		if isV6 != v6 {
+		if !v6 {
+			if pfx.Addr().Is4In6() {
+				if pfx.Bits() < 96 {
+					return nil, true
+				}
+				pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+			}
+			if !pfx.Addr().Is4() {
+				return nil, true
+			}
+			iv, _ := ipIntervalFromPrefix(pfx)
+			return ipRangeSet{iv}, true
+		}
+		if !pfx.Addr().Is6() {
 			return nil, true
 		}
+		iv, _ := ipIntervalFromPrefix(pfx)
 		return ipRangeSet{iv}, true
 	}
 	return nil, false

@@ -1,9 +1,7 @@
 package server
 
 import (
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -32,27 +30,50 @@ type storedHealthIgnore struct {
 	CreatedBy        string
 	CreatedAt        time.Time
 	EnrollGeneration int64
+	Revision         int64
+	Active           bool
 }
 
-func computeHealthIgnoreVersion(ig *storedHealthIgnore) string {
+// healthIgnoreVersion returns a deterministic per-(server, check) optimistic
+// concurrency token combining the monotonic persisted revision and effective
+// lifecycle state (none | active | expired | revoked). Never-created ("r0:none"),
+// revoked ("r2:revoked"), expired ("r1:expired"), and active ("r1:active") states
+// always carry distinct versions so stale or delayed requests cannot resurrect
+// a revoked or expired ignore.
+func healthIgnoreVersion(ig *storedHealthIgnore, now time.Time) string {
 	if ig == nil {
-		return ""
+		return "r0:none"
 	}
-	h := sha256.New()
-	_, _ = h.Write([]byte(ig.CheckID))
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(ig.Reason))
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(ig.Severity))
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(strconv.FormatInt(ig.Until.UTC().UnixMilli(), 10)))
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(ig.CreatedBy))
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(strconv.FormatInt(ig.CreatedAt.UTC().UnixMilli(), 10)))
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(strconv.FormatInt(ig.EnrollGeneration, 10)))
-	return hex.EncodeToString(h.Sum(nil)[:16])
+	if !ig.Active {
+		return fmt.Sprintf("r%d:revoked", ig.Revision)
+	}
+	if !now.UTC().Before(ig.Until) {
+		return fmt.Sprintf("r%d:expired", ig.Revision)
+	}
+	return fmt.Sprintf("r%d:active", ig.Revision)
+}
+
+func parseHealthIgnoreVersionRevision(ver string) (int64, string, bool) {
+	if !strings.HasPrefix(ver, "r") {
+		return 0, "", false
+	}
+	revStr, state, ok := strings.Cut(ver[1:], ":")
+	if !ok || revStr == "" {
+		return 0, "", false
+	}
+	switch state {
+	case "none", "active", "expired", "revoked":
+	default:
+		return 0, "", false
+	}
+	rev, err := strconv.ParseInt(revStr, 10, 64)
+	if err != nil || rev < 0 {
+		return 0, "", false
+	}
+	if state == "none" && rev != 0 {
+		return 0, "", false
+	}
+	return rev, state, true
 }
 
 func isKnownHealthCheckID(checkID string) bool {
@@ -82,7 +103,7 @@ func healthSeverityRank(severity string) int {
 
 func (s *Store) LoadHealthIgnores(serverID string) (map[string]storedHealthIgnore, error) {
 	rows, err := s.DB.Query(
-		`SELECT check_id,reason,severity,until,created_by,created_at,enroll_generation FROM mui_health_ignores WHERE server_id=$1`,
+		`SELECT check_id,reason,severity,until,created_by,created_at,enroll_generation,revision,active FROM mui_health_ignores WHERE server_id=$1`,
 		serverID,
 	)
 	if err != nil {
@@ -93,12 +114,14 @@ func (s *Store) LoadHealthIgnores(serverID string) (map[string]storedHealthIgnor
 	for rows.Next() {
 		var ig storedHealthIgnore
 		var untilMs, createdMs int64
-		if err := rows.Scan(&ig.CheckID, &ig.Reason, &ig.Severity, &untilMs, &ig.CreatedBy, &createdMs, &ig.EnrollGeneration); err != nil {
+		var activeInt int
+		if err := rows.Scan(&ig.CheckID, &ig.Reason, &ig.Severity, &untilMs, &ig.CreatedBy, &createdMs, &ig.EnrollGeneration, &ig.Revision, &activeInt); err != nil {
 			return nil, err
 		}
 		ig.ServerID = serverID
 		ig.Until = time.UnixMilli(untilMs).UTC()
 		ig.CreatedAt = time.UnixMilli(createdMs).UTC()
+		ig.Active = activeInt != 0
 		out[ig.CheckID] = ig
 	}
 	return out, rows.Err()
@@ -106,7 +129,7 @@ func (s *Store) LoadHealthIgnores(serverID string) (map[string]storedHealthIgnor
 
 func (s *Store) LoadAllHealthIgnores() (map[string]map[string]storedHealthIgnore, error) {
 	rows, err := s.DB.Query(
-		`SELECT server_id,check_id,reason,severity,until,created_by,created_at,enroll_generation FROM mui_health_ignores`,
+		`SELECT server_id,check_id,reason,severity,until,created_by,created_at,enroll_generation,revision,active FROM mui_health_ignores`,
 	)
 	if err != nil {
 		return nil, err
@@ -116,11 +139,13 @@ func (s *Store) LoadAllHealthIgnores() (map[string]map[string]storedHealthIgnore
 	for rows.Next() {
 		var ig storedHealthIgnore
 		var untilMs, createdMs int64
-		if err := rows.Scan(&ig.ServerID, &ig.CheckID, &ig.Reason, &ig.Severity, &untilMs, &ig.CreatedBy, &createdMs, &ig.EnrollGeneration); err != nil {
+		var activeInt int
+		if err := rows.Scan(&ig.ServerID, &ig.CheckID, &ig.Reason, &ig.Severity, &untilMs, &ig.CreatedBy, &createdMs, &ig.EnrollGeneration, &ig.Revision, &activeInt); err != nil {
 			return nil, err
 		}
 		ig.Until = time.UnixMilli(untilMs).UTC()
 		ig.CreatedAt = time.UnixMilli(createdMs).UTC()
+		ig.Active = activeInt != 0
 		if out[ig.ServerID] == nil {
 			out[ig.ServerID] = map[string]storedHealthIgnore{}
 		}
@@ -129,13 +154,14 @@ func (s *Store) LoadAllHealthIgnores() (map[string]map[string]storedHealthIgnore
 	return out, rows.Err()
 }
 
-func (s *Store) GetHealthIgnore(serverID, checkID string) (*storedHealthIgnore, error) {
+func scanHealthIgnoreTx(tx *sql.Tx, serverID, checkID string) (*storedHealthIgnore, error) {
 	var ig storedHealthIgnore
 	var untilMs, createdMs int64
-	err := s.DB.QueryRow(
-		`SELECT reason,severity,until,created_by,created_at,enroll_generation FROM mui_health_ignores WHERE server_id=$1 AND check_id=$2`,
+	var activeInt int
+	err := tx.QueryRow(
+		`SELECT reason,severity,until,created_by,created_at,enroll_generation,revision,active FROM mui_health_ignores WHERE server_id=$1 AND check_id=$2`,
 		serverID, checkID,
-	).Scan(&ig.Reason, &ig.Severity, &untilMs, &ig.CreatedBy, &createdMs, &ig.EnrollGeneration)
+	).Scan(&ig.Reason, &ig.Severity, &untilMs, &ig.CreatedBy, &createdMs, &ig.EnrollGeneration, &ig.Revision, &activeInt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -146,24 +172,162 @@ func (s *Store) GetHealthIgnore(serverID, checkID string) (*storedHealthIgnore, 
 	ig.CheckID = checkID
 	ig.Until = time.UnixMilli(untilMs).UTC()
 	ig.CreatedAt = time.UnixMilli(createdMs).UTC()
+	ig.Active = activeInt != 0
+	return &ig, nil
+}
+
+func (s *Store) GetHealthIgnore(serverID, checkID string) (*storedHealthIgnore, error) {
+	var ig storedHealthIgnore
+	var untilMs, createdMs int64
+	var activeInt int
+	err := s.DB.QueryRow(
+		`SELECT reason,severity,until,created_by,created_at,enroll_generation,revision,active FROM mui_health_ignores WHERE server_id=$1 AND check_id=$2`,
+		serverID, checkID,
+	).Scan(&ig.Reason, &ig.Severity, &untilMs, &ig.CreatedBy, &createdMs, &ig.EnrollGeneration, &ig.Revision, &activeInt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ig.ServerID = serverID
+	ig.CheckID = checkID
+	ig.Until = time.UnixMilli(untilMs).UTC()
+	ig.CreatedAt = time.UnixMilli(createdMs).UTC()
+	ig.Active = activeInt != 0
 	return &ig, nil
 }
 
 func (s *Store) PutHealthIgnore(ig storedHealthIgnore) error {
 	_, err := s.DB.Exec(
-		`INSERT INTO mui_health_ignores(server_id,check_id,reason,severity,until,created_by,created_at,enroll_generation)
-		 VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+		`INSERT INTO mui_health_ignores(server_id,check_id,reason,severity,until,created_by,created_at,enroll_generation,revision,active)
+		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,1,1)
 		 ON CONFLICT(server_id,check_id) DO UPDATE SET
 		   reason=excluded.reason,
 		   severity=excluded.severity,
 		   until=excluded.until,
 		   created_by=excluded.created_by,
 		   created_at=excluded.created_at,
-		   enroll_generation=excluded.enroll_generation`,
+		   enroll_generation=excluded.enroll_generation,
+		   revision=mui_health_ignores.revision+1,
+		   active=1`,
 		ig.ServerID, ig.CheckID, ig.Reason, ig.Severity,
 		ig.Until.UTC().UnixMilli(), ig.CreatedBy, ig.CreatedAt.UTC().UnixMilli(), ig.EnrollGeneration,
 	)
 	return err
+}
+
+// SaveHealthIgnoreCAS compares expectVersion against the persisted revision and
+// effective state inside a single transaction, advancing revision atomically.
+// An exact duplicate submission is treated as idempotent ONLY when the direct
+// successor revision (expectRev+1) is still active and unexpired with matching fields.
+func (s *Store) SaveHealthIgnoreCAS(ig storedHealthIgnore, expectVersion string, now time.Time, reqDuration time.Duration) (idempotent bool, conflict bool, err error) {
+	expectRev, _, ok := parseHealthIgnoreVersionRevision(expectVersion)
+	if !ok {
+		return false, true, nil
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return false, false, err
+	}
+	defer tx.Rollback()
+
+	existing, err := scanHealthIgnoreTx(tx, ig.ServerID, ig.CheckID)
+	if err != nil {
+		return false, false, err
+	}
+	nowUTC := now.UTC()
+	curVersion := healthIgnoreVersion(existing, nowUTC)
+	if expectVersion != curVersion {
+		if existing != nil &&
+			existing.Active &&
+			nowUTC.Before(existing.Until) &&
+			existing.Revision == expectRev+1 &&
+			existing.EnrollGeneration == ig.EnrollGeneration &&
+			healthSeverityRank(ig.Severity) <= healthSeverityRank(existing.Severity) &&
+			existing.Reason == ig.Reason &&
+			existing.Severity == ig.Severity &&
+			existing.CreatedBy == ig.CreatedBy &&
+			existing.Until.Sub(existing.CreatedAt) == reqDuration {
+			return true, false, nil
+		}
+		return false, true, nil
+	}
+
+	if existing == nil {
+		res, err := tx.Exec(
+			`INSERT INTO mui_health_ignores(server_id,check_id,reason,severity,until,created_by,created_at,enroll_generation,revision,active)
+			 VALUES($1,$2,$3,$4,$5,$6,$7,$8,1,1)
+			 ON CONFLICT(server_id,check_id) DO NOTHING`,
+			ig.ServerID, ig.CheckID, ig.Reason, ig.Severity,
+			ig.Until.UTC().UnixMilli(), ig.CreatedBy, ig.CreatedAt.UTC().UnixMilli(), ig.EnrollGeneration,
+		)
+		if err != nil {
+			return false, false, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return false, true, nil
+		}
+	} else {
+		res, err := tx.Exec(
+			`UPDATE mui_health_ignores
+			 SET reason=$1,severity=$2,until=$3,created_by=$4,created_at=$5,enroll_generation=$6,revision=revision+1,active=1
+			 WHERE server_id=$7 AND check_id=$8 AND revision=$9`,
+			ig.Reason, ig.Severity, ig.Until.UTC().UnixMilli(), ig.CreatedBy, ig.CreatedAt.UTC().UnixMilli(), ig.EnrollGeneration,
+			ig.ServerID, ig.CheckID, existing.Revision,
+		)
+		if err != nil {
+			return false, false, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return false, true, nil
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, false, err
+	}
+	return false, false, nil
+}
+
+// RevokeHealthIgnoreCAS marks an active ignore inactive and increments its
+// persisted revision inside a single transaction, leaving a tombstone row so
+// older requests referencing pre-revocation versions are rejected with 409.
+func (s *Store) RevokeHealthIgnoreCAS(serverID, checkID, expectVersion string, now time.Time) (revoked *storedHealthIgnore, notFound bool, conflict bool, err error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return nil, false, false, err
+	}
+	defer tx.Rollback()
+
+	existing, err := scanHealthIgnoreTx(tx, serverID, checkID)
+	if err != nil {
+		return nil, false, false, err
+	}
+	if existing == nil {
+		return nil, true, false, nil
+	}
+	if !existing.Active {
+		return nil, false, true, nil
+	}
+	if expectVersion != healthIgnoreVersion(existing, now.UTC()) {
+		return nil, false, true, nil
+	}
+	res, err := tx.Exec(
+		`UPDATE mui_health_ignores
+		 SET active=0,revision=revision+1,reason='',severity='',until=0
+		 WHERE server_id=$1 AND check_id=$2 AND revision=$3 AND active=1`,
+		serverID, checkID, existing.Revision,
+	)
+	if err != nil {
+		return nil, false, false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, false, true, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, false, err
+	}
+	return existing, false, false, nil
 }
 
 func (s *Store) DeleteHealthIgnore(serverID, checkID string) (bool, error) {
@@ -178,13 +342,9 @@ func (s *Store) DeleteHealthIgnore(serverID, checkID string) (bool, error) {
 	return n > 0, nil
 }
 
-// applyHealthIgnores applies active, non-expired ignores at read time.
-// Ignores whose time window has elapsed automatically stop taking effect without
-// requiring a background task or rescan. Ignores created before the server's
-// latest re-enrollment (enroll_generation < serverEnrollGen) are paused by
-// default (IgnorePausedByReenroll=true) until explicitly re-approved or deleted.
-// Ignores whose check severity has since escalated are marked
-// IgnoreExpiredBySeverity=true and counted normally again.
+// applyHealthIgnores applies active, non-expired ignores at read time and
+// populates IgnoreVersion on every ignorable check (including never-ignored,
+// expired, and revoked checks) so the UI always holds a verifiable revision token.
 func applyHealthIgnores(checks []shared.HealthCheckResult, ignores map[string]storedHealthIgnore, now time.Time, serverEnrollGen int64) []shared.HealthCheckResult {
 	if len(checks) == 0 {
 		return checks
@@ -194,12 +354,20 @@ func applyHealthIgnores(checks []shared.HealthCheckResult, ignores map[string]st
 	for i, c := range checks {
 		c.Ignored = false
 		c.Ignore = nil
+		c.IgnoreVersion = ""
 		c.IgnoreExpiredBySeverity = false
 		c.IgnorePausedByReenroll = false
-		if !isBaselineOnlyHealthCheckID(c.ID) && c.Status == shared.HealthStatusFail && len(ignores) > 0 {
-			if ig, ok := ignores[c.ID]; ok && nowUTC.Before(ig.Until) {
+		if !isBaselineOnlyHealthCheckID(c.ID) {
+			ig, ok := ignores[c.ID]
+			var igPtr *storedHealthIgnore
+			if ok {
+				igPtr = &ig
+			}
+			ver := healthIgnoreVersion(igPtr, nowUTC)
+			c.IgnoreVersion = ver
+			if c.Status == shared.HealthStatusFail && ok && ig.Active && nowUTC.Before(ig.Until) {
 				info := &shared.HealthIgnoreInfo{
-					Version:   computeHealthIgnoreVersion(&ig),
+					Version:   ver,
 					Reason:    ig.Reason,
 					Severity:  ig.Severity,
 					Until:     ig.Until.UTC(),
@@ -278,6 +446,11 @@ func (a *App) serverHealthIgnoreAdd(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 400, "缺少体检报告版本标识，请刷新页面后重试")
 		return
 	}
+	reqIgnoreVer := strings.TrimSpace(in.IgnoreVersion)
+	if reqIgnoreVer == "" {
+		errorJSON(w, 400, "缺少忽略状态版本标识，请刷新页面后重试")
+		return
+	}
 
 	unlock := a.lockServer(id)
 	server, err = a.Store.Server(id)
@@ -326,40 +499,7 @@ func (a *App) serverHealthIgnoreAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.healthClockNow()
-	existing, err := a.Store.GetHealthIgnore(id, checkID)
-	if err != nil {
-		unlock()
-		errorJSON(w, 500, err.Error())
-		return
-	}
-	if existing != nil && !now.Before(existing.Until) {
-		existing = nil
-	}
-	curIgnoreVer := computeHealthIgnoreVersion(existing)
-	reqIgnoreVer := strings.TrimSpace(in.IgnoreVersion)
 	wantDuration := time.Duration(days) * 24 * time.Hour
-	if reqIgnoreVer != curIgnoreVer {
-		// Treat an identical active submission as idempotent (keep original Until/CreatedAt).
-		if existing != nil &&
-			existing.EnrollGeneration == server.EnrollGeneration &&
-			healthSeverityRank(target.Severity) <= healthSeverityRank(existing.Severity) &&
-			existing.Reason == reason &&
-			existing.Severity == target.Severity &&
-			existing.CreatedBy == "admin" &&
-			existing.Until.Sub(existing.CreatedAt) == wantDuration {
-			unlock()
-			report, err := a.buildServerHealthReport(server)
-			if err != nil {
-				errorJSON(w, 500, err.Error())
-				return
-			}
-			writeJSON(w, 200, report)
-			return
-		}
-		unlock()
-		errorJSON(w, http.StatusConflict, "该检查项的忽略状态已被其他操作修改，请刷新页面后重新确认")
-		return
-	}
 	until := now.Add(wantDuration)
 	ig := storedHealthIgnore{
 		ServerID:         id,
@@ -370,18 +510,27 @@ func (a *App) serverHealthIgnoreAdd(w http.ResponseWriter, r *http.Request) {
 		CreatedBy:        "admin",
 		CreatedAt:        now,
 		EnrollGeneration: server.EnrollGeneration,
+		Active:           true,
 	}
-	if err := a.Store.PutHealthIgnore(ig); err != nil {
+	idempotent, conflict, err := a.Store.SaveHealthIgnoreCAS(ig, reqIgnoreVer, now, wantDuration)
+	if err != nil {
 		unlock()
 		errorJSON(w, 500, err.Error())
 		return
 	}
+	if conflict {
+		unlock()
+		errorJSON(w, http.StatusConflict, "该检查项的忽略状态已被其他操作修改，请刷新页面后重新确认")
+		return
+	}
 	unlock()
 
-	a.auditRequest(r, "health.ignore.add", id, fmt.Sprintf(
-		"%s 忽略 %s（等级 %s，到期 %s）：%s",
-		server.Name, checkID, target.Severity, until.UTC().Format("2006-01-02 15:04 UTC"), reason,
-	))
+	if !idempotent {
+		a.auditRequest(r, "health.ignore.add", id, fmt.Sprintf(
+			"%s 忽略 %s（等级 %s，到期 %s）：%s",
+			server.Name, checkID, target.Severity, until.UTC().Format("2006-01-02 15:04 UTC"), reason,
+		))
+	}
 	report, err := a.buildServerHealthReport(server)
 	if err != nil {
 		errorJSON(w, 500, err.Error())
@@ -414,25 +563,20 @@ func (a *App) serverHealthIgnoreRemove(w http.ResponseWriter, r *http.Request) {
 	}
 
 	unlock := a.lockServer(id)
-	existing, err := a.Store.GetHealthIgnore(id, checkID)
+	existing, notFound, conflict, err := a.Store.RevokeHealthIgnoreCAS(id, checkID, reqVersion, a.healthClockNow())
 	if err != nil {
 		unlock()
 		errorJSON(w, 500, err.Error())
 		return
 	}
-	if existing == nil {
+	if notFound {
 		unlock()
 		errorJSON(w, 404, "未找到对应的忽略记录")
 		return
 	}
-	if reqVersion != computeHealthIgnoreVersion(existing) {
+	if conflict {
 		unlock()
 		errorJSON(w, http.StatusConflict, "该检查项的忽略状态已被其他操作修改，请刷新页面后重试")
-		return
-	}
-	if _, err := a.Store.DeleteHealthIgnore(id, checkID); err != nil {
-		unlock()
-		errorJSON(w, 500, err.Error())
 		return
 	}
 	unlock()

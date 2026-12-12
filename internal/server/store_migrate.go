@@ -370,6 +370,7 @@ ARM64 服务器将 amd64 换成 arm64。已是当前构建、Agent 不支持自�
 	},
 	{},
 	{},
+	{},
 }
 
 var dataMigrations = map[int64]func(*sql.Tx, string) error{
@@ -377,6 +378,7 @@ var dataMigrations = map[int64]func(*sql.Tx, string) error{
 	29: migrateStatusAssetsTable,
 	38: migrateHealthReportEnrollGeneration,
 	39: migrateHealthIgnoreEnrollGeneration,
+	40: migrateHealthIgnoreRevision,
 }
 
 func columnExists(tx *sql.Tx, driver, table, column string) (bool, error) {
@@ -487,6 +489,28 @@ func migrateHealthIgnoreEnrollGeneration(tx *sql.Tx, driver string) error {
 	}
 	_, err = tx.Exec(`ALTER TABLE mui_health_ignores ADD COLUMN enroll_generation BIGINT NOT NULL DEFAULT 0`)
 	return err
+}
+
+func migrateHealthIgnoreRevision(tx *sql.Tx, driver string) error {
+	hasRev, err := columnExists(tx, driver, "mui_health_ignores", "revision")
+	if err != nil {
+		return err
+	}
+	if !hasRev {
+		if _, err := tx.Exec(`ALTER TABLE mui_health_ignores ADD COLUMN revision BIGINT NOT NULL DEFAULT 1`); err != nil {
+			return err
+		}
+	}
+	hasActive, err := columnExists(tx, driver, "mui_health_ignores", "active")
+	if err != nil {
+		return err
+	}
+	if !hasActive {
+		if _, err := tx.Exec(`ALTER TABLE mui_health_ignores ADD COLUMN active INTEGER NOT NULL DEFAULT 1`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // reencryptLegacyOperationStates migrates queued job snapshots that were

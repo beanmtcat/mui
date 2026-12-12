@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -572,6 +573,7 @@ func TestReenrollCancelsActiveHealthScanAndPausesHistoricalIgnores(t *testing.T)
 		"reason":        "pre-reinstall exception",
 		"days":          90,
 		"reportVersion": latestHealthReportVersion(t, p, id),
+		"ignoreVersion": "r0:none",
 	}); code != 200 {
 		t.Fatalf("add ignore: %d %s", code, body)
 	}
@@ -894,6 +896,7 @@ func TestReenrollMarksOldHealthReportStaleAndPreservesBaseline(t *testing.T) {
 		"reason":        "legacy jumpbox",
 		"days":          90,
 		"reportVersion": latestHealthReportVersion(t, p, id),
+		"ignoreVersion": "r0:none",
 	}); code != 200 {
 		t.Fatalf("add ignore: %d %s", code, body)
 	}
@@ -947,6 +950,7 @@ func TestReenrollMarksOldHealthReportStaleAndPreservesBaseline(t *testing.T) {
 		"reason":        "should block",
 		"days":          7,
 		"reportVersion": det.ReportVersion,
+		"ignoreVersion": "r0:none",
 	}); code != 409 {
 		t.Fatalf("expected 409 adding ignore on stale report, got %d", code)
 	}
@@ -1278,6 +1282,7 @@ func TestHealthIgnoreRequiresMatchingReportVersionSnapshot(t *testing.T) {
 		"reason":        "confirmed postgres",
 		"days":          30,
 		"reportVersion": rep1.ReportVersion,
+		"ignoreVersion": "r0:none",
 	}); code != 409 {
 		t.Fatalf("stale snapshot on severity escalation must return 409, got %d %s", code, resp)
 	}
@@ -1303,6 +1308,7 @@ func TestHealthIgnoreRequiresMatchingReportVersionSnapshot(t *testing.T) {
 		"reason":        "confirmed postgres only",
 		"days":          30,
 		"reportVersion": verPg,
+		"ignoreVersion": "r0:none",
 	}); code != 409 {
 		t.Fatalf("same-severity service swap must return 409, got %d %s", code, resp)
 	}
@@ -1324,6 +1330,7 @@ func TestHealthIgnoreRequiresMatchingReportVersionSnapshot(t *testing.T) {
 		"reason":        "pre-reenroll version",
 		"days":          30,
 		"reportVersion": verBeforeReenroll,
+		"ignoreVersion": "r0:none",
 	}); code != 409 {
 		t.Fatalf("pre-reenroll reportVersion after fresh scan must return 409, got %d %s", code, resp)
 	}
@@ -1335,6 +1342,7 @@ func TestHealthIgnoreRequiresMatchingReportVersionSnapshot(t *testing.T) {
 		"reason":        "verified mysql after reinstall",
 		"days":          30,
 		"reportVersion": verLatest,
+		"ignoreVersion": "r0:none",
 	})
 	if code != 200 {
 		t.Fatalf("matching reportVersion must succeed, got %d %s", code, body)
@@ -1762,13 +1770,13 @@ func TestHealthIgnorePerRecordOptimisticConcurrency(t *testing.T) {
 	srv := seedHealthServerAndUpload(t, p, "srv-ig-conc", "ig-conc-tok", facts, now, "80000000000000000000000000000001")
 	repVer := latestHealthReportVersion(t, p, srv.ID)
 
-	// 1. Tab A creates a 7-day ignore on ssh.password_auth (ignoreVersion="").
+	// 1. Tab A creates a 7-day ignore on ssh.password_auth (ignoreVersion="r0:none").
 	code, body := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
 		"checkId":       "ssh.password_auth",
 		"reason":        "temporary maintenance",
 		"days":          7,
 		"reportVersion": repVer,
-		"ignoreVersion": "",
+		"ignoreVersion": "r0:none",
 	})
 	if code != 200 {
 		t.Fatalf("tab A add 7d ignore: %d %s", code, body)
@@ -1781,17 +1789,17 @@ func TestHealthIgnorePerRecordOptimisticConcurrency(t *testing.T) {
 			igA = c.Ignore
 		}
 	}
-	if igA == nil || igA.Version == "" {
-		t.Fatalf("expected non-empty ignore version after add, got %+v", igA)
+	if igA == nil || igA.Version != "r1:active" {
+		t.Fatalf("expected r1:active ignore version after add, got %+v", igA)
 	}
 
-	// 2. Tab B (still holding same reportVersion and stale ignoreVersion="") attempts 365 days -> 409 Conflict!
+	// 2. Tab B (still holding same reportVersion and stale ignoreVersion="r0:none") attempts 365 days -> 409 Conflict!
 	if code, resp := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
 		"checkId":       "ssh.password_auth",
 		"reason":        "temporary maintenance",
 		"days":          365,
 		"reportVersion": repVer,
-		"ignoreVersion": "",
+		"ignoreVersion": "r0:none",
 	}); code != 409 {
 		t.Fatalf("stale tab B conflicting duration must return 409, got %d %s", code, resp)
 	}
@@ -1807,7 +1815,7 @@ func TestHealthIgnorePerRecordOptimisticConcurrency(t *testing.T) {
 		"reason":        "temporary maintenance",
 		"days":          7,
 		"reportVersion": repVer,
-		"ignoreVersion": "",
+		"ignoreVersion": "r0:none",
 	}); code != 200 {
 		t.Fatalf("idempotent duplicate submission must return 200, got %d %s", code, resp)
 	}
@@ -1822,7 +1830,7 @@ func TestHealthIgnorePerRecordOptimisticConcurrency(t *testing.T) {
 		"reason":        "manual patch window",
 		"days":          30,
 		"reportVersion": repVer,
-		"ignoreVersion": "",
+		"ignoreVersion": "r0:none",
 	}); code != 200 {
 		t.Fatalf("independent check ignore should succeed: %d %s", code, resp)
 	}
@@ -1834,17 +1842,29 @@ func TestHealthIgnorePerRecordOptimisticConcurrency(t *testing.T) {
 	if code, resp := healthAPICall(p, "DELETE", "/api/servers/"+srv.ID+"/health/ignores/ssh.password_auth?version=deadbeef", nil); code != 409 {
 		t.Fatalf("DELETE with stale version must return 409, got %d %s", code, resp)
 	}
-	if code, resp := healthAPICall(p, "DELETE", "/api/servers/"+srv.ID+"/health/ignores/ssh.password_auth?version="+igA.Version, nil); code != 200 {
-		t.Fatalf("DELETE with matching version must return 200, got %d %s", code, resp)
+	code, delBody := healthAPICall(p, "DELETE", "/api/servers/"+srv.ID+"/health/ignores/ssh.password_auth?version="+igA.Version, nil)
+	if code != 200 {
+		t.Fatalf("DELETE with matching version must return 200, got %d %s", code, delBody)
+	}
+	var repAfterDel shared.ServerHealthReport
+	_ = json.Unmarshal([]byte(delBody), &repAfterDel)
+	revokedVer := ""
+	for _, c := range repAfterDel.Checks {
+		if c.ID == "ssh.password_auth" {
+			revokedVer = c.IgnoreVersion
+		}
+	}
+	if revokedVer != "r2:revoked" {
+		t.Fatalf("expected r2:revoked after DELETE, got %q", revokedVer)
 	}
 
-	// Re-create with 30 days -> gets new version; old version DELETE must return 409.
+	// Re-create with refreshed version ("r2:revoked") -> gets r3:active; old r1:active DELETE must return 409.
 	code, body = healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
 		"checkId":       "ssh.password_auth",
 		"reason":        "new approval",
 		"days":          30,
 		"reportVersion": repVer,
-		"ignoreVersion": "",
+		"ignoreVersion": revokedVer,
 	})
 	if code != 200 {
 		t.Fatalf("re-create 30d ignore: %d %s", code, body)
@@ -1914,5 +1934,248 @@ func TestPkgUpdateAvailableRespectsSimulateOutputTruncated(t *testing.T) {
 	})
 	if rCompleteTrim.Status != shared.HealthStatusPass {
 		t.Fatalf("complete simulation with only upload trim should pass, got %+v", rCompleteTrim)
+	}
+}
+
+// Round 5 Item 1: Persisted per-check revision tombstones prevent delayed/replayed
+// pre-revocation or pre-expiry ignore submissions from silently re-enabling an ignore.
+func TestHealthIgnoreRevokeAndExpiryPreventStaleReplay(t *testing.T) {
+	p := newTestMui(t)
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	p.app.healthNow = func() time.Time { return now }
+
+	facts := cleanPhaseCFacts(now)
+	facts.SSH.Global["passwordauthentication"] = "yes"
+	facts.Patches.UnattendedUpgradesInstalled = false
+	srv := seedHealthServerAndUpload(t, p, "srv-ig-aba", "ig-aba-tok", facts, now, "90000000000000000000000000000001")
+
+	getReport := func() shared.ServerHealthReport {
+		t.Helper()
+		code, body := healthAPICall(p, "GET", "/api/servers/"+srv.ID+"/health", nil)
+		if code != 200 {
+			t.Fatalf("GET health: %d %s", code, body)
+		}
+		var rep shared.ServerHealthReport
+		_ = json.Unmarshal([]byte(body), &rep)
+		return rep
+	}
+	checkVer := func(rep shared.ServerHealthReport, checkID string) string {
+		for _, c := range rep.Checks {
+			if c.ID == checkID {
+				return c.IgnoreVersion
+			}
+		}
+		return ""
+	}
+
+	rep0 := getReport()
+	if ver := checkVer(rep0, "ssh.password_auth"); ver != "r0:none" {
+		t.Fatalf("expected initial ignoreVersion r0:none, got %q", ver)
+	}
+
+	// Step 1: Ignore ssh.password_auth for 7 days.
+	origPayload := map[string]any{
+		"checkId":       "ssh.password_auth",
+		"reason":        "initial 7d approval",
+		"days":          7,
+		"reportVersion": rep0.ReportVersion,
+		"ignoreVersion": "r0:none",
+	}
+	code, body := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", origPayload)
+	if code != 200 {
+		t.Fatalf("step 1 add ignore: %d %s", code, body)
+	}
+	var rep1 shared.ServerHealthReport
+	_ = json.Unmarshal([]byte(body), &rep1)
+	if rep1.Grade != shared.HealthGradeGood || checkVer(rep1, "ssh.password_auth") != "r1:active" {
+		t.Fatalf("step 1 unexpected report: grade=%q ver=%q", rep1.Grade, checkVer(rep1, "ssh.password_auth"))
+	}
+
+	// Step 2: 1 minute later, cancel the ignore with matching r1:active -> grade returns to medium, version r2:revoked.
+	p.app.healthNow = func() time.Time { return now.Add(time.Minute) }
+	code, body = healthAPICall(p, "DELETE", "/api/servers/"+srv.ID+"/health/ignores/ssh.password_auth?version=r1:active", nil)
+	if code != 200 {
+		t.Fatalf("step 2 cancel ignore: %d %s", code, body)
+	}
+	var rep2 shared.ServerHealthReport
+	_ = json.Unmarshal([]byte(body), &rep2)
+	if rep2.Grade != shared.HealthGradeMedium || checkVer(rep2, "ssh.password_auth") != "r2:revoked" {
+		t.Fatalf("step 2 unexpected report: grade=%q ver=%q", rep2.Grade, checkVer(rep2, "ssh.password_auth"))
+	}
+
+	// Step 3: 1 minute later, replay Step 1's exact original request -> MUST return 409 and keep alert visible!
+	p.app.healthNow = func() time.Time { return now.Add(2 * time.Minute) }
+	if code, resp := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", origPayload); code != 409 {
+		t.Fatalf("step 3 delayed replay after revoke must return 409, got %d %s", code, resp)
+	}
+	repAfterReplay := getReport()
+	if repAfterReplay.Grade != shared.HealthGradeMedium {
+		t.Fatalf("grade must stay medium after rejected replay, got %q", repAfterReplay.Grade)
+	}
+
+	// Step 4: Refreshing and submitting with r2:revoked succeeds (r3:active) and returns grade to good.
+	code, body = healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
+		"checkId":       "ssh.password_auth",
+		"reason":        "fresh approval after revoke",
+		"days":          7,
+		"reportVersion": repAfterReplay.ReportVersion,
+		"ignoreVersion": checkVer(repAfterReplay, "ssh.password_auth"),
+	})
+	if code != 200 {
+		t.Fatalf("step 4 fresh ignore after revoke: %d %s", code, body)
+	}
+	var rep3 shared.ServerHealthReport
+	_ = json.Unmarshal([]byte(body), &rep3)
+	if rep3.Grade != shared.HealthGradeGood || checkVer(rep3, "ssh.password_auth") != "r3:active" {
+		t.Fatalf("step 4 unexpected report: grade=%q ver=%q", rep3.Grade, checkVer(rep3, "ssh.password_auth"))
+	}
+
+	// Step 5: Advance past 7-day expiry -> check shows r3:expired, grade=medium;
+	// stale requests referencing r0:none, r2:revoked, or r3:active MUST all return 409!
+	expiredNow := now.Add(8 * 24 * time.Hour)
+	p.app.healthNow = func() time.Time { return expiredNow }
+	repExpired := getReport()
+	if repExpired.Grade != shared.HealthGradeMedium || checkVer(repExpired, "ssh.password_auth") != "r3:expired" {
+		t.Fatalf("step 5 expired report unexpected: grade=%q ver=%q", repExpired.Grade, checkVer(repExpired, "ssh.password_auth"))
+	}
+	for _, staleVer := range []string{"r0:none", "r2:revoked", "r3:active"} {
+		if code, resp := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
+			"checkId":       "ssh.password_auth",
+			"reason":        "fresh approval after revoke",
+			"days":          7,
+			"reportVersion": repExpired.ReportVersion,
+			"ignoreVersion": staleVer,
+		}); code != 409 {
+			t.Fatalf("stale version %q after expiry must return 409, got %d %s", staleVer, code, resp)
+		}
+	}
+
+	// Fresh confirmation with r3:expired succeeds -> r4:active; immediate duplicate with r3:expired is idempotent!
+	code, body = healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
+		"checkId":       "ssh.password_auth",
+		"reason":        "renewed after expiry",
+		"days":          30,
+		"reportVersion": repExpired.ReportVersion,
+		"ignoreVersion": "r3:expired",
+	})
+	if code != 200 {
+		t.Fatalf("renew with r3:expired: %d %s", code, body)
+	}
+	stored4, _ := p.store.GetHealthIgnore(srv.ID, "ssh.password_auth")
+	p.app.healthNow = func() time.Time { return expiredNow.Add(3 * time.Minute) }
+	if code, resp := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
+		"checkId":       "ssh.password_auth",
+		"reason":        "renewed after expiry",
+		"days":          30,
+		"reportVersion": repExpired.ReportVersion,
+		"ignoreVersion": "r3:expired",
+	}); code != 200 {
+		t.Fatalf("idempotent retry while r4:active should return 200, got %d %s", code, resp)
+	}
+	stored4After, _ := p.store.GetHealthIgnore(srv.ID, "ssh.password_auth")
+	if !stored4After.Until.Equal(stored4.Until) || stored4After.Revision != 4 {
+		t.Fatalf("idempotent retry mutated ignore: before=%+v after=%+v", stored4, stored4After)
+	}
+
+	// Step 6: Independent check (patch.auto) still accepts r0:none unaffected by ssh.password_auth revisions!
+	if code, resp := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
+		"checkId":       "patch.auto",
+		"reason":        "independent check",
+		"days":          7,
+		"reportVersion": repExpired.ReportVersion,
+		"ignoreVersion": "r0:none",
+	}); code != 200 {
+		t.Fatalf("independent check ignore should succeed: %d %s", code, resp)
+	}
+}
+
+// Round 5 Item 3: IPv4-mapped IPv6 prefixes (/96, /104, /120, /128) must retain IPv6
+// bitwidth in 128-bit coordinate space, and IPv6 wildcard listeners must exclude ::ffff:127.0.0.0/104
+// without removing unrelated ::7f00:0.
+func TestIPv4MappedIPv6PrefixesAndLoopbackExclusion(t *testing.T) {
+	// 1. Verify exact interval bounds for /96, /104, /120, /128 mapped IPv6 prefixes.
+	cases := []struct {
+		cidr      string
+		wantStart string
+		wantEnd   string
+	}{
+		{"::ffff:0:0/96", "::ffff:0.0.0.0", "::ffff:255.255.255.255"},
+		{"::ffff:127.0.0.0/104", "::ffff:127.0.0.0", "::ffff:127.255.255.255"},
+		{"::ffff:192.0.2.0/120", "::ffff:192.0.2.0", "::ffff:192.0.2.255"},
+		{"::ffff:192.0.2.1/128", "::ffff:192.0.2.1", "::ffff:192.0.2.1"},
+	}
+	for _, tc := range cases {
+		iv, isV6 := ipIntervalFromPrefix(netip.MustParsePrefix(tc.cidr))
+		if !isV6 {
+			t.Fatalf("%s: expected isV6=true", tc.cidr)
+		}
+		ws, _ := ip128FromAddr(netip.MustParseAddr(tc.wantStart))
+		we, _ := ip128FromAddr(netip.MustParseAddr(tc.wantEnd))
+		if iv.start != ws || iv.end != we {
+			t.Fatalf("%s: got [%+v, %+v], want [%+v, %+v]", tc.cidr, iv.start, iv.end, ws, we)
+		}
+	}
+
+	// 2. Wildcard IPv6 listener domain excludes ::1 and ::ffff:127.0.0.1, while KEEPING ::7f00:0 and ::ffff:192.0.2.1.
+	dom := listenerIPDomain(shared.IDSListenPort{Proto: "tcp6", Address: "::", Port: 5432}, true)
+	containsAddr := func(addr string) bool {
+		v, _ := ip128FromAddr(netip.MustParseAddr(addr))
+		return len(ipSetIntersect(dom, ipRangeSet{{start: v, end: v}})) > 0
+	}
+	if containsAddr("::1") {
+		t.Fatal("IPv6 wildcard domain must exclude ::1")
+	}
+	if containsAddr("::ffff:127.0.0.1") || containsAddr("::ffff:127.0.0.0") || containsAddr("::ffff:127.255.255.255") {
+		t.Fatal("IPv6 wildcard domain must exclude ::ffff:127.0.0.0/104")
+	}
+	if !containsAddr("::7f00:0") {
+		t.Fatal("IPv6 wildcard domain must NOT accidentally exclude ::7f00:0")
+	}
+	if !containsAddr("::ffff:192.0.2.1") {
+		t.Fatal("IPv6 wildcard domain must retain non-loopback ::ffff:192.0.2.1")
+	}
+
+	// 3. UFW evaluation end-to-end with IPv4-mapped IPv6 prefixes and ::7f00:0.
+	evalV6 := func(rules []shared.HealthUFWRule) shared.HealthCheckResult {
+		return evalNetRiskyService(shared.HealthFacts{
+			Exposure: &shared.HealthExposureFacts{
+				UFWInstalled:       true,
+				UFWStatus:          "active",
+				UFWDefaultIncoming: "deny",
+				ListenersChecked:   true,
+				Listeners: []shared.IDSListenPort{
+					{Proto: "tcp6", Address: "::", Port: 5432, Process: "postgres"},
+				},
+				UFWRules: rules,
+			},
+		}, healthEvalContext{})
+	}
+	// DENY ::ffff:192.0.2.0/120 covers ALLOW ::ffff:192.0.2.200 -> PASS.
+	if r := evalV6([]shared.HealthUFWRule{
+		{RuleNumber: 1, To: "::ffff:192.0.2.0/120 5432/tcp", ToAddr: "::ffff:192.0.2.0/120", V6: true, Action: "DENY", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+		{RuleNumber: 2, To: "::ffff:192.0.2.200 5432/tcp", ToAddr: "::ffff:192.0.2.200", V6: true, Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	}); r.Status != shared.HealthStatusPass {
+		t.Fatalf("ALLOW ::ffff:192.0.2.200 covered by DENY /120 must pass, got %+v", r)
+	}
+	// ALLOW ::ffff:127.0.0.1 (mapped loopback) on wildcard :: -> PASS.
+	if r := evalV6([]shared.HealthUFWRule{
+		{RuleNumber: 1, To: "::ffff:127.0.0.1 5432/tcp", ToAddr: "::ffff:127.0.0.1", V6: true, Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	}); r.Status != shared.HealthStatusPass {
+		t.Fatalf("ALLOW mapped loopback ::ffff:127.0.0.1 must pass, got %+v", r)
+	}
+	// ALLOW ::7f00:0 (not loopback!) on wildcard :: -> FAIL.
+	if r := evalV6([]shared.HealthUFWRule{
+		{RuleNumber: 1, To: "::7f00:0 5432/tcp", ToAddr: "::7f00:0", V6: true, Action: "ALLOW", Direction: "IN", From: "Anywhere", PortFrom: 5432, PortTo: 5432, Protos: []string{"tcp"}},
+	}); r.Status != shared.HealthStatusFail {
+		t.Fatalf("ALLOW non-loopback ::7f00:0 must fail, got %+v", r)
+	}
+	// Mapped prefix evaluated in IPv4 coordinate space (V6=false): ::ffff:192.0.2.0/120 shifts by -96 -> 192.0.2.0/24!
+	if set, ok := ufwRuleDestIPSet(shared.HealthUFWRule{ToAddr: "::ffff:192.0.2.0/120"}, false); !ok || len(set) != 1 {
+		t.Fatalf("expected mapped /120 in IPv4 space to yield 192.0.2.0/24, got ok=%v set=%+v", ok, set)
+	} else {
+		wantIV, _ := ipIntervalFromPrefix(netip.MustParsePrefix("192.0.2.0/24"))
+		if set[0] != wantIV {
+			t.Fatalf("mapped /120 in IPv4 space = %+v, want %+v", set[0], wantIV)
+		}
 	}
 }

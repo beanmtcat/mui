@@ -181,6 +181,7 @@ func TestHealthIgnoresLifecycleExpiryEscalationAndValidation(t *testing.T) {
 		"reason":        "already passing",
 		"days":          30,
 		"reportVersion": rep.ReportVersion,
+		"ignoreVersion": "r0:none",
 	}); code != 400 {
 		t.Fatalf("ignore pass check: want 400, got %d", code)
 	}
@@ -190,17 +191,18 @@ func TestHealthIgnoresLifecycleExpiryEscalationAndValidation(t *testing.T) {
 		"reason":        "na check",
 		"days":          30,
 		"reportVersion": rep.ReportVersion,
+		"ignoreVersion": "r0:none",
 	}); code != 400 {
 		t.Fatalf("ignore na check: want 400, got %d", code)
 	}
 
 	// Reject invalid reason (empty, whitespace/control only, > 200 runes) and invalid days.
 	for _, badBody := range []map[string]any{
-		{"checkId": "ssh.password_auth", "reason": "   \x1b[31m\t\n  ", "days": 30, "reportVersion": rep.ReportVersion},
-		{"checkId": "ssh.password_auth", "reason": strings.Repeat("测", 201), "days": 30, "reportVersion": rep.ReportVersion},
-		{"checkId": "ssh.password_auth", "reason": "ok", "days": 0, "reportVersion": rep.ReportVersion},
-		{"checkId": "ssh.password_auth", "reason": "ok", "days": 14, "reportVersion": rep.ReportVersion},
-		{"checkId": "ssh.password_auth", "reason": "ok", "days": 999, "reportVersion": rep.ReportVersion},
+		{"checkId": "ssh.password_auth", "reason": "   \x1b[31m\t\n  ", "days": 30, "reportVersion": rep.ReportVersion, "ignoreVersion": "r0:none"},
+		{"checkId": "ssh.password_auth", "reason": strings.Repeat("测", 201), "days": 30, "reportVersion": rep.ReportVersion, "ignoreVersion": "r0:none"},
+		{"checkId": "ssh.password_auth", "reason": "ok", "days": 0, "reportVersion": rep.ReportVersion, "ignoreVersion": "r0:none"},
+		{"checkId": "ssh.password_auth", "reason": "ok", "days": 14, "reportVersion": rep.ReportVersion, "ignoreVersion": "r0:none"},
+		{"checkId": "ssh.password_auth", "reason": "ok", "days": 999, "reportVersion": rep.ReportVersion, "ignoreVersion": "r0:none"},
 	} {
 		if code, resp := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", badBody); code != 400 {
 			t.Fatalf("invalid ignore input %+v: want 400, got %d %s", badBody, code, resp)
@@ -212,6 +214,7 @@ func TestHealthIgnoresLifecycleExpiryEscalationAndValidation(t *testing.T) {
 		"checkId":       "ssh.password_auth",
 		"reason":        "跳板机受云安全组白名单保护",
 		"reportVersion": rep.ReportVersion,
+		"ignoreVersion": "r0:none",
 	})
 	if code != 200 {
 		t.Fatalf("add ignore: want 200, got %d %s", code, body)
@@ -314,12 +317,13 @@ func TestHealthIgnoresLifecycleExpiryEscalationAndValidation(t *testing.T) {
 		t.Fatalf("unexpected remove audit: %s", rmAudit)
 	}
 
-	// Re-add ignore on patch.auto, then delete server -> ignore row must be deleted too.
+	// Re-add ignore on patch.auto, then delete server -> ignore rows (including tombstones) must be deleted too.
 	if code, body := healthAPICall(p, "POST", "/api/servers/"+srv.ID+"/health/ignores", map[string]any{
 		"checkId":       "patch.auto",
 		"reason":        "manual patching",
 		"days":          7,
 		"reportVersion": rep.ReportVersion,
+		"ignoreVersion": "r0:none",
 	}); code != 200 {
 		t.Fatalf("re-add ignore: %d %s", code, body)
 	}
@@ -364,6 +368,7 @@ func TestHealthIgnoreRejectsUnknownStatusCheck(t *testing.T) {
 		"reason":        "trying to ignore unknown",
 		"days":          30,
 		"reportVersion": latestHealthReportVersion(t, p, srv.ID),
+		"ignoreVersion": "r0:none",
 	}); code != 400 {
 		t.Fatalf("ignoring unknown check: want 400, got %d %s", code, body)
 	}

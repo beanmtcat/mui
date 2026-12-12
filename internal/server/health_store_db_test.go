@@ -35,12 +35,36 @@ func runHealthPhaseCStoreSuite(t *testing.T, s *Store) {
 		t.Fatalf("PutHealthIgnore upsert: %v", err)
 	}
 	gotIg, err := s.GetHealthIgnore(srvID, "ssh.password_auth")
-	if err != nil || gotIg == nil || gotIg.Reason != "updated bastion reason" {
+	if err != nil || gotIg == nil || gotIg.Reason != "updated bastion reason" || !gotIg.Active || gotIg.Revision < 2 {
 		t.Fatalf("GetHealthIgnore: got=%+v err=%v", gotIg, err)
 	}
 	allIg, err := s.LoadAllHealthIgnores()
 	if err != nil || allIg[srvID]["ssh.password_auth"].Reason != "updated bastion reason" {
 		t.Fatalf("LoadAllHealthIgnores: %+v err=%v", allIg[srvID], err)
+	}
+
+	// 1b. Transactional CAS create -> revoke -> reject stale replay -> re-create on a fresh check.
+	casIg := storedHealthIgnore{
+		ServerID:  srvID,
+		CheckID:   "patch.auto",
+		Reason:    "cas test",
+		Severity:  shared.HealthSeverityLow,
+		Until:     now.Add(7 * 24 * time.Hour),
+		CreatedBy: "admin",
+		CreatedAt: now,
+		Active:    true,
+	}
+	if idem, conflict, err := s.SaveHealthIgnoreCAS(casIg, "r0:none", now, 7*24*time.Hour); err != nil || idem || conflict {
+		t.Fatalf("SaveHealthIgnoreCAS create: idem=%v conflict=%v err=%v", idem, conflict, err)
+	}
+	if _, notFound, conflict, err := s.RevokeHealthIgnoreCAS(srvID, "patch.auto", "r1:active", now.Add(time.Minute)); err != nil || notFound || conflict {
+		t.Fatalf("RevokeHealthIgnoreCAS: notFound=%v conflict=%v err=%v", notFound, conflict, err)
+	}
+	if _, conflict, err := s.SaveHealthIgnoreCAS(casIg, "r0:none", now.Add(2*time.Minute), 7*24*time.Hour); err != nil || !conflict {
+		t.Fatalf("SaveHealthIgnoreCAS stale replay after revoke should conflict: conflict=%v err=%v", conflict, err)
+	}
+	if idem, conflict, err := s.SaveHealthIgnoreCAS(casIg, "r2:revoked", now.Add(2*time.Minute), 7*24*time.Hour); err != nil || idem || conflict {
+		t.Fatalf("SaveHealthIgnoreCAS re-create with r2:revoked: idem=%v conflict=%v err=%v", idem, conflict, err)
 	}
 
 	// 2. Batch scan queue enqueue + claim + complete + status + prune.

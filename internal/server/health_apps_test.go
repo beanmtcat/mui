@@ -399,6 +399,7 @@ func TestPhaseB2EndToEndUploadReportSoftwareVersionsAndIgnore(t *testing.T) {
 		"reason":        "legacy dind runner",
 		"days":          30,
 		"reportVersion": latestHealthReportVersion(t, p, srv.ID),
+		"ignoreVersion": "r0:none",
 	})
 	if code != 200 {
 		t.Fatalf("ignore docker.privileged: want 200, got %d %s", code, igBody)
