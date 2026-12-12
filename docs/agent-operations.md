@@ -33,7 +33,7 @@ Agent 0.6.23 起，开启“自动同步公网 IP”后，如果本机 IPv4 在 
 
 启用 `MUI_AGENT_RELEASE_VERSION` 时，面板提供 `/download/install.sh` 和 `/download/uninstall.sh`，但不提供 Agent、sing-box 或清单文件。在线安装脚本和 Agent 升级会让**目标服务器直接访问 GitHub Release** 下载与该版本号相同的归档，并验证发布签名及文件哈希。目标服务器访问不了 GitHub 时，给 Agent 配置 SOCKS5 代理，或使用面板“手工安装”下载并上传同一版本文件。
 
-先在含有对应代码的干净提交上构建和签名 amd64、arm64，再用 `deploy/release-agent.sh <版本号>` 创建相同版本的标签和 GitHub Release。每个架构除归档外还会上传独立的 `.SHA256SUMS` 与 `.SHA256SUMS.sig`；它们必须与归档内的文件逐字节一致。面板只下载这两个小文件，使用发布公钥验签后读取哈希；页面最多等 20 秒，后台最多下载 5 分钟并缓存结果。确认归档与清单可下载后，才把生产 `.env` 的 `MUI_AGENT_RELEASE_VERSION` 改成同一版本号并发布面板。安装脚本始终来自面板，避免与面板代码版本不一致。
+标准发布流程：`deploy/build-agent.sh amd64` / `arm64` → `deploy/release-agent.sh X.Y.Z` → `deploy/publish.sh --service backend --with-agent [--agent-version X.Y.Z]`。先在含有对应代码的干净提交上构建和签名 amd64、arm64，再用 `deploy/release-agent.sh <版本号>` 创建相同版本的标签和 GitHub Release。每个架构除归档外还会上传独立的 `.SHA256SUMS` 与 `.SHA256SUMS.sig`；它们必须与归档内的文件逐字节一致。面板只下载这两个小文件，使用发布公钥验签后读取哈希；页面最多等 20 秒，后台最多下载 5 分钟并缓存结果。随后执行 `deploy/publish.sh --service backend --with-agent`，脚本会自动预检本地二进制与 GitHub Release 清单一致、备份并更新生产 `.env` 的 `MUI_AGENT_RELEASE_VERSION`、重建 `mui-service` 并核对容器内生效版本。**注意：修改 `.env` 后必须用 `docker compose up -d` 重建容器，`docker restart` 不会重新读取环境变量。**安装脚本始终来自面板，避免与面板代码版本不一致。
 
 Agent 0.6.22 起，服务器没有启用的节点时会停用 sing-box 服务，保留已安装的二进制；转发服务继续运行。重新启用节点会启动 sing-box。此前已改成仅入口等类型的服务器，在升级到 0.6.22 后会收到一次配置应用来停用空闲核心。
 

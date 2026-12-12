@@ -8,23 +8,28 @@ config="$script_dir/publish.env"
 service=all
 init_env=
 with_agent=0
+agent_version=
+allow_agent_downgrade=0
 with_status_cli=0
 with_trivy_cli=0
 
 usage() {
   cat <<'HELP'
 用法：deploy/publish.sh [选项]
-  --config FILE         SSH 发布配置，默认 deploy/publish.env
-  --service NAME        all（默认）、backend、frontend、status 或 trivy
-  --init-env FILE        首次上传生产 .env；远程已存在时拒绝覆盖（自动补全 MUI_TRIVY_TOKEN）
-  --with-agent          同步本地 bin/ 下已构建的 Agent/sing-box 发布文件
-  --with-status         随 --service all 一并构建并启动公开状态页容器 mui-status
-  --with-trivy          随 --service all 一并拉取并启动镜像漏洞扫描容器 mui-trivy
-  -h, --help            显示帮助
+  --config FILE              SSH 发布配置，默认 deploy/publish.env
+  --service NAME             all（默认）、backend、frontend、status 或 trivy
+  --init-env FILE            首次上传生产 .env；远程已存在时拒绝覆盖（自动补全 MUI_TRIVY_TOKEN）
+  --with-agent               同步本地 bin/ 下已构建的 Agent/sing-box 发布文件，并自动同步远程 MUI_AGENT_RELEASE_VERSION
+  --agent-version X.Y.Z      指定目标 Agent 版本（须与 --with-agent 联用；省略时从 internal/agent/version.go 解析）
+  --allow-agent-downgrade    允许 --with-agent 将远程 MUI_AGENT_RELEASE_VERSION 降级（默认拒绝降级）
+  --with-status              随 --service all 一并构建并启动公开状态页容器 mui-status
+  --with-trivy               随 --service all 一并拉取并启动镜像漏洞扫描容器 mui-trivy
+  -h, --help                 显示帮助
 
 首次：cp deploy/publish.env.example deploy/publish.env，填写 SSH 主机和目录。
       deploy/publish.sh --init-env deploy/.env
 更新：deploy/publish.sh
+      deploy/publish.sh --service backend --with-agent
       deploy/publish.sh --service frontend
       deploy/publish.sh --service status
       deploy/publish.sh --service trivy
@@ -33,11 +38,17 @@ HELP
 die() { printf '发布失败：%s\n' "$*" >&2; exit 1; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --config|--service|--init-env)
+    --config|--service|--init-env|--agent-version)
       [[ $# -ge 2 && -n "$2" ]] || die "$1 需要参数"
-      case "$1" in --config) config=$2;; --service) service=$2;; --init-env) init_env=$2;; esac
+      case "$1" in
+        --config) config=$2;;
+        --service) service=$2;;
+        --init-env) init_env=$2;;
+        --agent-version) agent_version=$2;;
+      esac
       shift 2;;
     --with-agent) with_agent=1; shift;;
+    --allow-agent-downgrade) allow_agent_downgrade=1; shift;;
     --with-status) with_status_cli=1; shift;;
     --with-trivy) with_trivy_cli=1; shift;;
     -h|--help) usage; exit 0;;
@@ -81,6 +92,8 @@ while [[ "$REMOTE_DIR" == */ ]]; do REMOTE_DIR=${REMOTE_DIR%/}; done
 [[ "$COMPOSE_PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die 'COMPOSE_PROJECT 只能包含小写字母、数字、短横线和下划线'
 [[ -z "$init_env" || -f "$init_env" ]] || die "生产配置文件不存在：$init_env"
 [[ "$with_agent" == 0 || "$service" == all || "$service" == backend ]] || die '--with-agent 需要同时发布后端'
+[[ -z "$agent_version" || "$with_agent" == 1 ]] || die '--agent-version 只能与 --with-agent 一起使用'
+[[ "$allow_agent_downgrade" == 0 || "$with_agent" == 1 ]] || die '--allow-agent-downgrade 只能与 --with-agent 一起使用'
 for command in ssh tar; do command -v "$command" >/dev/null || die "本机缺少 $command"; done
 ssh_args=(-p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
 if [[ -n "$SSH_KEY" ]]; then
@@ -148,33 +161,26 @@ files=(go.mod go.sum THIRD_PARTY_NOTICES.md .dockerignore cmd internal web/src w
   deploy/Mui.Dockerfile deploy/Web.Dockerfile deploy/Status.Dockerfile deploy/Agent.Dockerfile deploy/build-agent.sh
   deploy/compose.yaml deploy/compose.web.yaml deploy/compose.backend.yaml deploy/nginx deploy/.env.example
   deploy/web.env.example deploy/publish.sh deploy/publish.env.example)
-if [[ "$with_agent" == 1 ]]; then
-  release_key=${MUI_RELEASE_KEY:-"$script_dir/.secrets/release.key"}
-  if [[ -n "${MUI_RELEASE_KEY:-}" && ! -f "$release_key" ]]; then
-    die "发布签名私钥不存在：$release_key"
-  fi
-  if [[ -f "$release_key" ]]; then
-    command -v go >/dev/null || die '自动签名需要本机安装 Go'
-  fi
-  found=0
-  for arch in amd64 arm64; do
-    [[ -d "$repo_dir/bin/$arch" ]] || continue
-    for file in mui-agent sing-box SHA256SUMS; do
-      [[ -f "$repo_dir/bin/$arch/$file" && ! -L "$repo_dir/bin/$arch/$file" ]] || die "缺少普通文件 bin/$arch/$file；先运行 deploy/build-agent.sh $arch"
-      files+=("bin/$arch/$file")
-    done
-    if [[ -f "$release_key" ]]; then
-      (cd "$repo_dir" && go run ./cmd/release-sign sign "$release_key" "bin/$arch")
-    fi
-    if [[ -f "$repo_dir/bin/$arch/SHA256SUMS.sig" ]]; then files+=("bin/$arch/SHA256SUMS.sig"); fi
-    found=1
+compare_semver() {
+  local IFS=.
+  local -a a b
+  read -r -a a <<< "$1"
+  read -r -a b <<< "$2"
+  local i
+  for i in 0 1 2; do
+    if (( 10#${a[i]} < 10#${b[i]} )); then echo -1; return; fi
+    if (( 10#${a[i]} > 10#${b[i]} )); then echo 1; return; fi
   done
-  [[ "$found" == 1 ]] || die '未找到 Agent 发布文件，请先运行 deploy/build-agent.sh'
-fi
+  echo 0
+}
 stage=
+local_tmp=
 cleanup() {
   local status=$?
   trap - EXIT
+  if [[ -n "$local_tmp" && -d "$local_tmp" ]]; then
+    rm -rf -- "$local_tmp" || true
+  fi
   if [[ -n "$stage" ]]; then
     # Only remove this invocation's mktemp directory, never a release or data.
     remote "$REMOTE_DIR" "$stage" <<'CLEAN' >/dev/null 2>&1 || true
@@ -185,6 +191,118 @@ CLEAN
   exit "$status"
 }
 trap cleanup EXIT
+if [[ "$with_agent" == 1 ]]; then
+  if [[ -z "$agent_version" ]]; then
+    version_go="$repo_dir/internal/agent/version.go"
+    [[ -f "$version_go" ]] || die '缺少 internal/agent/version.go，无法解析 Agent 版本号；请使用 --agent-version X.Y.Z'
+    agent_version=$(sed -n 's/^[[:space:]]*var Version = "\([^"]*\)"[[:space:]]*$/\1/p' "$version_go" | head -n 1)
+    [[ -n "$agent_version" ]] || die '无法从 internal/agent/version.go 解析 Agent 版本号'
+  fi
+  [[ "$agent_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "无效的 Agent 版本号：${agent_version}（必须是严格的 X.Y.Z 数字形式）"
+
+  release_key=${MUI_RELEASE_KEY:-"$script_dir/.secrets/release.key"}
+  if [[ -n "${MUI_RELEASE_KEY:-}" && ! -f "$release_key" ]]; then
+    die "发布签名私钥不存在：$release_key"
+  fi
+  if [[ -f "$release_key" ]]; then
+    command -v go >/dev/null || die '自动签名需要本机安装 Go'
+  fi
+
+  # 2a. Verify local amd64 & arm64 binaries exist and embed the target version.
+  version_re="(^|[^0-9.])${agent_version//./\\.}([^0-9.]|$)"
+  for arch in amd64 arm64; do
+    [[ -d "$repo_dir/bin/$arch" ]] || die "缺少目录 bin/${arch}；请先运行 deploy/build-agent.sh $arch"
+    for file in mui-agent sing-box SHA256SUMS; do
+      [[ -f "$repo_dir/bin/$arch/$file" && ! -L "$repo_dir/bin/$arch/$file" ]] || die "缺少普通文件 bin/$arch/${file}；先运行 deploy/build-agent.sh $arch"
+    done
+    LC_ALL=C grep -a -E -q "$version_re" "$repo_dir/bin/$arch/mui-agent" || \
+      die "本地 bin/$arch/mui-agent 内嵌版本号与目标版本 $agent_version 不一致；请先重新构建 Agent"
+  done
+
+  # 2b. Verify GitHub Release v<version> is published (non-draft, non-prerelease)
+  #     and its per-arch SHA256SUMS match local bin/<arch>/SHA256SUMS byte-for-byte.
+  command -v gh >/dev/null || die '使用 --with-agent 需要本机安装 gh CLI 以校验 GitHub Release'
+  release_meta=$(cd "$repo_dir" && gh release view "v$agent_version" --json isDraft,isPrerelease,tagName --jq '[.isDraft, .isPrerelease, .tagName] | @tsv' 2>/dev/null) || \
+    die "GitHub Release v$agent_version 不存在或无法访问；请先运行 deploy/release-agent.sh $agent_version"
+  IFS=$'\t' read -r rel_draft rel_pre rel_tag <<< "$release_meta"
+  [[ "$rel_draft" == false ]] || die "GitHub Release v$agent_version 是草稿（draft），拒绝发布"
+  [[ "$rel_pre" == false ]] || die "GitHub Release v$agent_version 是预发布版本（prerelease），拒绝发布"
+  [[ "$rel_tag" == "v$agent_version" ]] || die "GitHub Release 标签不匹配：期望 v${agent_version}，实际 ${rel_tag:-空}"
+
+  local_tmp=$(mktemp -d "${TMPDIR:-/tmp}/mui-publish-agent-XXXXXXXX")
+  for arch in amd64 arm64; do
+    manifest_asset="mui-agent-${agent_version}-linux-${arch}.SHA256SUMS"
+    (cd "$repo_dir" && gh release download "v$agent_version" --pattern "$manifest_asset" --dir "$local_tmp") >/dev/null 2>&1 || \
+      die "无法从 GitHub Release v$agent_version 下载 $manifest_asset"
+    [[ -f "$local_tmp/$manifest_asset" ]] || die "GitHub Release v$agent_version 缺少资产 $manifest_asset"
+    cmp -s "$local_tmp/$manifest_asset" "$repo_dir/bin/$arch/SHA256SUMS" || \
+      die "GitHub Release v$agent_version 的 $manifest_asset 与本地 bin/$arch/SHA256SUMS 内容不一致"
+  done
+  printf '预检：Agent 目标版本 %s（本地 amd64/arm64 二进制与 GitHub Release v%s SHA256SUMS 校验通过）\n' "$agent_version" "$agent_version"
+
+  # 2c. Read-only check of remote .env MUI_AGENT_RELEASE_VERSION before any remote writes.
+  if [[ -z "$init_env" ]]; then
+    remote_ver_status=$(remote "$REMOTE_DIR" <<'READ_AGENT_VER'
+set -euo pipefail
+env_file="$1/deploy/.env"
+if [[ ! -s "$env_file" ]]; then
+  printf 'MISSING\n'
+  exit 0
+fi
+awk '
+  /^[[:space:]]*MUI_AGENT_RELEASE_VERSION=/ {
+    val = substr($0, index($0, "=") + 1)
+    sub(/[[:space:]]*#.*/, "", val)
+    gsub(/^[[:space:]"'"'"']+|[[:space:]"'"'"']+$/, "", val)
+    found = 1
+    out = val
+  }
+  END {
+    if (found) printf "SET:%s\n", out
+    else printf "UNSET\n"
+  }
+' "$env_file"
+READ_AGENT_VER
+    )
+    case "$remote_ver_status" in
+      SET:*)
+        remote_cur_ver=${remote_ver_status#SET:}
+        if [[ "$remote_cur_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          ver_cmp=$(compare_semver "$agent_version" "$remote_cur_ver")
+          if [[ "$ver_cmp" == -1 ]]; then
+            if [[ "$allow_agent_downgrade" != 1 ]]; then
+              die "目标 Agent 版本（${agent_version}）低于远程当前版本（${remote_cur_ver}）；如确需降级请加 --allow-agent-downgrade"
+            fi
+            printf '警告：目标 Agent 版本（%s）低于远程当前版本（%s），已指定 --allow-agent-downgrade，继续发布。\n' "$agent_version" "$remote_cur_ver" >&2
+          elif [[ "$ver_cmp" == 0 ]]; then
+            printf '预检：远程 MUI_AGENT_RELEASE_VERSION 当前为 %s，版本未变化。\n' "$remote_cur_ver"
+          else
+            printf '预检：远程 MUI_AGENT_RELEASE_VERSION 将从 %s 更新为 %s。\n' "$remote_cur_ver" "$agent_version"
+          fi
+        elif [[ -z "$remote_cur_ver" ]]; then
+          printf '预检：远程 MUI_AGENT_RELEASE_VERSION 当前为空，将更新为 %s。\n' "$agent_version"
+        else
+          printf '预检：远程 MUI_AGENT_RELEASE_VERSION 当前为 %s，将更新为 %s。\n' "$remote_cur_ver" "$agent_version"
+        fi
+        ;;
+      UNSET)
+        printf '预检：远程 .env 未配置 MUI_AGENT_RELEASE_VERSION（未启用 GitHub Release 分发），将跳过版本更新。\n'
+        ;;
+      MISSING)
+        ;;
+    esac
+  fi
+
+  for arch in amd64 arm64; do
+    for file in mui-agent sing-box SHA256SUMS; do
+      files+=("bin/$arch/$file")
+    done
+    if [[ -f "$release_key" ]]; then
+      (cd "$repo_dir" && go run ./cmd/release-sign sign "$release_key" "bin/$arch")
+    fi
+    if [[ -f "$repo_dir/bin/$arch/SHA256SUMS.sig" ]]; then files+=("bin/$arch/SHA256SUMS.sig"); fi
+  done
+fi
 printf '检查远程主机 %s…\n' "$SSH_HOST"
 printf '远程发布目录：%s\n' "$REMOTE_DIR"
 stage=$(remote "$REMOTE_DIR" "$init_env" <<'PREFLIGHT'
@@ -222,11 +340,11 @@ COPYFILE_DISABLE=1 tar ${tar_flags[@]+"${tar_flags[@]}"} -czf - -C "$repo_dir" "
 if [[ -n "$init_env" ]]; then
   ssh "${ssh_args[@]}" "$SSH_HOST" "umask 077; cat > $(quote "$stage/.publish-env")" < "$init_env"
 fi
-remote "$REMOTE_DIR" "$stage" "$service" "$COMPOSE_PROJECT" "$HEALTH_TIMEOUT" "$with_agent" "$WITH_STATUS" "$WITH_TRIVY" "$TRIVY_HEALTH_TIMEOUT" "${compose_files[@]}" <<'PUBLISH'
+remote "$REMOTE_DIR" "$stage" "$service" "$COMPOSE_PROJECT" "$HEALTH_TIMEOUT" "$with_agent" "$WITH_STATUS" "$WITH_TRIVY" "$TRIVY_HEALTH_TIMEOUT" "$agent_version" "${compose_files[@]}" <<'PUBLISH'
 set -euo pipefail
 umask 077
-root=$1; stage=$2; service=$3; project=$4; timeout=$5; with_agent=$6; with_status=$7; with_trivy=$8; trivy_timeout=$9
-shift 9
+root=$1; stage=$2; service=$3; project=$4; timeout=$5; with_agent=$6; with_status=$7; with_trivy=$8; trivy_timeout=$9; agent_version=${10}
+shift 10
 exec 9>"$root/.publish.lock"
 flock -n 9 || { echo '另一场发布正在进行，请稍后重试' >&2; exit 1; }
 if [[ -f "$stage/.publish-env" ]]; then
@@ -258,6 +376,7 @@ on_error() {
   echo '若容器已更新，请检查其状态后重试；数据库迁移不会自动回退。' >&2
 }
 trap on_error ERR
+agent_release_env_active=0
 if [[ "$with_agent" == 1 ]]; then
   for arch in amd64 arm64; do
     [[ -d "$release/bin/$arch" ]] || continue
@@ -267,6 +386,42 @@ if [[ "$with_agent" == 1 ]]; then
       awk 'NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-fA-F]/ || ($2 != "mui-agent" && $2 != "sing-box") || seen[$2]++ {bad=1} END {exit (bad || NR != 2)}' SHA256SUMS
       sha256sum -c --status SHA256SUMS)
   done
+  # Update MUI_AGENT_RELEASE_VERSION in remote .env BEFORE compose config/build/up
+  # so Docker Compose sees the new environment value and recreates mui-service.
+  if grep -Eq '^[[:space:]]*MUI_AGENT_RELEASE_VERSION=' "$root/deploy/.env"; then
+    agent_release_env_active=1
+    bak_ts=$(date -u +%Y%m%dT%H%M%SZ)
+    bak_path="$root/deploy/.env.bak.$bak_ts"
+    bak_seq=1
+    while [[ -e "$bak_path" ]]; do
+      bak_path=$(printf '%s/deploy/.env.bak.%s.%02d' "$root" "$bak_ts" "$bak_seq")
+      ((bak_seq+=1))
+    done
+    install -m 600 "$root/deploy/.env" "$bak_path"
+    env_baks=()
+    while IFS= read -r bak_item; do
+      [[ -n "$bak_item" ]] && env_baks+=("$bak_item")
+    done < <(find "$root/deploy" -maxdepth 1 -type f -name '.env.bak.*' | LC_ALL=C sort)
+    if (( ${#env_baks[@]} > 5 )); then
+      prune_end=$(( ${#env_baks[@]} - 5 ))
+      for (( idx=0; idx<prune_end; idx++ )); do
+        rm -f -- "${env_baks[$idx]}"
+      done
+    fi
+    tmp_env=$(mktemp "$root/deploy/.env.tmp.XXXXXXXX")
+    awk -v ver="$agent_version" '
+      /^[[:space:]]*MUI_AGENT_RELEASE_VERSION=/ {
+        print "MUI_AGENT_RELEASE_VERSION=" ver
+        next
+      }
+      { print }
+    ' "$root/deploy/.env" > "$tmp_env"
+    install -m 600 "$tmp_env" "$tmp_env.next"
+    mv -f -- "$tmp_env.next" "$root/deploy/.env"
+    rm -f -- "$tmp_env"
+  else
+    printf '警告：远程未启用 GitHub Release 分发，跳过版本更新\n' >&2
+  fi
 fi
 # Build sources first; running containers are untouched if validation/build fails.
 compose=(docker compose --project-name "$project" --env-file "$root/deploy/.env")
@@ -377,6 +532,19 @@ if [[ "$service" == all || "$service" == frontend ]]; then
 fi
 if [[ "$use_status" == 1 ]]; then
   "${compose[@]}" exec -T mui-status wget -T 10 -q -O /dev/null http://127.0.0.1:8089/healthz </dev/null
+fi
+if [[ "$with_agent" == 1 && "$agent_release_env_active" == 1 ]]; then
+  # Filter strictly for MUI_AGENT_RELEASE_VERSION; never print any other container env vars.
+  actual_agent_ver=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' mui-service | awk -F= '$1 == "MUI_AGENT_RELEASE_VERSION" { val = substr($0, index($0, "=") + 1) } END { print val }')
+  if [[ "$actual_agent_ver" != "$agent_version" ]]; then
+    compose_fix="docker compose --project-name $project --env-file $root/deploy/.env"
+    for f in "$@"; do compose_fix+=" -f $release/deploy/$f"; done
+    compose_fix+=" up -d --no-deps --no-build mui-service"
+    printf '错误：mui-service 容器内生效的 MUI_AGENT_RELEASE_VERSION 为「%s」，与目标版本 %s 不一致。\n' "$actual_agent_ver" "$agent_version" >&2
+    printf '请人工执行以下命令重建容器使环境变量生效（docker restart 不会重新读取 .env）：\n  %s\n' "$compose_fix" >&2
+    exit 1
+  fi
+  printf '面板 Agent 发布版本：%s（已生效）\n' "$actual_agent_ver"
 fi
 "${compose[@]}" ps "${all_services[@]}"
 previous_name=

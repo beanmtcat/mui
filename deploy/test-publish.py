@@ -25,8 +25,14 @@ class PublishTest(unittest.TestCase):
         self.mock = self.base / "commands"
         self.mock.mkdir()
         self.log = self.base / "docker.jsonl"
+        self.ssh_log = self.base / "ssh.jsonl"
+        self.container_env = self.base / "container-env.json"
+        self.gh_state = self.base / "gh-mock.json"
         self.env = dict(os.environ, PATH=str(self.mock) + os.pathsep + os.environ["PATH"],
-                        PUBLISH_MOCK_LOG=str(self.log))
+                        PUBLISH_MOCK_LOG=str(self.log),
+                        PUBLISH_MOCK_SSH_LOG=str(self.ssh_log),
+                        PUBLISH_MOCK_CONTAINER_ENV=str(self.container_env),
+                        PUBLISH_MOCK_GH_STATE=str(self.gh_state))
         self.script = SCRIPT
         self.config = self.base / "publish.env"
         self.config.write_text("SSH_HOST=test-target\nREMOTE_DIR=" + shlex.quote(str(self.remote)) +
@@ -34,16 +40,18 @@ class PublishTest(unittest.TestCase):
         self.production = self.base / "production.env"
         self.production.write_text("MUI_SECRET=must-stay-secret\nMUI_DB_PASSWORD=another-secret\n")
         self.command("ssh", r'''
-import os, subprocess, sys
+import json, os, subprocess, sys
 args = sys.argv[1:]
 while args and args[0].startswith('-'):
     option = args.pop(0)
     if option in ('-p','-o','-i'): args.pop(0)
 assert args.pop(0) == 'test-target', args
+with open(os.environ['PUBLISH_MOCK_SSH_LOG'], 'a') as stream:
+    stream.write(json.dumps(args) + '\n')
 raise SystemExit(subprocess.call(['bash','-c',args[0]]))
 ''')
         self.command("docker", r'''
-import json, os, sys
+import json, os, pathlib, sys
 args = sys.argv[1:]
 # Capability probes are not build steps.
 if args == ['compose','build','--help']: print('--print'); raise SystemExit(0)
@@ -56,6 +64,21 @@ if args[:2] == ['buildx','bake']:
     if sys.stdin.read() != '{"target": {}}\n': raise SystemExit(26)
     if failure == 'bake': raise SystemExit(28)
     raise SystemExit(0)
+if args and args[0] == 'inspect':
+    state_path = pathlib.Path(os.environ['PUBLISH_MOCK_CONTAINER_ENV'])
+    env_map = json.loads(state_path.read_text()) if state_path.exists() else {}
+    if 'PUBLISH_MOCK_INSPECT_AGENT_VERSION' in os.environ:
+        override = os.environ['PUBLISH_MOCK_INSPECT_AGENT_VERSION']
+        if override == '__UNSET__':
+            env_map.pop('MUI_AGENT_RELEASE_VERSION', None)
+        else:
+            env_map['MUI_AGENT_RELEASE_VERSION'] = override
+    # Always emit realistic secret env vars so tests verify publish.sh filters strictly.
+    env_map.setdefault('MUI_SECRET', 'must-stay-secret')
+    env_map.setdefault('MUI_DB_PASSWORD', 'another-secret')
+    for k, v in env_map.items():
+        print(f'{k}={v}')
+    raise SystemExit(0)
 if args and args[0] == 'compose':
     # Compose exec forwards stdin even with -T. Simulate that behavior so
     # the health check cannot swallow the rest of the remote Bash program.
@@ -64,6 +87,17 @@ if args and args[0] == 'compose':
         raise SystemExit(1)
     for step in ('build','up','exec'):
         if step in args and failure == step: raise SystemExit(27)
+    if 'up' in args and 'mui-service' in args and '--env-file' in args:
+        env_file = pathlib.Path(args[args.index('--env-file') + 1])
+        parsed = {}
+        if env_file.is_file():
+            for line in env_file.read_text().splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith('#') or '=' not in stripped:
+                    continue
+                key, val = stripped.split('=', 1)
+                parsed[key.strip()] = val.strip()
+        pathlib.Path(os.environ['PUBLISH_MOCK_CONTAINER_ENV']).write_text(json.dumps(parsed))
     if '--print' in args: print('{"target": {}}')
     if 'ps' in args: print('mui-service healthy; mui-web healthy')
 ''')
@@ -98,6 +132,14 @@ else: raise SystemExit(subprocess.call(['/bin/mv',*args]))
 
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def ssh_calls(self):
+        return [json.loads(line) for line in self.ssh_log.read_text().splitlines()] if self.ssh_log.exists() else []
+
+    def clear_logs(self):
+        for path in (self.log, self.ssh_log):
+            if path.exists():
+                path.unlink()
 
     def initialize(self):
         self.run_publish("--init-env", str(self.production))
@@ -220,7 +262,89 @@ else: raise SystemExit(subprocess.call(['/bin/mv',*args]))
         self.assertNotIn("发布成功", result.stdout)
         self.assertEqual((self.remote / "current").resolve(), previous)
 
-    def agent_fixture(self, corrupt=False):
+    def install_mock_gh(self):
+        self.command("gh", r'''
+import json, os, pathlib, sys
+state_path = pathlib.Path(os.environ['PUBLISH_MOCK_GH_STATE'])
+state = json.loads(state_path.read_text()) if state_path.exists() else {}
+args = sys.argv[1:]
+if len(args) >= 3 and args[:2] == ['release', 'view']:
+    tag = args[2]
+    rel = state.get(tag)
+    if not rel or rel.get('missing'):
+        sys.stderr.write(f'release not found: {tag}\n')
+        raise SystemExit(1)
+    draft = 'true' if rel.get('draft') else 'false'
+    pre = 'true' if rel.get('prerelease') else 'false'
+    print(f'{draft}\t{pre}\t{rel.get("tag", tag)}')
+    raise SystemExit(0)
+if len(args) >= 3 and args[:2] == ['release', 'download']:
+    tag = args[2]
+    rel = state.get(tag)
+    if not rel or rel.get('missing'):
+        raise SystemExit(1)
+    pattern = None
+    dest = pathlib.Path('.')
+    i = 3
+    while i < len(args):
+        if args[i] == '--pattern' and i + 1 < len(args):
+            pattern = args[i + 1]; i += 2
+        elif args[i] == '--dir' and i + 1 < len(args):
+            dest = pathlib.Path(args[i + 1]); i += 2
+        else:
+            i += 1
+    assets = rel.get('assets', {})
+    if pattern not in assets:
+        raise SystemExit(1)
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / pattern).write_text(assets[pattern])
+    raise SystemExit(0)
+sys.stderr.write(f'unexpected gh args: {args}\n')
+raise SystemExit(2)
+''')
+
+    def write_agent_binaries(self, source, version="0.6.40", binary_versions=None, corrupt=False,
+                             release_version=None, gh_draft=False, gh_prerelease=False,
+                             gh_missing=False, gh_bad_sum_arch=None, update_version_go=True):
+        if update_version_go and version is not None:
+            vgo = source / "internal/agent/version.go"
+            vgo.parent.mkdir(parents=True, exist_ok=True)
+            vgo.write_text(f'package agent\n\nvar Version = "{version}"\n')
+        rel_ver = release_version or version or "0.6.40"
+        assets = {}
+        for arch in ("amd64", "arm64"):
+            artifacts = source / "bin" / arch
+            artifacts.mkdir(parents=True, exist_ok=True)
+            bin_ver = (binary_versions or {}).get(arch, rel_ver)
+            manifest = []
+            for name in ("mui-agent", "sing-box"):
+                payload = (f"{name} binary {bin_ver}\n" if name == "mui-agent" else f"{name}\n").encode()
+                (artifacts / name).write_bytes(payload)
+                manifest.append(hashlib.sha256(payload).hexdigest() + "  " + name)
+            manifest_text = "\n".join(manifest) + "\n"
+            (artifacts / "SHA256SUMS").write_text(manifest_text)
+            if arch == "amd64":
+                (artifacts / "release.key").write_text("never-upload-this-key")
+            if corrupt and arch == "amd64":
+                (artifacts / "mui-agent").write_bytes(f"wrong checksum {bin_ver}\n".encode())
+            asset_name = f"mui-agent-{rel_ver}-linux-{arch}.SHA256SUMS"
+            if gh_bad_sum_arch == arch:
+                assets[asset_name] = ("0" * 64) + "  mui-agent\n" + ("1" * 64) + "  sing-box\n"
+            else:
+                assets[asset_name] = manifest_text
+        state = json.loads(self.gh_state.read_text()) if self.gh_state.exists() else {}
+        state[f"v{rel_ver}"] = {
+            "tag": f"v{rel_ver}",
+            "draft": gh_draft,
+            "prerelease": gh_prerelease,
+            "missing": gh_missing,
+            "assets": assets,
+        }
+        self.gh_state.write_text(json.dumps(state))
+
+    def agent_fixture(self, corrupt=False, version="0.6.40", binary_versions=None,
+                      release_version=None, gh_draft=False, gh_prerelease=False,
+                      gh_missing=False, gh_bad_sum_arch=None):
         source = self.base / "source"
         files = ("go.mod", "go.sum", "THIRD_PARTY_NOTICES.md", ".dockerignore", "web/package.json", "web/package-lock.json",
                  "web/tsconfig.json", "web/vite.config.ts", "web/index.html", "status-web/package.json",
@@ -240,23 +364,19 @@ else: raise SystemExit(subprocess.call(['/bin/mv',*args]))
             (source / name).mkdir(parents=True, exist_ok=True)
         self.script = source / "deploy/publish.sh"
         self.script.write_bytes(SCRIPT.read_bytes())
-        artifacts = source / "bin/amd64"
-        artifacts.mkdir(parents=True)
-        manifest = []
-        for name in ("mui-agent", "sing-box"):
-            payload = name.encode()
-            (artifacts / name).write_bytes(payload)
-            manifest.append(hashlib.sha256(payload).hexdigest() + "  " + name)
-        (artifacts / "SHA256SUMS").write_text("\n".join(manifest) + "\n")
-        (artifacts / "release.key").write_text("never-upload-this-key")
-        if corrupt:
-            (artifacts / "mui-agent").write_text("wrong checksum")
+        self.install_mock_gh()
+        self.write_agent_binaries(
+            source, version=version, binary_versions=binary_versions, corrupt=corrupt,
+            release_version=release_version, gh_draft=gh_draft, gh_prerelease=gh_prerelease,
+            gh_missing=gh_missing, gh_bad_sum_arch=gh_bad_sum_arch,
+        )
         self.command("sha256sum", r'''
 import hashlib, pathlib
 for line in pathlib.Path('SHA256SUMS').read_text().splitlines():
     digest, name = line.split()
     if hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest() != digest: raise SystemExit(1)
 ''')
+        return source
 
     def test_agent_files_are_checked_and_published_without_private_keys(self):
         self.agent_fixture()
@@ -481,6 +601,227 @@ assert pathlib.Path(args[3]).read_text() == 'private-fixture-key'
         self.assertEqual(len(ipam_custom), 1)
         self.assertEqual(ipam_custom[0]["subnet"], "10.89.0.0/24")
         self.assertNotIn("gateway", ipam_custom[0])
+
+    # ── Agent release version automation tests ───────────────────────────────
+
+    def init_with_agent_env(self, version="0.6.39", extra_env=""):
+        self.production.write_text(
+            "# Production config\n"
+            "MUI_SECRET=must-stay-secret\n"
+            "MUI_DB_PASSWORD=another-secret\n"
+            f"MUI_AGENT_RELEASE_VERSION={version}\n"
+            "MUI_TRIVY_TOKEN=" + ("a" * 64) + "\n"
+            + extra_env
+        )
+        return self.initialize()
+
+    def test_agent_version_parsed_from_version_go_and_overridden_by_flag(self):
+        source = self.agent_fixture(version="0.6.40")
+        self.init_with_agent_env("0.6.39")
+        self.clear_logs()
+
+        # 1. Parsed automatically from internal/agent/version.go (0.6.40).
+        result = self.run_publish("--service", "backend", "--with-agent")
+        self.assertIn("面板 Agent 发布版本：0.6.40（已生效）", result.stdout)
+        self.assertIn("MUI_AGENT_RELEASE_VERSION=0.6.40\n", (self.remote / "deploy/.env").read_text())
+
+        # 2. Overridden explicitly via --agent-version 0.6.41 while version.go stays 0.6.40.
+        self.write_agent_binaries(source, version="0.6.40", release_version="0.6.41", update_version_go=False)
+        self.clear_logs()
+        result2 = self.run_publish("--service", "backend", "--with-agent", "--agent-version", "0.6.41")
+        self.assertIn("面板 Agent 发布版本：0.6.41（已生效）", result2.stdout)
+        self.assertIn("MUI_AGENT_RELEASE_VERSION=0.6.41\n", (self.remote / "deploy/.env").read_text())
+
+        # 3. --agent-version without --with-agent is rejected before SSH.
+        self.clear_logs()
+        result3 = self.run_publish("--service", "backend", "--agent-version", "0.6.41", ok=False)
+        self.assertIn("--agent-version 只能与 --with-agent 一起使用", result3.stderr)
+        self.assertFalse(self.ssh_calls())
+
+    def test_invalid_agent_version_format_aborts_before_remote(self):
+        source = self.agent_fixture(version="0.6.40")
+        previous = self.init_with_agent_env("0.6.39")
+        before_env = (self.remote / "deploy/.env").read_bytes()
+        for bad in ("v0.6.40", "0.6", "0.6.40-rc1", "0.6.40.1", "abc"):
+            with self.subTest(bad=bad):
+                self.clear_logs()
+                result = self.run_publish("--service", "backend", "--with-agent", "--agent-version", bad, ok=False)
+                self.assertIn("无效的 Agent 版本号", result.stderr)
+                self.assertFalse(self.ssh_calls())
+                self.assertFalse(self.calls())
+                self.assertEqual((self.remote / "deploy/.env").read_bytes(), before_env)
+                self.assertEqual((self.remote / "current").resolve(), previous)
+        # Also invalid version inside internal/agent/version.go.
+        (source / "internal/agent/version.go").write_text('package agent\nvar Version = "v0.6.40"\n')
+        self.clear_logs()
+        result = self.run_publish("--service", "backend", "--with-agent", ok=False)
+        self.assertIn("无效的 Agent 版本号", result.stderr)
+        self.assertFalse(self.ssh_calls())
+
+    def test_local_binary_version_mismatch_aborts_before_remote(self):
+        for mismatched_arch in ("amd64", "arm64"):
+            with self.subTest(arch=mismatched_arch):
+                source = self.agent_fixture(version="0.6.40", binary_versions={mismatched_arch: "0.6.39"})
+                if not (self.remote / "deploy/.env").exists():
+                    previous = self.init_with_agent_env("0.6.39")
+                else:
+                    previous = (self.remote / "current").resolve()
+                before_env = (self.remote / "deploy/.env").read_bytes()
+                self.clear_logs()
+                result = self.run_publish("--service", "backend", "--with-agent", ok=False)
+                self.assertIn(f"bin/{mismatched_arch}/mui-agent 内嵌版本号与目标版本 0.6.40 不一致", result.stderr)
+                self.assertFalse(self.ssh_calls())
+                self.assertFalse(self.calls())
+                self.assertEqual((self.remote / "deploy/.env").read_bytes(), before_env)
+                self.assertEqual((self.remote / "current").resolve(), previous)
+                # Ensure source reference used.
+                self.assertTrue((source / "bin" / mismatched_arch / "mui-agent").is_file())
+
+    def test_github_release_missing_draft_prerelease_or_checksum_mismatch_aborts_before_remote(self):
+        cases = [
+            ("missing", {"gh_missing": True}, "不存在或无法访问"),
+            ("draft", {"gh_draft": True}, "草稿"),
+            ("prerelease", {"gh_prerelease": True}, "预发布"),
+            ("bad_amd64_sum", {"gh_bad_sum_arch": "amd64"}, "SHA256SUMS 内容不一致"),
+            ("bad_arm64_sum", {"gh_bad_sum_arch": "arm64"}, "SHA256SUMS 内容不一致"),
+        ]
+        source = self.agent_fixture(version="0.6.40")
+        previous = self.init_with_agent_env("0.6.39")
+        before_env = (self.remote / "deploy/.env").read_bytes()
+        for label, kwargs, expected_err in cases:
+            with self.subTest(case=label):
+                self.write_agent_binaries(source, version="0.6.40", **kwargs)
+                self.clear_logs()
+                result = self.run_publish("--service", "backend", "--with-agent", ok=False)
+                self.assertIn(expected_err, result.stderr)
+                self.assertFalse(self.ssh_calls())
+                self.assertFalse(self.calls())
+                self.assertEqual((self.remote / "deploy/.env").read_bytes(), before_env)
+                self.assertEqual((self.remote / "current").resolve(), previous)
+
+    def test_agent_downgrade_rejected_unless_allowed(self):
+        self.agent_fixture(version="0.6.39")
+        previous = self.init_with_agent_env("0.6.40")
+        before_env = (self.remote / "deploy/.env").read_bytes()
+        self.clear_logs()
+
+        # Without --allow-agent-downgrade: fails before touching remote.
+        result = self.run_publish("--service", "backend", "--with-agent", ok=False)
+        self.assertIn("低于远程当前版本（0.6.40）", result.stderr)
+        self.assertFalse(self.calls())
+        self.assertEqual((self.remote / "deploy/.env").read_bytes(), before_env)
+        self.assertEqual(list((self.remote / "deploy").glob(".env.bak.*")), [])
+        self.assertEqual((self.remote / "current").resolve(), previous)
+
+        # --allow-agent-downgrade without --with-agent is rejected before SSH.
+        self.clear_logs()
+        result_bad = self.run_publish("--service", "backend", "--allow-agent-downgrade", ok=False)
+        self.assertIn("--allow-agent-downgrade 只能与 --with-agent 一起使用", result_bad.stderr)
+        self.assertFalse(self.ssh_calls())
+
+        # With --allow-agent-downgrade: succeeds and updates .env to 0.6.39.
+        self.clear_logs()
+        result_ok = self.run_publish("--service", "backend", "--with-agent", "--allow-agent-downgrade")
+        self.assertIn("已指定 --allow-agent-downgrade", result_ok.stderr)
+        self.assertIn("面板 Agent 发布版本：0.6.39（已生效）", result_ok.stdout)
+        self.assertIn("MUI_AGENT_RELEASE_VERSION=0.6.39\n", (self.remote / "deploy/.env").read_text())
+
+    def test_same_agent_version_is_idempotent(self):
+        self.agent_fixture(version="0.6.40")
+        self.init_with_agent_env("0.6.40")
+        before_env = (self.remote / "deploy/.env").read_bytes()
+        self.clear_logs()
+        result = self.run_publish("--service", "backend", "--with-agent")
+        self.assertIn("版本未变化", result.stdout)
+        self.assertIn("面板 Agent 发布版本：0.6.40（已生效）", result.stdout)
+        self.assertEqual((self.remote / "deploy/.env").read_bytes(), before_env)
+
+    def test_remote_env_updates_only_agent_version_preserves_bytes_mode_and_prunes_backups(self):
+        source = self.agent_fixture(version="0.6.39")
+        original = (
+            "# Header comment with UTF-8 中文注释\n"
+            "\n"
+            "MUI_SECRET=must-stay-secret\n"
+            "# Keep this comment and ordering intact\n"
+            "MUI_DB_DSN=postgres://mui:another-secret@db:5432/mui?sslmode=disable\n"
+            "MUI_AGENT_RELEASE_VERSION=0.6.38\n"
+            "MUI_TRIVY_TOKEN=" + ("b" * 64) + "\n"
+            "MUI_EXTRA_QUOTED=\"keep = spaces and # hash\"\n"
+        )
+        self.production.write_text(original)
+        self.initialize()
+
+        for ver in ("0.6.39", "0.6.40", "0.6.41", "0.6.42", "0.6.43", "0.6.44"):
+            self.write_agent_binaries(source, version=ver)
+            self.run_publish("--service", "backend", "--with-agent")
+
+        remote_env = self.remote / "deploy/.env"
+        expected = original.replace("MUI_AGENT_RELEASE_VERSION=0.6.38", "MUI_AGENT_RELEASE_VERSION=0.6.44")
+        self.assertEqual(remote_env.read_bytes(), expected.encode())
+        self.assertEqual(stat.S_IMODE(remote_env.stat().st_mode), 0o600)
+
+        backups = sorted((self.remote / "deploy").glob(".env.bak.*"))
+        self.assertEqual(len(backups), 5, [b.name for b in backups])
+        for bak in backups:
+            self.assertEqual(stat.S_IMODE(bak.stat().st_mode), 0o600)
+        backup_versions = [
+            re.search(r"^MUI_AGENT_RELEASE_VERSION=(.+)$", b.read_text(), re.M).group(1)
+            for b in backups
+        ]
+        # 6 updates backed up 0.6.38..0.6.43; oldest (0.6.38) must be pruned, 0.6.39..0.6.43 kept.
+        self.assertEqual(backup_versions, ["0.6.39", "0.6.40", "0.6.41", "0.6.42", "0.6.43"])
+
+    def test_remote_env_without_agent_release_key_skips_update_with_warning(self):
+        self.agent_fixture(version="0.6.40")
+        self.initialize()
+        before_env = (self.remote / "deploy/.env").read_bytes()
+        self.assertNotIn(b"MUI_AGENT_RELEASE_VERSION", before_env)
+        self.clear_logs()
+
+        result = self.run_publish("--service", "backend", "--with-agent")
+        self.assertIn("远程未启用 GitHub Release 分发，跳过版本更新", result.stderr)
+        self.assertIn("发布成功", result.stdout)
+        self.assertEqual((self.remote / "deploy/.env").read_bytes(), before_env)
+        self.assertEqual(list((self.remote / "deploy").glob(".env.bak.*")), [])
+        self.assertFalse(any(call and call[0] == "inspect" for call in self.calls()))
+
+    def test_post_deploy_container_env_mismatch_fails_with_manual_fix_command(self):
+        self.agent_fixture(version="0.6.40")
+        previous = self.init_with_agent_env("0.6.39")
+        self.clear_logs()
+        self.env["PUBLISH_MOCK_INSPECT_AGENT_VERSION"] = "0.6.39"
+        result = self.run_publish("--service", "backend", "--with-agent", ok=False)
+        self.assertIn("与目标版本 0.6.40 不一致", result.stderr)
+        self.assertIn("docker compose --project-name mui --env-file", result.stderr)
+        self.assertIn("up -d --no-deps --no-build mui-service", result.stderr)
+        self.assertNotIn("发布成功", result.stdout)
+        self.assertEqual((self.remote / "current").resolve(), previous)
+
+    def test_agent_publish_output_never_leaks_env_secrets(self):
+        self.agent_fixture(version="0.6.40")
+        fake_db_pw = "fake-db-pass-987654"
+        fake_secret = "fake-mui-secret-123456"
+        fake_trivy = "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f"
+        self.production.write_text(
+            f"MUI_SECRET={fake_secret}\n"
+            f"MUI_DB_PASSWORD={fake_db_pw}\n"
+            f"MUI_TRIVY_TOKEN={fake_trivy}\n"
+            "MUI_AGENT_RELEASE_VERSION=0.6.39\n"
+        )
+        self.initialize()
+
+        # 1. Success path.
+        res_ok = self.run_publish("--service", "backend", "--with-agent")
+        combined_ok = res_ok.stdout + res_ok.stderr
+        for secret in (fake_db_pw, fake_secret, fake_trivy):
+            self.assertNotIn(secret, combined_ok)
+
+        # 2. Failure path during post-deploy inspect.
+        self.env["PUBLISH_MOCK_INSPECT_AGENT_VERSION"] = "0.6.39"
+        res_fail = self.run_publish("--service", "backend", "--with-agent", ok=False)
+        combined_fail = res_fail.stdout + res_fail.stderr
+        for secret in (fake_db_pw, fake_secret, fake_trivy):
+            self.assertNotIn(secret, combined_fail)
 
 
 if __name__ == "__main__":

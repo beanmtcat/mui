@@ -91,11 +91,13 @@ CREATE DATABASE mui WITH OWNER mui ENCODING 'UTF8';
 
 目标服务器必须能访问 GitHub Release；访问不了时，为该服务器配置 Agent SOCKS5 代理，或使用“手工安装”把同一 Release 的归档上传到服务器。面板请求最多等待 20 秒，后台读取最多运行 5 分钟；成功后缓存哈希，失败后五分钟内复用错误。旧的 `v0.6.18`、`v0.6.19`、`v0.6.20` 标签指向未包含 GitHub 分发代码的提交，不应再用于在线接入。
 
-发布顺序：
+发布顺序（标准流程：`build-agent.sh` → `release-agent.sh` → `publish.sh --service backend --with-agent [--agent-version X.Y.Z]`）：
 
-1. 在包含安装脚本和 Agent 0.6.31 代码的**干净提交**上构建并签名 amd64、arm64：`./deploy/build-agent.sh amd64 v1.14.4 0.6.31` 和 `./deploy/build-agent.sh arm64 v1.14.4 0.6.31`。脚本同时导出每个架构的签名清单供面板查询；归档内也保留同一份清单。已固定发布公钥的 Agent 必须继续使用同一私钥。
-2. 运行 `./deploy/release-agent.sh 0.6.31`；脚本检查工作区干净、提交内的 Agent 版本号和标签相同，再创建标签与 GitHub Release。确认两个归档均可下载，且标签指向构建所用的提交。
-3. 然后把面板服务器 `deploy/.env` 中的 `MUI_AGENT_RELEASE_VERSION` 改为 `0.6.31`，确认 `MUI_RELEASE_PUBLIC_KEY` 与签名私钥匹配，再发布面板。版本号必须与 Release 标签一致；无需 `--with-agent`。未升级到支持 GitHub 下载的旧 Agent 需用新接入命令重装一次。
+1. 在包含安装脚本和目标版本 Agent 代码的**干净提交**上构建并签名 amd64、arm64：`./deploy/build-agent.sh amd64` 和 `./deploy/build-agent.sh arm64`（可选传第二个参数 sing-box 版本与第三个参数 Agent 版本）。脚本同时导出每个架构的签名清单供面板查询；归档内也保留同一份清单。已固定发布公钥的 Agent 必须继续使用同一私钥。
+2. 运行 `./deploy/release-agent.sh X.Y.Z`；脚本检查工作区干净、提交内的 Agent 版本号和标签相同，再创建标签与 GitHub Release。确认两个归档与独立清单均可下载，且标签指向构建所用的提交。
+3. 运行 `./deploy/publish.sh --service backend --with-agent`（可选 `--agent-version X.Y.Z` 显式指定版本，默认从 `internal/agent/version.go` 解析；若远程 `.env` 尚未启用 `MUI_AGENT_RELEASE_VERSION` 可先首次添加并确认 `MUI_RELEASE_PUBLIC_KEY` 与签名私钥匹配）。脚本会在本地预检双架构二进制内嵌版本、GitHub Release 非草稿/非预发布及 `SHA256SUMS` 逐字节一致，再备份并原子更新远程 `deploy/.env` 中的 `MUI_AGENT_RELEASE_VERSION`，重建 `mui-service` 并在健康检查通过后核对容器实际生效的版本。未升级到支持 GitHub 下载的旧 Agent 需用新接入命令重装一次。
+
+> **重要**：修改 `.env` 后必须执行 `docker compose up -d` 重建容器；`docker restart` 不会重新读取环境变量。
 
 版本号固定到一个 Release，不会自动跟随 `latest`。发布后不要重新打包或替换归档，否则已缓存的摘要和服务器下载的文件可能不一致。
 
