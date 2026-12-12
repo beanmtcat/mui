@@ -237,7 +237,8 @@ func runFixedCommandEnv(parent context.Context, timeout time.Duration, extraEnv 
 	cmd.WaitDelay = time.Second
 
 	var buf limitedBuffer
-	buf.limit = healthMaxOutputBytes
+	// Keep one extra byte past healthMaxOutputBytes so callers can detect output truncation.
+	buf.limit = healthMaxOutputBytes + 1
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
 

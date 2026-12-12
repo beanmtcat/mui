@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -88,6 +89,9 @@ func command(name string, args ...string) (string, error) {
 func ServeHelper() error {
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		return errors.New("helper must run as root on Linux")
+	}
+	if err := cleanupLegacyAPTConfigs(HelperHealthStateDir); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(SocketPath), 0755); err != nil {
 		return err

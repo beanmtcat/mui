@@ -164,6 +164,10 @@ func collectSSHFacts(ctx context.Context, env healthEnv, facts *shared.HealthFac
 		recordErr("ssh", err)
 		return "", ""
 	}
+	if len(out) > healthMaxOutputBytes {
+		recordErr("ssh", errors.New("sshd -T 输出超过读取上限"))
+		return "", ""
+	}
 	sshFacts.Global = parseSSHDTest(out)
 	if len(sshFacts.Global) == 0 {
 		recordErr("ssh", errors.New("sshd -T 未输出有效配置"))
@@ -173,6 +177,10 @@ func collectSSHFacts(ctx context.Context, env healthEnv, facts *shared.HealthFac
 	rootOut, err := env.Run(ctx, sshdBin, "-T", "-C", "user=root,host=,addr=")
 	if err != nil {
 		recordErr("ssh_root", err)
+		return out, ""
+	}
+	if len(rootOut) > healthMaxOutputBytes {
+		recordErr("ssh_root", errors.New("sshd -T -C user=root,host=,addr= 输出超过读取上限"))
 		return out, ""
 	}
 	sshFacts.Root = parseSSHDTest(rootOut)
@@ -191,14 +199,22 @@ func collectAccountFacts(env healthEnv, facts *shared.HealthFacts, recordErr fun
 	if raw, err := env.ReadFile("/etc/passwd"); err != nil {
 		recordErr("passwd", err)
 	} else {
+		fileTruncated := len(raw) > healthMaxFileBytes
+		if fileTruncated {
+			raw = raw[:healthMaxFileBytes]
+		}
 		passwdRaw = string(raw)
 		passwdOK = true
 		acct.PasswdRead = true
-		acct.Users, acct.PasswdTruncated = parsePasswd(passwdRaw)
+		var countTruncated bool
+		acct.Users, countTruncated = parsePasswd(passwdRaw)
+		acct.PasswdTruncated = fileTruncated || countTruncated
 	}
 
 	if raw, err := env.ReadFile("/etc/shadow"); err != nil {
 		recordErr("shadow", err)
+	} else if len(raw) > healthMaxFileBytes {
+		recordErr("shadow", errors.New("/etc/shadow 超过读取上限，未能完整检查空密码账户"))
 	} else {
 		acct.ShadowRead = true
 		acct.EmptyPasswordUsers = parseShadowEmptyPasswords(string(raw))
@@ -219,13 +235,22 @@ func collectSudoersFacts(env healthEnv, acct *shared.HealthAccountFacts, recordE
 	acct.SudoersInstalled = true
 
 	var rules []shared.HealthSudoRule
+	truncated := false
 	if mainExists {
 		raw, err := env.ReadFile("/etc/sudoers")
 		if err != nil {
 			recordErr("sudoers", err)
 			return
 		}
-		rules = append(rules, parseSudoersContent("/etc/sudoers", string(raw))...)
+		if len(raw) > healthMaxFileBytes {
+			raw = raw[:healthMaxFileBytes]
+			truncated = true
+		}
+		parsed, fileRuleTrunc := parseSudoersContent("/etc/sudoers", string(raw))
+		if fileRuleTrunc {
+			truncated = true
+		}
+		rules = append(rules, parsed...)
 	}
 	if dirExists {
 		names, err := env.ReadDir("/etc/sudoers.d")
@@ -248,20 +273,29 @@ func collectSudoersFacts(env healthEnv, acct *shared.HealthAccountFacts, recordE
 				recordErr("sudoers", err)
 				return
 			}
-			rules = append(rules, parseSudoersContent(full, string(raw))...)
+			if len(raw) > healthMaxFileBytes {
+				raw = raw[:healthMaxFileBytes]
+				truncated = true
+			}
+			parsed, fileRuleTrunc := parseSudoersContent(full, string(raw))
+			if fileRuleTrunc {
+				truncated = true
+			}
+			rules = append(rules, parsed...)
 			if len(rules) > healthMaxSudoRules {
 				rules = rules[:healthMaxSudoRules]
-				acct.SudoNoPasswdTruncated = true
+				truncated = true
 				break
 			}
 		}
 	}
 	if len(rules) > healthMaxSudoRules {
 		rules = rules[:healthMaxSudoRules]
-		acct.SudoNoPasswdTruncated = true
+		truncated = true
 	}
 	acct.SudoersChecked = true
 	acct.SudoNoPasswd = rules
+	acct.SudoNoPasswdTruncated = truncated
 }
 
 func collectExposureFacts(ctx context.Context, env healthEnv, facts *shared.HealthFacts, recordErr func(string, error)) []shared.IDSListenPort {
@@ -278,6 +312,10 @@ func collectExposureFacts(ctx context.Context, env healthEnv, facts *shared.Heal
 			exp.UFWStatus = "unknown"
 			recordErr("ufw", err)
 		} else {
+			if len(out) > healthMaxOutputBytes {
+				out = out[:healthMaxOutputBytes]
+				exp.UFWRulesTruncated = true
+			}
 			status, defIn, defOut, defRouted, rules := parseUFWStatusVerbose(out)
 			exp.UFWStatus = status
 			exp.UFWDefaultIncoming = defIn
@@ -297,7 +335,11 @@ func collectExposureFacts(ctx context.Context, env healthEnv, facts *shared.Heal
 			recordErr("listeners", err)
 			return nil
 		}
-		listeners := parseNonLoopbackTCPListeners(out)
+		if len(out) > healthMaxOutputBytes {
+			out = out[:healthMaxOutputBytes]
+			exp.ListenersTruncated = true
+		}
+		listeners := parseHealthNonLoopbackTCPListeners(out)
 		if len(listeners) > healthMaxListeners {
 			listeners = listeners[:healthMaxListeners]
 			exp.ListenersTruncated = true
@@ -311,6 +353,10 @@ func collectExposureFacts(ctx context.Context, env healthEnv, facts *shared.Heal
 		if err != nil {
 			recordErr("listeners", err)
 			return nil
+		}
+		if len(out) > healthMaxOutputBytes {
+			out = out[:healthMaxOutputBytes]
+			exp.ListenersTruncated = true
 		}
 		listeners := parseNetstatTCPListeners(out)
 		if len(listeners) > healthMaxListeners {
@@ -592,8 +638,9 @@ func parseShadowEmptyPasswords(content string) []string {
 }
 
 // parseSudoersContent parses one sudoers file (supporting backslash line
-// continuations) and returns sanitized lines containing NOPASSWD:.
-func parseSudoersContent(filePath, content string) []shared.HealthSudoRule {
+// continuations) and returns up to healthMaxSudoRules sanitized lines containing
+// NOPASSWD: plus a boolean reporting whether additional matching rules existed.
+func parseSudoersContent(filePath, content string) ([]shared.HealthSudoRule, bool) {
 	cleanPath := shared.SanitizeHealthField(filePath, 128)
 	rawLines := strings.Split(content, "\n")
 	var logical []string
@@ -620,6 +667,7 @@ func parseSudoersContent(filePath, content string) []shared.HealthSudoRule {
 	}
 
 	var out []shared.HealthSudoRule
+	truncated := false
 	for _, line := range logical {
 		// Strip trailing inline comments starting with '#' after whitespace.
 		effective := stripSudoersInlineComment(line)
@@ -633,15 +681,16 @@ func parseSudoersContent(filePath, content string) []shared.HealthSudoRule {
 		if sanitized == "" {
 			continue
 		}
+		if len(out) >= healthMaxSudoRules {
+			truncated = true
+			break
+		}
 		out = append(out, shared.HealthSudoRule{
 			File: cleanPath,
 			Line: sanitized,
 		})
-		if len(out) >= healthMaxSudoRules {
-			break
-		}
 	}
-	return out
+	return out, truncated
 }
 
 func stripSudoersInlineComment(line string) string {
@@ -663,10 +712,12 @@ func stripSudoersInlineComment(line string) string {
 }
 
 // parseUFWStatusVerbose parses `ufw status verbose` output across Debian,
-// Ubuntu, and Alpine.
+// Ubuntu, and Alpine. Each parsed UFW row receives a 1-based RuleNumber matching
+// `ufw status numbered`; expanded multi-port entries share their source RuleNumber.
 func parseUFWStatusVerbose(out string) (status, defIn, defOut, defRouted string, rules []shared.HealthUFWRule) {
 	status = "unknown"
 	inTable := false
+	ruleNum := 0
 	for _, raw := range strings.Split(out, "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" {
@@ -711,7 +762,13 @@ func parseUFWStatusVerbose(out string) (status, defIn, defOut, defRouted string,
 			continue
 		}
 		parsed := parseUFWVerboseRuleLine(line)
-		rules = append(rules, parsed...)
+		if len(parsed) > 0 {
+			ruleNum++
+			for i := range parsed {
+				parsed[i].RuleNumber = ruleNum
+			}
+			rules = append(rules, parsed...)
+		}
 	}
 	return status, defIn, defOut, defRouted, rules
 }
@@ -828,17 +885,106 @@ func parseUFWVerboseRuleLine(line string) []shared.HealthUFWRule {
 	return out
 }
 
+func normalizeHealthListenerFamily(rawProto, addr string) (family, proto, normAddr string) {
+	p := strings.ToLower(strings.TrimSpace(rawProto))
+	a := strings.TrimSpace(addr)
+	if a == "*" {
+		return "dual", "tcp", "*"
+	}
+	if a == "::" {
+		return "v6", "tcp6", "::"
+	}
+	if a == "0.0.0.0" {
+		if p == "tcp6" {
+			return "v6", "tcp6", "::"
+		}
+		return "v4", "tcp", "0.0.0.0"
+	}
+	if ip, err := netip.ParseAddr(a); err == nil {
+		ip = ip.Unmap()
+		if ip.Is6() {
+			return "v6", "tcp6", ip.String()
+		}
+		return "v4", "tcp", ip.String()
+	}
+	if p == "tcp6" {
+		return "v6", "tcp6", a
+	}
+	return "v4", "tcp", a
+}
+
+func sortHealthListeners(res []shared.IDSListenPort) {
+	slices.SortFunc(res, func(a, b shared.IDSListenPort) int {
+		if a.Port != b.Port {
+			return a.Port - b.Port
+		}
+		if a.Proto != b.Proto {
+			return strings.Compare(a.Proto, b.Proto)
+		}
+		return strings.Compare(a.Address, b.Address)
+	})
+}
+
+// parseHealthNonLoopbackTCPListeners parses `ss -H -lntp` output for health
+// checks, preserving distinct (proto, address family, bind address, port) tuples
+// so dual-stack IPv4 + IPv6 listeners are evaluated independently against UFW.
+func parseHealthNonLoopbackTCPListeners(out string) []shared.IDSListenPort {
+	byKey := map[string]shared.IDSListenPort{}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 || fields[0] != "LISTEN" {
+			continue
+		}
+		addr, port, ok := parseNonLoopbackAddressPort(fields[3])
+		if !ok {
+			continue
+		}
+		var proc string
+		var pid int
+		if len(fields) > 5 {
+			if m := ssUserProcessRe.FindStringSubmatch(strings.Join(fields[5:], " ")); len(m) == 3 {
+				proc = shared.SanitizeIDSField(m[1], idsMaxProcessRunes)
+				pid, _ = strconv.Atoi(m[2])
+			}
+		}
+		family, proto, normAddr := normalizeHealthListenerFamily("tcp", addr)
+		key := fmt.Sprintf("%s|%s|%s|%d", proto, family, normAddr, port)
+		cur, exists := byKey[key]
+		if !exists {
+			byKey[key] = shared.IDSListenPort{
+				Proto:   proto,
+				Address: normAddr,
+				Port:    port,
+				Process: proc,
+				PID:     pid,
+			}
+			continue
+		}
+		if cur.Process == "" && proc != "" {
+			cur.Process, cur.PID = proc, pid
+			byKey[key] = cur
+		}
+	}
+	res := make([]shared.IDSListenPort, 0, len(byKey))
+	for _, item := range byKey {
+		res = append(res, item)
+	}
+	sortHealthListeners(res)
+	return res
+}
+
 // parseNetstatTCPListeners parses BusyBox / net-tools `netstat -lntp` output as
-// a fallback when `ss` is absent (for example on minimal Alpine installations).
+// a fallback when `ss` is absent (for example on minimal Alpine installations),
+// preserving distinct (proto, address family, bind address, port) tuples.
 func parseNetstatTCPListeners(out string) []shared.IDSListenPort {
-	byPort := map[int]shared.IDSListenPort{}
+	byKey := map[string]shared.IDSListenPort{}
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 6 {
 			continue
 		}
-		proto := strings.ToLower(fields[0])
-		if proto != "tcp" && proto != "tcp6" {
+		rawProto := strings.ToLower(fields[0])
+		if rawProto != "tcp" && rawProto != "tcp6" {
 			continue
 		}
 		if fields[5] != "LISTEN" {
@@ -857,11 +1003,13 @@ func parseNetstatTCPListeners(out string) []shared.IDSListenPort {
 				proc = shared.SanitizeHealthField(strings.TrimSuffix(nameStr, ":"), idsMaxProcessRunes)
 			}
 		}
-		cur, exists := byPort[port]
+		family, proto, normAddr := normalizeHealthListenerFamily(rawProto, addr)
+		key := fmt.Sprintf("%s|%s|%s|%d", proto, family, normAddr, port)
+		cur, exists := byKey[key]
 		if !exists {
-			byPort[port] = shared.IDSListenPort{
-				Proto:   "tcp",
-				Address: addr,
+			byKey[key] = shared.IDSListenPort{
+				Proto:   proto,
+				Address: normAddr,
 				Port:    port,
 				Process: proc,
 				PID:     pid,
@@ -870,17 +1018,14 @@ func parseNetstatTCPListeners(out string) []shared.IDSListenPort {
 		}
 		if cur.Process == "" && proc != "" {
 			cur.Process, cur.PID = proc, pid
+			byKey[key] = cur
 		}
-		if (addr == "0.0.0.0" || addr == "*" || addr == "::") && cur.Address != "0.0.0.0" && cur.Address != "*" {
-			cur.Address = addr
-		}
-		byPort[port] = cur
 	}
-	res := make([]shared.IDSListenPort, 0, len(byPort))
-	for _, item := range byPort {
+	res := make([]shared.IDSListenPort, 0, len(byKey))
+	for _, item := range byKey {
 		res = append(res, item)
 	}
-	slices.SortFunc(res, func(a, b shared.IDSListenPort) int { return a.Port - b.Port })
+	sortHealthListeners(res)
 	return res
 }
 

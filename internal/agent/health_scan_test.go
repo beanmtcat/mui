@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -385,7 +386,10 @@ deploy ALL=(ALL) \
     NOPASSWD: /usr/bin/systemctl reload nginx # inline comment
 %wheel ALL=(ALL) NOPASSWD: ALL
 `
-	rules := parseSudoersContent("/etc/sudoers.d/deploy", content)
+	rules, trunc := parseSudoersContent("/etc/sudoers.d/deploy", content)
+	if trunc {
+		t.Fatalf("expected trunc=false, got true")
+	}
 	if len(rules) != 2 {
 		t.Fatalf("expected 2 NOPASSWD rules, got %d: %#v", len(rules), rules)
 	}
@@ -399,11 +403,15 @@ deploy ALL=(ALL) \
 
 func TestParseNetstatTCPListeners(t *testing.T) {
 	got := parseNetstatTCPListeners(sampleAlpine322Netstat)
-	if len(got) != 3 {
-		t.Fatalf("expected 3 non-loopback ports (22, 2375, 3306), got %d: %#v", len(got), got)
+	// Preserves distinct address families on port 22 (0.0.0.0 + ::) plus 2375 and 3306.
+	if len(got) != 4 {
+		t.Fatalf("expected 4 non-loopback entries (22 v4, 22 v6, 2375 v6, 3306 v4), got %d: %#v", len(got), got)
 	}
-	if got[0].Port != 22 || got[1].Port != 2375 || got[2].Port != 3306 {
-		t.Fatalf("unexpected ports: %#v", got)
+	if got[0].Port != 22 || got[0].Address != "0.0.0.0" ||
+		got[1].Port != 22 || got[1].Address != "::" ||
+		got[2].Port != 2375 || got[2].Address != "::" ||
+		got[3].Port != 3306 || got[3].Address != "0.0.0.0" {
+		t.Fatalf("unexpected listeners: %#v", got)
 	}
 }
 
@@ -433,6 +441,7 @@ type fakeHealthEnv struct {
 	dirPerms        map[string]os.FileMode
 	aptChowned      map[string]bool
 	removedPaths    []string
+	removeErrs      map[string]error
 	onRun           func(call fakeHealthRunCall)
 }
 
@@ -556,6 +565,9 @@ func (f *fakeHealthEnv) WriteFile(path string, data []byte, perm os.FileMode) er
 
 func (f *fakeHealthEnv) Remove(path string) error {
 	f.removedPaths = append(f.removedPaths, path)
+	if err, ok := f.removeErrs[path]; ok {
+		return err
+	}
 	delete(f.files, path)
 	delete(f.filePerms, path)
 	return nil
@@ -882,5 +894,183 @@ func TestTrimHealthUploadSetsTruncationFlags(t *testing.T) {
 		t.Fatal("expected ListenersTruncated=true after trimming listeners")
 	}
 }
+
+func TestDualStackHealthListenersPreserveFamiliesBothOrders(t *testing.T) {
+	ssV4First := strings.Join([]string{
+		`LISTEN 0 4096 0.0.0.0:5432 0.0.0.0:* users:(("postgres",pid=101,fd=5))`,
+		`LISTEN 0 4096 [::]:5432 [::]:* users:(("postgres",pid=101,fd=6))`,
+	}, "\n")
+	ssV6First := strings.Join([]string{
+		`LISTEN 0 4096 [::]:5432 [::]:* users:(("postgres",pid=101,fd=6))`,
+		`LISTEN 0 4096 0.0.0.0:5432 0.0.0.0:* users:(("postgres",pid=101,fd=5))`,
+	}, "\n")
+	for _, tc := range []struct {
+		name string
+		out  string
+	}{
+		{"ss v4 first", ssV4First},
+		{"ss v6 first", ssV6First},
+	} {
+		got := parseHealthNonLoopbackTCPListeners(tc.out)
+		if len(got) != 2 {
+			t.Fatalf("%s: want 2 entries (v4 + v6), got %d: %+v", tc.name, len(got), got)
+		}
+		if got[0].Proto != "tcp" || got[0].Address != "0.0.0.0" || got[0].Port != 5432 ||
+			got[1].Proto != "tcp6" || got[1].Address != "::" || got[1].Port != 5432 {
+			t.Fatalf("%s: unexpected dual-stack listeners: %+v", tc.name, got)
+		}
+		// IDS parser must remain per-port aggregated (unchanged behavior).
+		idsGot := parseNonLoopbackTCPListeners(tc.out)
+		if len(idsGot) != 1 || idsGot[0].Port != 5432 {
+			t.Fatalf("%s: IDS parser must remain aggregated by port, got %+v", tc.name, idsGot)
+		}
+	}
+
+	netstatV4First := strings.Join([]string{
+		"Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name",
+		"tcp        0      0 0.0.0.0:5432            0.0.0.0:*               LISTEN      101/postgres",
+		"tcp6       0      0 :::5432                 :::*                    LISTEN      101/postgres",
+	}, "\n")
+	netstatV6First := strings.Join([]string{
+		"Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name",
+		"tcp6       0      0 :::5432                 :::*                    LISTEN      101/postgres",
+		"tcp        0      0 0.0.0.0:5432            0.0.0.0:*               LISTEN      101/postgres",
+	}, "\n")
+	for _, tc := range []struct {
+		name string
+		out  string
+	}{
+		{"netstat v4 first", netstatV4First},
+		{"netstat v6 first", netstatV6First},
+	} {
+		got := parseNetstatTCPListeners(tc.out)
+		if len(got) != 2 {
+			t.Fatalf("%s: want 2 entries (v4 + v6), got %d: %+v", tc.name, len(got), got)
+		}
+		if got[0].Proto != "tcp" || got[0].Address != "0.0.0.0" || got[0].Port != 5432 ||
+			got[1].Proto != "tcp6" || got[1].Address != "::" || got[1].Port != 5432 {
+			t.Fatalf("%s: unexpected netstat dual-stack listeners: %+v", tc.name, got)
+		}
+	}
+}
+
+func TestSingleFileSudoers101RulesAndByteLimitsSetTruncationFlags(t *testing.T) {
+	// 1. Single sudoers file with 101 NOPASSWD rules must set SudoNoPasswdTruncated=true.
+	var sb strings.Builder
+	for i := 0; i < 101; i++ {
+		sb.WriteString("user")
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteString(" ALL=(ALL) NOPASSWD: /usr/bin/id\n")
+	}
+	env := &fakeHealthEnv{
+		exists: map[string]bool{"/etc/sudoers": true},
+		files:  map[string]string{"/etc/sudoers": sb.String()},
+	}
+	acct := &shared.HealthAccountFacts{}
+	collectSudoersFacts(env, acct, func(string, error) {})
+	if len(acct.SudoNoPasswd) != healthMaxSudoRules || !acct.SudoNoPasswdTruncated {
+		t.Fatalf("expected 100 rules and SudoNoPasswdTruncated=true, got len=%d trunc=%v", len(acct.SudoNoPasswd), acct.SudoNoPasswdTruncated)
+	}
+
+	// 2. Underlying byte limit (+1 byte past 512 KiB) must mark truncation/errors across files & commands.
+	overFile := strings.Repeat("#\n", (healthMaxFileBytes/2)+5)
+	overOut := strings.Repeat("a", healthMaxOutputBytes+10)
+	env2 := &fakeHealthEnv{
+		bins: map[string]string{
+			"sshd": "/usr/sbin/sshd",
+			"ufw":  "/usr/sbin/ufw",
+			"ss":   "/usr/bin/ss",
+		},
+		exists: map[string]bool{"/etc/sudoers": true},
+		files: map[string]string{
+			"/etc/passwd":  "root:x:0:0:root:/root:/bin/bash\n" + overFile,
+			"/etc/shadow":  "root:!:19000:0:99999:7:::\n" + overFile,
+			"/etc/sudoers": overFile,
+		},
+		runs: map[string]struct {
+			out string
+			err error
+		}{
+			"/usr/sbin/sshd -T":            {out: overOut},
+			"/usr/sbin/ufw status verbose": {out: "Status: active\nDefault: deny (incoming)\n--\n" + overOut},
+			"/usr/bin/ss -H -lntp":         {out: overOut},
+		},
+	}
+	facts := shared.HealthFacts{Errors: map[string]string{}}
+	recErr := func(k string, e error) {
+		if e != nil {
+			facts.Errors[k] = e.Error()
+		}
+	}
+	collectSSHFacts(context.Background(), env2, &facts, recErr)
+	collectAccountFacts(env2, &facts, recErr)
+	collectExposureFacts(context.Background(), env2, &facts, recErr)
+
+	if facts.Errors["ssh"] == "" {
+		t.Fatal("expected ssh error on oversized sshd -T output")
+	}
+	if !facts.Accounts.PasswdTruncated {
+		t.Fatal("expected PasswdTruncated=true when /etc/passwd exceeds healthMaxFileBytes")
+	}
+	if facts.Errors["shadow"] == "" {
+		t.Fatal("expected shadow error when /etc/shadow exceeds healthMaxFileBytes")
+	}
+	if !facts.Accounts.SudoNoPasswdTruncated {
+		t.Fatal("expected SudoNoPasswdTruncated=true when /etc/sudoers exceeds healthMaxFileBytes")
+	}
+	if !facts.Exposure.UFWRulesTruncated {
+		t.Fatal("expected UFWRulesTruncated=true when ufw output exceeds healthMaxOutputBytes")
+	}
+	if !facts.Exposure.ListenersTruncated {
+		t.Fatal("expected ListenersTruncated=true when ss output exceeds healthMaxOutputBytes")
+	}
+}
+
+func TestUFWStatusVerbosePreservesSourceRuleNumbers(t *testing.T) {
+	// sampleUbuntu2404UFW has 6 source rows, with row 2 ("80,443/tcp") expanding into 2 structs.
+	_, _, _, _, rules := parseUFWStatusVerbose(sampleUbuntu2404UFW)
+	wantNums := []int{1, 2, 2, 3, 4, 5, 6}
+	if len(rules) != len(wantNums) {
+		t.Fatalf("expected %d rules, got %d", len(wantNums), len(rules))
+	}
+	for i, want := range wantNums {
+		if rules[i].RuleNumber != want {
+			t.Fatalf("rule[%d] (%s): RuleNumber=%d, want %d", i, rules[i].To, rules[i].RuleNumber, want)
+		}
+	}
+}
+
+func TestSSHKeyRootFallbackFlagAndLegacyAPTCleanupError(t *testing.T) {
+	// 1. Global sshd -T OK, root sshd -T empty -> RootPathsFallback=true, UsedDefaultPaths=false.
+	facts := shared.HealthFacts{Errors: map[string]string{"ssh_root": "sshd -C failed"}}
+	env := &fakeHealthEnv{
+		files: map[string]string{
+			"/root/.ssh/authorized_keys": "",
+		},
+	}
+	collectSSHKeyFacts(env, &facts, "authorizedkeysfile .ssh/authorized_keys\n", "", "root:x:0:0:root:/root:/bin/bash\n", true, func(string, error) {})
+	if facts.SSH == nil || facts.SSH.Keys == nil {
+		t.Fatal("expected SSH.Keys populated")
+	}
+	if facts.SSH.Keys.UsedDefaultPaths {
+		t.Fatal("expected UsedDefaultPaths=false when global sshd -T succeeded")
+	}
+	if !facts.SSH.Keys.RootPathsFallback {
+		t.Fatal("expected RootPathsFallback=true when root sshd -T failed")
+	}
+
+	// 2. Legacy APT config cleanup error is surfaced cleanly without leaking credentials.
+	legacyPath := filepath.Join("/tmp/fake-state", "apt-clear-hooks.conf")
+	env2 := &fakeHealthEnv{
+		removeErrs: map[string]error{
+			legacyPath: fs.ErrPermission,
+		},
+	}
+	err := prepareIsolatedAPTDirs(env2, "/tmp/fake-state", "/tmp/fake-state/apt-lists", "/tmp/fake-state/apt-cache")
+	if err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("expected sanitized permission denied error from prepareIsolatedAPTDirs, got %v", err)
+	}
+}
+
 
 

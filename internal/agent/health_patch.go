@@ -199,13 +199,37 @@ func collectAPTPatchFacts(ctx context.Context, env healthEnv, pf *shared.HealthP
 	return simMap
 }
 
+// cleanupLegacyAPTConfigs removes legacy world-readable (0644) apt config
+// copies created by older Agent builds directly inside stateDir. Errors are
+// returned with path and error kind only (never file contents or credentials).
+func cleanupLegacyAPTConfigs(stateDir string) error {
+	for _, name := range []string{"apt-clear-hooks.conf", "apt.conf"} {
+		p := filepath.Join(stateDir, name)
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("清理历史 apt 配置副本 %s 失败（%s）", p, classifyAPTConfReadError(err))
+		}
+	}
+	return nil
+}
+
+func cleanupLegacyAPTConfigsEnv(env healthEnv, stateDir string) error {
+	for _, name := range []string{"apt-clear-hooks.conf", "apt.conf"} {
+		p := filepath.Join(stateDir, name)
+		if err := env.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("清理历史 apt 配置副本 %s 失败（%s）", p, classifyAPTConfReadError(err))
+		}
+	}
+	return nil
+}
+
 // prepareIsolatedAPTDirs ensures isolated apt list/cache directories exist,
 // grants _apt ownership on partial download directories, and removes any legacy
 // world-readable 0644 apt config copies left by older Agent builds.
 func prepareIsolatedAPTDirs(env healthEnv, stateDir, aptListsDir, aptCacheDir string) error {
 	// Clean up legacy 0644 config copies created directly inside stateDir.
-	_ = env.Remove(filepath.Join(stateDir, "apt-clear-hooks.conf"))
-	_ = env.Remove(filepath.Join(stateDir, "apt.conf"))
+	if err := cleanupLegacyAPTConfigsEnv(env, stateDir); err != nil {
+		return err
+	}
 
 	listsPartial := filepath.Join(aptListsDir, "partial")
 	cachePartial := filepath.Join(aptCacheDir, "archives", "partial")

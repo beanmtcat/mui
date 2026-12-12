@@ -218,6 +218,9 @@ func Install(url, serverID, enrollToken, core, releaseKey string, proxies ...*sh
 	if err = makeDirectory(DataDir, 0750); err != nil {
 		return fail(err)
 	}
+	if err := cleanupLegacyAPTConfigs(HelperHealthStateDir); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+	}
 	if err = makeDirectory("/run/mui-agent", 0755); err != nil {
 		return fail(err)
 	}

@@ -75,7 +75,9 @@ func (e *linuxHealthEnv) ReadFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, healthMaxFileBytes))
+	// Read one extra byte past healthMaxFileBytes so callers can reliably
+	// distinguish exact-limit files from truncated reads.
+	return io.ReadAll(io.LimitReader(f, healthMaxFileBytes+1))
 }
 
 func (e *linuxHealthEnv) ReadDir(path string) ([]string, error) {
@@ -164,12 +166,16 @@ func runFixedCommand(parent context.Context, timeout time.Duration, name string,
 }
 
 type limitedBuffer struct {
-	buf   bytes.Buffer
-	limit int
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
 }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
 	if l.limit <= 0 {
+		if len(p) > 0 {
+			l.truncated = true
+		}
 		return len(p), nil
 	}
 	remain := l.limit - l.buf.Len()
@@ -178,7 +184,10 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 			_, _ = l.buf.Write(p)
 		} else {
 			_, _ = l.buf.Write(p[:remain])
+			l.truncated = true
 		}
+	} else if len(p) > 0 {
+		l.truncated = true
 	}
 	return len(p), nil
 }

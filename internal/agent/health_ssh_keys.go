@@ -200,6 +200,9 @@ func collectSSHKeyFacts(env healthEnv, facts *shared.HealthFacts, sshdGlobalOut,
 	rootPatterns, foundRootPatterns := parseSSHDAuthorizedKeysFile(sshdRootOut)
 	if !foundRootPatterns {
 		rootPatterns = patterns
+		if strings.TrimSpace(sshdRootOut) == "" || facts.Errors["ssh_root"] != "" {
+			kf.RootPathsFallback = true
+		}
 	}
 	reportedPatterns := append([]string(nil), patterns...)
 	for _, rp := range rootPatterns {

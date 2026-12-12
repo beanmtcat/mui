@@ -182,6 +182,7 @@ type HealthSSHKeysFacts struct {
 	Checked                  bool                    `json:"checked"`
 	AuthorizedKeysFiles      []string                `json:"authorizedKeysFiles,omitempty"`
 	UsedDefaultPaths         bool                    `json:"usedDefaultPaths,omitempty"`
+	RootPathsFallback        bool                    `json:"rootPathsFallback,omitempty"`
 	HasAuthorizedKeysCommand bool                    `json:"hasAuthorizedKeysCommand,omitempty"`
 	Keys                     []HealthAuthorizedKey   `json:"keys,omitempty"`
 	TotalKeys                int                     `json:"totalKeys,omitempty"`
@@ -254,7 +255,8 @@ type HealthAccountFacts struct {
 
 // HealthUFWRule represents one parsed rule line from `ufw status verbose`.
 type HealthUFWRule struct {
-	To        string   `json:"to"`
+	RuleNumber int      `json:"ruleNumber,omitempty"`
+	To         string   `json:"to"`
 	Action    string   `json:"action"`              // ALLOW | DENY | REJECT | LIMIT
 	Direction string   `json:"direction,omitempty"` // IN | OUT | FWD
 	From      string   `json:"from"`
@@ -553,6 +555,7 @@ type HealthCheckResult struct {
 	Ignored                        bool                     `json:"ignored,omitempty"`
 	Ignore                         *HealthIgnoreInfo        `json:"ignore,omitempty"`
 	IgnoreExpiredBySeverity        bool                     `json:"ignoreExpiredBySeverity,omitempty"`
+	IgnorePausedByReenroll         bool                     `json:"ignorePausedByReenroll,omitempty"`
 }
 
 // HealthScanRef describes an in-flight or most recently failed health.scan job.
