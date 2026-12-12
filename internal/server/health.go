@@ -1539,6 +1539,52 @@ func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
 				}
 			}
 		}
+		if fw := f.Docker.Firewall; fw != nil {
+			if len(fw.DNAT) > 512 {
+				fw.DNAT = fw.DNAT[:512]
+				fw.DNATTruncated = true
+			}
+			for i := range fw.DNAT {
+				d := &fw.DNAT[i]
+				d.Proto = strings.ToLower(shared.SanitizeHealthField(d.Proto, 16))
+				d.HostIP = shared.SanitizeHealthField(d.HostIP, 64)
+				d.ToAddr = shared.SanitizeHealthField(d.ToAddr, 64)
+				d.InIfaceNegated = shared.SanitizeHealthField(d.InIfaceNegated, 32)
+				if d.HostPort < 0 || d.HostPort > 65535 {
+					d.HostPort = 0
+				}
+				if d.ToPort < 0 || d.ToPort > 65535 {
+					d.ToPort = 0
+				}
+			}
+			if len(fw.DockerUserRules) > 128 {
+				fw.DockerUserRules = fw.DockerUserRules[:128]
+				fw.DockerUserTruncated = true
+			}
+			for i := range fw.DockerUserRules {
+				r := &fw.DockerUserRules[i]
+				r.Raw = shared.SanitizeHealthField(r.Raw, 300)
+				r.Target = shared.SanitizeHealthField(r.Target, 64)
+				r.InIface = shared.SanitizeHealthField(r.InIface, 32)
+				r.Source = shared.SanitizeHealthField(r.Source, 64)
+				r.Proto = strings.ToLower(shared.SanitizeHealthField(r.Proto, 16))
+				r.DPort = shared.SanitizeHealthField(r.DPort, 64)
+			}
+			if len(fw.Errors) > 0 {
+				cleanFW := make(map[string]string, min(len(fw.Errors), 16))
+				for k, v := range fw.Errors {
+					if len(cleanFW) >= 16 {
+						break
+					}
+					ck := shared.SanitizeHealthField(k, 32)
+					cv := shared.SanitizeHealthField(v, 240)
+					if ck != "" && cv != "" {
+						cleanFW[ck] = cv
+					}
+				}
+				fw.Errors = cleanFW
+			}
+		}
 	}
 	if len(f.Errors) > 0 {
 		clean := make(map[string]string, len(f.Errors))

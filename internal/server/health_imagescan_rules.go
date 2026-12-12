@@ -334,7 +334,8 @@ func evalImageVuln(facts shared.HealthFacts, ctx healthEvalContext) shared.Healt
 				anyCritPublic = true
 				if it.Target.Exposure.Kind == containerExposurePublishedPort {
 					anyCritPublishedPort = true
-				} else if it.Target.Exposure.Note != "" {
+				}
+				if it.Target.Exposure.Note != "" {
 					critHostNotes = append(critHostNotes, it.Target.Exposure.Note)
 				}
 			} else {

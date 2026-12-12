@@ -102,7 +102,17 @@
 | --- | --- | --- | --- |
 | `net.firewall` | 防火墙状态 | 面板管理 UFW 的服务器上 UFW 未启用，或默认入站策略不是 deny | **高** |
 | `net.risky_service` | 公网可访问的高危服务 | 下列端口监听在非回环地址，并且防火墙允许任意来源访问：MySQL 3306、PostgreSQL 5432、Redis 6379、MongoDB 27017、Elasticsearch 9200、Memcached 11211、Docker API 2375 / 2376、etcd 2379、Kubelet 10250 | **高**（Docker API 2375 为**严重**） |
-| `net.docker_bypass` | Docker 绕过 UFW | 安装了 Docker，并且有容器端口发布在 `0.0.0.0` 或 `::` 上。Docker 直接写 iptables，**UFW 的规则对这些端口不起作用** | **中** |
+| `net.docker_bypass` | Docker 绕过 UFW | 安装了 Docker，并且有容器非回环发布端口在 `nat` 表 `DOCKER` 链写入 `DNAT` 且 `DOCKER-USER` 链无自定义限制规则，导致流量直接走 `FORWARD` 链绕过 UFW | **中**（仅存在 `DOCKER-USER` 自定义规则或采集不完整无法确认时降为**提示**） |
+
+**Docker 发布端口暴露判定规则**（`net.risky_service`、`net.docker_bypass`、`image.vuln`、`app.patch_behind`、`app.eol` 统一复用 `dockerPublishedPortPath`）：
+
+- Agent（`0.6.39+`）在只读 `health.scan` 中额外采集 `dockerd` 启动参数（仅解析 `--iptables`、`--ip6tables`、`--userland-proxy`、`--config-file`）、`daemon.json`（仅解析上述三键）以及只读 `iptables-save` / `ip6tables-save` 的 `nat` 表 `DOCKER` 链 `DNAT` 与 `filter` 表 `DOCKER-USER` 链规则。
+- 对每个非回环已发布端口按地址族（`0.0.0.0` 为 IPv4、`[::]` 为 IPv6）分别判定：
+  1. **旧 Agent**（未上报 `Firewall` 事实）：维持原判定（视为绕过 UFW），并在 `Actual` 末尾提示升级 Agent 到 `0.6.39` 后可确认是否真的绕过 UFW。
+  2. **配置与实际规则核对**：生效优先级为启动参数 > `daemon.json` > 默认 `true`（IPv6 同时要求 `ip6tables` 生效），并以对应地址族 `nat` 表的实际 `DNAT` 规则为准；配置为开启但未找到对应 `DNAT` 时以实际规则为准并在原因中注明「配置与实际规则不一致」。
+  3. **存在匹配 `DNAT`**：若 `DOCKER-USER` 为空或仅有一条无条件 `RETURN`，判为绕过 UFW（暴露）；若 `DOCKER-USER` 存在其他自定义规则（如 `ufw-docker` 或手工限制规则）或 `nat`/`filter` 采集失败/截断，判为无法确认（`net.docker_bypass` 降为**提示**，`net.risky_service` 归入覆盖限制而不判**高**，`image.vuln`/`app.patch_behind`/`app.eol` 保守按对外开放处理且不提示「绕过 UFW」）。
+  4. **确认无匹配 `DNAT`**：若 `userland-proxy` 已关闭且 `HealthExposureFacts.Listeners` 中确无该端口非回环监听，判为未监听（不开放）；否则端口经 `docker-proxy` 在宿主机 `INPUT` 链监听并受 UFW 约束，直接复用 `analyzeHostListenerPublicReach` 按 UFW 规则判定放行、拒绝或不确定，且不再计入 `net.docker_bypass`（在 `Actual` 中补充统计说明）。
+- **双栈合并与云安全组说明**：同一容器、同一服务（宿主机端口、容器端口与协议相同）的 `0.0.0.0` 与 `[::]` 绑定合并为一项展示（如 `0.0.0.0 / [::]:3306/tcp`），地址族结论不同时取更严重者并分别说明原因。**云安全组在机器外部，无法检测；如果由安全组拦截，请用「忽略」并写明原因。**
 
 可疑监听端口已由入侵告警负责，这里不重复检查；体检报告里只附一个链接，跳到入侵告警标签页。
 
@@ -225,7 +235,7 @@
 **已知限制**
 
 - **外部层地址（foreign layer）风险**：OCI/Docker 镜像清单里的 foreign layer 可以携带外部 `urls`。当镜像仓库缺少对应 blob 时，Trivy 底层使用的 `go-containerregistry` 可能转而请求这些外部 URL。攻击者理论上可以构造一个托管在白名单公开仓库上的特制镜像，借被入侵的 Agent 上报给面板，从而诱使面板发起盲 GET 请求（但攻击者无法看到响应内容）。本期接受该风险，理由：面板已对镜像仓库实施严格白名单限制，且 Docker Hub 凭据仅会发送给 registry 主机本身，不会随 foreign layer 发往外部地址。若后续需要进一步收紧，可在调用 Trivy 之前由面板先拉取 manifest 并拒绝包含 `urls` 字段的层；代价是每个镜像多消耗一次 manifest 请求，会占用 Docker Hub 的拉取配额。
-- **宿主机网络容器的对外开放判定**：`image.vuln`、`app.patch_behind` 与 `app.eol` 统一通过 `evaluateContainerExposure` / `containerPubliclyExposed` 判定容器是否对公网开放。除已发布非回环端口（Docker 直接写 iptables 绕过 UFW，直接判为对外开放）外，对 `network_mode: host` 容器会先核对 Agent 采集的非回环监听归属（`HealthExposureFacts.Listeners` 与 `HealthAppsFacts.Listeners` 中的 `Owner == "container"`），再复用 `net.risky_service` 的 `analyzeHostListenerPublicReach` 结合 UFW 状态与规则判断候选监听是否允许任意来源访问：任一候选监听被 UFW（或自动防火墙模式下未启用的 UFW）放行时判为对外开放；监听采集失败/被截断、UFW 状态读取失败、手动防火墙模式下未启用 UFW、默认入站策略未解析，或 UFW 规则截断/含未解析规则/含未知应用规则导致无法确认时，均保守判为对外开放并在 `Actual` 中注明原因；全部候选监听均被 UFW 明确拒绝时判为不开放，并在 `Actual` 中注明「宿主机网络容器的非回环监听均被 UFW 拒绝」（不误套「Docker 发布端口绕过 UFW」的提示）。因现有 Agent 仅记录进程归属为容器、不携带具体容器 ID，同一宿主机上存在多个 `network_mode: host` 容器时仍按保守策略统一归类。
+- **容器对外开放判定（发布端口与宿主机网络）**：`image.vuln`、`app.patch_behind` 与 `app.eol` 统一通过 `evaluateContainerExposure` / `containerPubliclyExposed` 判定容器是否对公网开放。对于已发布非回环端口，统一复用 `dockerPublishedPortPath`（见 2.4 节）：仅在确认存在 `DNAT` 且 `DOCKER-USER` 无自定义规则（或旧 Agent 回退）时标注「绕过 UFW」；经 `docker-proxy` 受 UFW 约束且已被 UFW 拒绝、或已关闭 `iptables` 与 `userland-proxy` 且宿主机无监听时判为不开放并在 `Actual` 中写明原因；`DOCKER-USER` 存在自定义规则或采集不确定时保守判为对外开放。对 `network_mode: host` 容器会先核对 Agent 采集的非回环监听归属（`HealthExposureFacts.Listeners` 与 `HealthAppsFacts.Listeners` 中的 `Owner == "container"`），再复用 `net.risky_service` 的 `analyzeHostListenerPublicReach` 结合 UFW 状态与规则判断候选监听是否允许任意来源访问：任一候选监听被 UFW（或自动防火墙模式下未启用的 UFW）放行时判为对外开放；监听采集失败/被截断、UFW 状态读取失败、手动防火墙模式下未启用 UFW、默认入站策略未解析，或 UFW 规则截断/含未解析规则/含未知应用规则导致无法确认时，均保守判为对外开放并在 `Actual` 中注明原因；全部候选监听均被 UFW 明确拒绝时判为不开放，并在 `Actual` 中注明「宿主机网络容器的非回环监听均被 UFW 拒绝」（不误套「Docker 发布端口绕过 UFW」的提示）。因现有 Agent 仅记录进程归属为容器、不携带具体容器 ID，同一宿主机上存在多个 `network_mode: host` 容器时仍按保守策略统一归类。云安全组在机器外部，无法检测；如果由安全组拦截，请用「忽略」并写明原因。
 - **网段固定与出网 NAT**：`deploy/compose.yaml` 为隔离网桥 `mui-trivy` 固定了子网 `${MUI_TRIVY_SUBNET:-172.19.0.0/16}`（需避免与宿主机已有网段或 `docker_default` 冲突）。若宿主机 `/etc/docker/daemon.json` 配置了 `"iptables": false`，需由管理员自行在 `/etc/ufw/before.rules` 的 `*nat` 段为该网段添加出网 `MASQUERADE` 规则，否则 `mui-trivy` 将无法联网更新漏洞库；`deploy/publish.sh` 在部署 `mui-trivy` 后会执行非阻塞的出网自检并给出告警。
 - **过期重扫期间沿用旧结果与未入队状态**：超过 24 小时缓存的 `done` 记录重新入队时，会将上一次的扫描结果与完成时间快照到 `prev_*` 列；只要旧结果在 7 天以内，重扫期间继续沿用旧结果参与判定与展示（不闪烁为「扫描中」/ `unknown`，并标注「正在重新扫描（显示 `<时间>` 的结果）」），超过 7 天则照常显示「扫描中」；新扫描完成（`done` 或 `failed`）后统一清空 `prev_*` 列（失败时如实展示失败，不再回退旧结果）。非入队主流程中若数据库无记录，统一展示为 `notQueued`（「尚未加入扫描队列，下次体检时扫描」），不触发前端轮询且 `image.vuln` 返回 `unknown`（「部分镜像尚未扫描」，计入三分之一「检查不完整」规则）；前端对同一份报告的连续 10 秒轮询上限为 20 分钟，超时后停止自动刷新并提示手动刷新。
 

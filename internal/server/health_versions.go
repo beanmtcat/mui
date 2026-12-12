@@ -250,7 +250,10 @@ type containerExposureKind int
 
 const (
 	containerExposureNone containerExposureKind = iota
-	containerExposurePublishedPort
+	containerExposurePublishedPort          // 3a or legacy: bypasses UFW
+	containerExposurePublishedPortProxy     // 4b: exposed via docker-proxy + UFW allowed
+	containerExposurePublishedPortUncertain // 3b / 3c / 4b uncertain: conservatively exposed
+	containerExposurePublishedPortSafe      // 4a / 4b denied: not exposed
 	containerExposureHostNetworkListener
 	containerExposureHostNetworkIncomplete
 	containerExposureHostNetworkUFWDenied
@@ -265,7 +268,10 @@ type containerExposureInfo struct {
 // evaluateContainerExposure is the single source of truth used by image.vuln,
 // app.patch_behind, and app.eol to determine whether a Docker container is
 // publicly exposed and why:
-//  1. Published non-loopback host ports (Docker iptables port forwarding, bypasses UFW).
+//  1. Published non-loopback host ports: delegates to dockerPublishedPortPath
+//     via evaluateMergedContainerPorts so DNAT bypass (3a), DOCKER-USER/nat
+//     uncertainty (3b/3c), userland-proxy disabled (4a), and docker-proxy+UFW
+//     (4b) follow the exact same rules as net.risky_service and net.docker_bypass.
 //  2. network_mode == "host": inspects B2-1 non-loopback listener ownership
 //     (facts.Exposure.Listeners matched against facts.Apps.Listeners with
 //     Owner=="container") and evaluates each candidate listener against UFW via
@@ -276,11 +282,52 @@ type containerExposureInfo struct {
 //     uncertain, all host-network containers are treated as exposed.
 //  3. All other modes without non-loopback published ports: not exposed.
 func evaluateContainerExposure(c shared.HealthDockerContainer, facts shared.HealthFacts, server shared.Server) containerExposureInfo {
-	for _, p := range c.Ports {
-		if p.HostPort > 0 && !isLoopbackListenAddr(p.HostIP) {
+	if merged := evaluateMergedContainerPorts(c, facts, server); len(merged) > 0 {
+		best := merged[0]
+		hasLegacy := best.HasLegacy
+		for _, g := range merged[1:] {
+			if g.HasLegacy {
+				hasLegacy = true
+			}
+			if g.Reach.severityRank() > best.Reach.severityRank() {
+				best = g
+			}
+		}
+		switch best.Reach.Kind {
+		case dockerPortReachLegacyBypass:
 			return containerExposureInfo{
 				Exposed: true,
 				Kind:    containerExposurePublishedPort,
+				Note:    dockerFirewallUpgradeHint,
+			}
+		case dockerPortReachDNATBypass:
+			note := ""
+			if hasLegacy {
+				note = dockerFirewallUpgradeHint
+			}
+			return containerExposureInfo{
+				Exposed: true,
+				Kind:    containerExposurePublishedPort,
+				Note:    note,
+			}
+		case dockerPortReachProxyUFWAllowed:
+			return containerExposureInfo{
+				Exposed: true,
+				Kind:    containerExposurePublishedPortProxy,
+				Note:    best.Reach.Reason,
+			}
+		case dockerPortReachDockerUserCustom, dockerPortReachUncertain, dockerPortReachProxyUFWUncertain:
+			return containerExposureInfo{
+				Exposed: true,
+				Kind:    containerExposurePublishedPortUncertain,
+				Note:    best.Reach.Reason + "，保守判定为对外开放",
+			}
+		default:
+			// 4a (userland-proxy off, no host listener) or 4b (UFW denied).
+			return containerExposureInfo{
+				Exposed: false,
+				Kind:    containerExposurePublishedPortSafe,
+				Note:    best.Reach.Reason,
 			}
 		}
 	}
@@ -442,7 +489,7 @@ func appendExposureNotes(actual string, hasPublishedPort bool, hostNotes []strin
 
 func containerExposureInlineTag(exp containerExposureInfo) string {
 	switch exp.Kind {
-	case containerExposurePublishedPort:
+	case containerExposurePublishedPort, containerExposurePublishedPortProxy, containerExposurePublishedPortUncertain:
 		return "，对外发布端口"
 	case containerExposureHostNetworkListener, containerExposureHostNetworkIncomplete:
 		return "，宿主机网络对外开放"
@@ -596,7 +643,8 @@ func evalAppEOL(facts shared.HealthFacts, ctx healthEvalContext) shared.HealthCh
 			expTag := containerExposureInlineTag(f.target.Exposure)
 			if f.target.Exposure.Kind == containerExposurePublishedPort {
 				anyPublishedPort = true
-			} else if f.target.Exposure.Note != "" {
+			}
+			if f.target.Exposure.Note != "" {
 				hostNotes = append(hostNotes, f.target.Exposure.Note)
 			}
 			details = append(details, fmt.Sprintf("%s（%s，当前 %s，大版本 %s，%s%s）", f.target.DisplayName, f.target.SourceLabel, f.target.Version, f.cycle.Cycle, eolDesc, expTag))
@@ -730,7 +778,8 @@ func evalAppPatchBehind(facts shared.HealthFacts, ctx healthEvalContext) shared.
 			expTag := containerExposureInlineTag(f.target.Exposure)
 			if f.target.Exposure.Kind == containerExposurePublishedPort {
 				anyPublishedPort = true
-			} else if f.target.Exposure.Note != "" {
+			}
+			if f.target.Exposure.Note != "" {
 				hostNotes = append(hostNotes, f.target.Exposure.Note)
 			}
 			details = append(details, fmt.Sprintf("%s（%s%s）：%s → %s", f.target.DisplayName, f.target.SourceLabel, expTag, f.target.Version, f.cycle.Latest))
