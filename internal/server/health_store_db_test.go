@@ -3,6 +3,7 @@ package server
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -258,6 +259,76 @@ func runHealthPhaseCStoreSuite(t *testing.T, s *Store) {
 	}
 }
 
+// runHealthImageScanStoreSuite exercises mui_image_scans storage, locking,
+// caching, backoff, stale reclaim, startup reset, and stats against both
+// SQLite and PostgreSQL.
+func runHealthImageScanStoreSuite(t *testing.T, s *Store) {
+	t.Helper()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	d1 := "sha256:" + strings.Repeat("1", 56) + ID()[:8]
+	d2 := "sha256:" + strings.Repeat("2", 56) + ID()[:8]
+	d3 := "sha256:" + strings.Repeat("3", 56) + ID()[:8]
+	t.Cleanup(func() {
+		_, _ = s.DB.Exec(`DELETE FROM mui_image_scans WHERE digest IN ($1,$2,$3)`, d1, d2, d3)
+	})
+
+	enq, err := s.EnqueueImageScan(d1, "linux/amd64", "docker.io/library/nginx@"+d1, now)
+	if err != nil || !enq {
+		t.Fatalf("enqueue d1: enq=%v err=%v", enq, err)
+	}
+	if enq2, err := s.EnqueueImageScan(d1, "linux/amd64", "docker.io/library/nginx@"+d1, now.Add(time.Minute)); err != nil || enq2 {
+		t.Fatalf("duplicate queued enqueue should be false: enq=%v err=%v", enq2, err)
+	}
+
+	claimed, err := s.ClaimNextImageScan(now.Add(2*time.Minute), 2)
+	if err != nil || claimed == nil || claimed.Digest != d1 || claimed.Attempts != 1 {
+		t.Fatalf("claim d1: %+v err=%v", claimed, err)
+	}
+	res := &shared.HealthImageScanResult{CriticalFixable: 1, HighFixable: 2, Total: 3, JavaDBSkipped: true}
+	if ok, err := s.CompleteImageScan(d1, "linux/amd64", shared.ImageScanStatusDone, "", "0.77.0", now, res, now.Add(3*time.Minute)); err != nil || !ok {
+		t.Fatalf("complete d1: ok=%v err=%v", ok, err)
+	}
+	loaded, err := s.LoadImageScan(d1, "linux/amd64")
+	if err != nil || loaded == nil || loaded.Status != shared.ImageScanStatusDone || loaded.Result == nil || loaded.Result.CriticalFixable != 1 {
+		t.Fatalf("load d1: %+v err=%v", loaded, err)
+	}
+	// Within 24h -> cache hit.
+	if enq, err := s.EnqueueImageScan(d1, "linux/amd64", "docker.io/library/nginx@"+d1, now.Add(12*time.Hour)); err != nil || enq {
+		t.Fatalf("expected 24h cache hit: enq=%v err=%v", enq, err)
+	}
+
+	// Unsupported record.
+	if err := s.RecordUnsupportedImageScan(d2, "linux/arm64/v8", "evil.example.com/a@"+d2, "镜像仓库不在可扫描范围内（evil.example.com）", now); err != nil {
+		t.Fatalf("RecordUnsupportedImageScan: %v", err)
+	}
+	uRow, err := s.LoadImageScan(d2, "linux/arm64/v8")
+	if err != nil || uRow == nil || uRow.Status != shared.ImageScanStatusUnsupported {
+		t.Fatalf("load unsupported: %+v err=%v", uRow, err)
+	}
+
+	// Running >15m reclaim and startup reset.
+	if _, err := s.EnqueueImageScan(d3, "linux/amd64", "ghcr.io/x/y@"+d3, now); err != nil {
+		t.Fatal(err)
+	}
+	if c3, err := s.ClaimNextImageScan(now, 2); err != nil || c3 == nil || c3.Digest != d3 {
+		t.Fatalf("claim d3: %+v err=%v", c3, err)
+	}
+	if n, err := s.ResetRunningImageScansOnStartup(now.Add(time.Minute)); err != nil || n < 1 {
+		t.Fatalf("ResetRunningImageScansOnStartup: n=%d err=%v", n, err)
+	}
+	if c3b, err := s.ClaimNextImageScan(now.Add(2*time.Minute), 2); err != nil || c3b == nil || c3b.Digest != d3 {
+		t.Fatalf("re-claim d3 after reset: %+v err=%v", c3b, err)
+	}
+	reclaimed, err := s.ReclaimStaleRunningImageScans(now.Add(18 * time.Minute))
+	if err != nil || len(reclaimed) == 0 {
+		t.Fatalf("ReclaimStaleRunningImageScans: %+v err=%v", reclaimed, err)
+	}
+	// Backoff within 1h after failed reclaim.
+	if enq, err := s.EnqueueImageScan(d3, "linux/amd64", "ghcr.io/x/y@"+d3, now.Add(30*time.Minute)); err != nil || enq {
+		t.Fatalf("expected 1h backoff after failed: enq=%v err=%v", enq, err)
+	}
+}
+
 func TestHealthPhaseCStoreSQLite(t *testing.T) {
 	store, err := NewStore(filepath.Join(t.TempDir(), "mui.db"), "Test-Secret-With-32-Bytes-1234!Aa")
 	if err != nil {
@@ -265,6 +336,7 @@ func TestHealthPhaseCStoreSQLite(t *testing.T) {
 	}
 	defer store.DB.Close()
 	runHealthPhaseCStoreSuite(t, store)
+	runHealthImageScanStoreSuite(t, store)
 }
 
 func TestHealthPhaseCStorePostgres(t *testing.T) {
@@ -278,4 +350,5 @@ func TestHealthPhaseCStorePostgres(t *testing.T) {
 	}
 	defer store.DB.Close()
 	runHealthPhaseCStoreSuite(t, store)
+	runHealthImageScanStoreSuite(t, store)
 }

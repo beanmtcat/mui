@@ -71,6 +71,12 @@ const (
 	SoftwareSupportEOL          = "eol"
 	SoftwareSupportUnknown      = "unknown"
 	SoftwareSupportNone         = "none"
+
+	ImageScanStatusQueued      = "queued"
+	ImageScanStatusRunning     = "running"
+	ImageScanStatusDone        = "done"
+	ImageScanStatusFailed      = "failed"
+	ImageScanStatusUnsupported = "unsupported"
 )
 
 // DockerAllowedVersionEnvVars lists the ONLY container/image environment
@@ -386,6 +392,61 @@ type HealthDockerFacts struct {
 	Containers          []HealthDockerContainer `json:"containers,omitempty"`
 	ContainersTruncated bool                    `json:"containersTruncated,omitempty"`
 	TotalContainers     int                     `json:"totalContainers,omitempty"`
+}
+
+// HealthImageVulnItem describes one fixable CRITICAL or HIGH vulnerability
+// extracted from a Trivy image scan (capped at 200 items per image).
+type HealthImageVulnItem struct {
+	ID               string `json:"id"`
+	PkgName          string `json:"pkgName"`
+	InstalledVersion string `json:"installedVersion"`
+	FixedVersion     string `json:"fixedVersion"`
+	Severity         string `json:"severity"` // critical | high
+	Title            string `json:"title,omitempty"`
+}
+
+// HealthImageScanResult is the compact, sanitized vulnerability summary stored
+// in mui_image_scans.result (raw Trivy JSON is never persisted).
+type HealthImageScanResult struct {
+	CriticalFixable int                   `json:"criticalFixable"`
+	HighFixable     int                   `json:"highFixable"`
+	CriticalUnfixed int                   `json:"criticalUnfixed"`
+	HighUnfixed     int                   `json:"highUnfixed"`
+	Medium          int                   `json:"medium"`
+	Low             int                   `json:"low"`
+	Unknown         int                   `json:"unknown,omitempty"`
+	Total           int                   `json:"total"`
+	Findings        []HealthImageVulnItem `json:"findings,omitempty"`
+	Truncated       bool                  `json:"truncated,omitempty"`
+	JavaDBSkipped   bool                  `json:"javaDbSkipped,omitempty"`
+}
+
+// HealthImageContainerScan describes the vulnerability scan state and findings
+// for one running Docker container on a server.
+type HealthImageContainerScan struct {
+	ContainerName string                 `json:"containerName"`
+	Image         string                 `json:"image"`
+	ImageRef      string                 `json:"imageRef,omitempty"`
+	Digest        string                 `json:"digest,omitempty"`
+	Platform      string                 `json:"platform,omitempty"`
+	Exposed       bool                   `json:"exposed,omitempty"`
+	Status        string                 `json:"status"` // queued | running | done | failed | unsupported
+	Error         string                 `json:"error,omitempty"`
+	FinishedAt    *time.Time             `json:"finishedAt,omitempty"`
+	DBUpdatedAt   *time.Time             `json:"dbUpdatedAt,omitempty"`
+	TrivyVersion  string                 `json:"trivyVersion,omitempty"`
+	Result        *HealthImageScanResult `json:"result,omitempty"`
+}
+
+// HealthTrivyStatus summarizes mui-trivy configuration, vulnerability DB freshness,
+// Trivy client version, and active image scan queue counts for the settings page.
+type HealthTrivyStatus struct {
+	Configured   bool       `json:"configured"`
+	DBUpdatedAt  *time.Time `json:"dbUpdatedAt,omitempty"`
+	DBStale      bool       `json:"dbStale,omitempty"`
+	TrivyVersion string     `json:"trivyVersion,omitempty"`
+	Running      int        `json:"running"`
+	Queued       int        `json:"queued"`
 }
 
 // HealthSoftwareVersion describes one row in the per-server Software Versions table.

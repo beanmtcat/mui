@@ -54,6 +54,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	app.StartImageScanStartupCleanup()
 	api := app.Handler()
 	address := os.Getenv("MUI_LISTEN")
 	if address == "" {
@@ -186,6 +187,7 @@ func main() {
 
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
+	go app.StartImageScanWorker(sigCtx)
 
 	errCh := make(chan error, 2)
 	var statusHTTP *http.Server

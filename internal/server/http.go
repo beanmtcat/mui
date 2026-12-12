@@ -135,6 +135,19 @@ type App struct {
 	versionDataDone       chan struct{}
 	versionDataFetcher    *versionDataFetcher
 	versionDataFetchFn    func(ctx context.Context, prod trackedVersionProduct, now time.Time) (productVersionData, error)
+
+	trivyURL                string
+	trivyToken              string
+	trivyCacheDir           string
+	imageScanTmpDir         string
+	imageScanRunner         imageScanRunner
+	imageScanWake           chan struct{}
+	imageScanWG             sync.WaitGroup
+	imageScanVerMu          sync.Mutex
+	imageScanVersion        string
+	imageScanVerLoaded      bool
+	imageScanOnComplete     func(digest, platform string)
+	imageScanDockerHubCreds func() (user, pass string)
 }
 
 func NewApp(s *Store, publicURL string) (*App, error) {
@@ -146,6 +159,11 @@ func NewApp(s *Store, publicURL string) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	trivyURL, err := parseTrivyURL(os.Getenv("MUI_TRIVY_URL"))
+	if err != nil {
+		return nil, err
+	}
+	trivyToken := strings.TrimSpace(os.Getenv("MUI_TRIVY_TOKEN"))
 	statusListenConfigured := strings.TrimSpace(os.Getenv("MUI_STATUS_LISTEN")) != ""
 	password := os.Getenv("MUI_ADMIN_PASSWORD")
 	var count int
@@ -203,6 +221,12 @@ func NewApp(s *Store, publicURL string) (*App, error) {
 		pingAccums:             map[string]*pingMinuteAccum{},
 		statusListenConfigured: statusListenConfigured,
 		statusURL:              statusURL,
+		trivyURL:               trivyURL,
+		trivyToken:             trivyToken,
+		trivyCacheDir:          defaultTrivyCacheDir,
+		imageScanTmpDir:        defaultImageScanTmp,
+		imageScanRunner:        newExecTrivyRunner(),
+		imageScanWake:          make(chan struct{}, 1),
 	}
 	if reset {
 		app.notifySecurityEvent("管理员凭据已重置", "", "MUI_ADMIN_RESET 已生效，密码已重置且双因素认证已清除")

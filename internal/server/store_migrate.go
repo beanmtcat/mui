@@ -371,6 +371,10 @@ ARM64 服务器将 amd64 换成 arm64。已是当前构建、Agent 不支持自�
 	{},
 	{},
 	{},
+	{
+		`CREATE TABLE IF NOT EXISTS mui_image_scans (digest TEXT NOT NULL, platform TEXT NOT NULL, image_ref TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', queued_at BIGINT NOT NULL DEFAULT 0, started_at BIGINT NOT NULL DEFAULT 0, finished_at BIGINT NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, trivy_version TEXT NOT NULL DEFAULT '', db_updated_at BIGINT NOT NULL DEFAULT 0, result TEXT NOT NULL DEFAULT '', PRIMARY KEY(digest, platform))`,
+		`CREATE INDEX IF NOT EXISTS mui_idx_image_scans_status_queued ON mui_image_scans(status, queued_at)`,
+	},
 }
 
 var dataMigrations = map[int64]func(*sql.Tx, string) error{

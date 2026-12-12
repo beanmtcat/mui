@@ -31,6 +31,7 @@ type Store struct {
 	key             []byte
 	driver          string
 	surgeTemplateMu sync.Mutex
+	imageScanMu     sync.Mutex
 	cycleLocksMu    sync.Mutex
 	cycleLocks      map[string]*sync.Mutex
 	timeLoc           *time.Location

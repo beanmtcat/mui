@@ -1,0 +1,162 @@
+{
+  "SchemaVersion": 2,
+  "CreatedAt": "2026-12-12T08:06:22.367745084Z",
+  "ArtifactName": "nginx:1.26.2",
+  "ArtifactType": "container_image",
+  "Metadata": {
+    "OS": {
+      "Family": "debian",
+      "Name": "12.9"
+    },
+    "ImageID": "sha256:92c5c54280f2d4ec1c23b1e610268f07d2497bdd12dbae6028baf0b20fb2b4d0",
+    "RepoTags": [
+      "nginx:1.26.2"
+    ],
+    "RepoDigests": [
+      "nginx@sha256:43a626425e38f1d80cd17303c5d44b5f5b22b8b10d0c0f1e50b047cf4e1ad5dd"
+    ]
+  },
+  "Results": [
+    {
+      "Target": "nginx:1.26.2 (debian 12.9)",
+      "Class": "os-pkgs",
+      "Type": "debian",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2025-0838",
+          "PkgID": "libabsl20220623@20220623.1-1",
+          "PkgName": "libabsl20220623",
+          "InstalledVersion": "20220623.1-1",
+          "FixedVersion": "20220623.1-1+deb12u1",
+          "Status": "fixed",
+          "SeveritySource": "nvd",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2025-0838",
+          "Title": "abseil-cpp: Heap Buffer overflow in Abseil",
+          "Severity": "CRITICAL"
+        },
+        {
+          "VulnerabilityID": "CVE-2025-48174",
+          "PkgID": "libavif15@0.11.1-1",
+          "PkgName": "libavif15",
+          "InstalledVersion": "0.11.1-1",
+          "FixedVersion": "0.11.1-1+deb12u1",
+          "Status": "fixed",
+          "SeveritySource": "nvd",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2025-48174",
+          "Title": "In libavif before 1.3.0, makeRoom in stream.c has an integer overflow  ...",
+          "Severity": "CRITICAL"
+        },
+        {
+          "VulnerabilityID": "CVE-2023-6879",
+          "PkgID": "libaom3@3.6.0-1+deb12u1",
+          "PkgName": "libaom3",
+          "InstalledVersion": "3.6.0-1+deb12u1",
+          "Status": "affected",
+          "SeveritySource": "nvd",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-6879",
+          "Title": "aom: heap-buffer-overflow on frame size change",
+          "Severity": "CRITICAL"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-6653",
+          "PkgID": "libxml2@2.9.14+dfsg-1.3~deb12u1",
+          "PkgName": "libxml2",
+          "InstalledVersion": "2.9.14+dfsg-1.3~deb12u1",
+          "Status": "fix_deferred",
+          "SeveritySource": "nvd",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-6653",
+          "Title": "libxml2: mingw-libxml2: libxml2: Denial of Service via crafted XML input due to use-after-free",
+          "Severity": "CRITICAL"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-109518",
+          "PkgID": "apt@2.6.1",
+          "PkgName": "apt",
+          "InstalledVersion": "2.6.1",
+          "FixedVersion": "2.6.2",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-109518",
+          "Title": "apt: apt: Remote code execution via hard link reuse during package download retries",
+          "Severity": "HIGH"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-53613",
+          "PkgID": "bsdutils@1:2.38.1-5+deb12u3",
+          "PkgName": "bsdutils",
+          "InstalledVersion": "1:2.38.1-5+deb12u3",
+          "FixedVersion": "2.38.1-5+deb12u4",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-53613",
+          "Title": "util-linux: TOCTOU in the mount program via ancestor directory swap on target path",
+          "Severity": "HIGH"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-6276",
+          "PkgID": "curl@7.88.1-10+deb12u8",
+          "PkgName": "curl",
+          "InstalledVersion": "7.88.1-10+deb12u8",
+          "Status": "affected",
+          "SeveritySource": "nvd",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-6276",
+          "Title": "curl: libcurl: Information disclosure due to cookie leak when reusing connections with custom Host headers",
+          "Severity": "HIGH"
+        },
+        {
+          "VulnerabilityID": "CVE-2023-39616",
+          "PkgID": "libaom3@3.6.0-1+deb12u1",
+          "PkgName": "libaom3",
+          "InstalledVersion": "3.6.0-1+deb12u1",
+          "Status": "will_not_fix",
+          "SeveritySource": "nvd",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-39616",
+          "Title": "AOMedia v3.0.0 to v3.5.0 was discovered to contain an invalid read mem ...",
+          "Severity": "HIGH"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-12064",
+          "PkgID": "curl@7.88.1-10+deb12u8",
+          "PkgName": "curl",
+          "InstalledVersion": "7.88.1-10+deb12u8",
+          "Status": "fix_deferred",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-12064",
+          "Title": "curl: curl: SSH host verification bypass when using schemeless URLs with SFTP/SCP",
+          "Severity": "HIGH"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-13595",
+          "PkgID": "bsdutils@1:2.38.1-5+deb12u3",
+          "PkgName": "bsdutils",
+          "InstalledVersion": "1:2.38.1-5+deb12u3",
+          "FixedVersion": "2.38.1-5+deb12u4",
+          "Status": "fixed",
+          "SeveritySource": "nvd",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-13595",
+          "Title": "util-linux: util-linux: heap use-after-free in libblkid nested partition probing",
+          "Severity": "MEDIUM"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-27456",
+          "PkgID": "bsdutils@1:2.38.1-5+deb12u3",
+          "PkgName": "bsdutils",
+          "InstalledVersion": "1:2.38.1-5+deb12u3",
+          "FixedVersion": "2.38.1-5+deb12u4",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-27456",
+          "Title": "util-linux: TOCTOU in the mount program when setting up loop devices",
+          "Severity": "MEDIUM"
+        },
+        {
+          "VulnerabilityID": "CVE-2011-3374",
+          "PkgID": "apt@2.6.1",
+          "PkgName": "apt",
+          "InstalledVersion": "2.6.1",
+          "Status": "affected",
+          "SeveritySource": "debian",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2011-3374",
+          "Title": "It was found that apt-key in apt, all versions, do not correctly valid ...",
+          "Severity": "LOW"
+        }
+      ]
+    }
+  ]
+}
