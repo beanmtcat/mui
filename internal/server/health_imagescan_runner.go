@@ -19,6 +19,7 @@ const (
 	defaultTrivyBinary         = "/usr/local/bin/trivy"
 	imageScanPerImageTimout    = 10 * time.Minute
 	imageScanErrRemoteNotFound = "镜像或对应平台摘要在远程仓库中不存在"
+	imageScanErrRemoteFetch    = "无法从远程仓库获取镜像"
 )
 
 type imageScanRunRequest struct {
@@ -143,14 +144,18 @@ func buildTrivyCommandEnv(req imageScanRunRequest, tmpDir string) []string {
 	return env
 }
 
-func redactTrivyError(raw string, secrets ...string) string {
+func redactTrivySecrets(raw string, secrets ...string) string {
 	s := raw
 	for _, sec := range secrets {
 		if sec != "" {
 			s = strings.ReplaceAll(s, sec, "[REDACTED]")
 		}
 	}
-	return shared.SanitizeHealthField(s, 240)
+	return s
+}
+
+func redactTrivyError(raw string, secrets ...string) string {
+	return shared.SanitizeHealthField(redactTrivySecrets(raw, secrets...), 240)
 }
 
 func (r *execTrivyRunner) Scan(ctx context.Context, req imageScanRunRequest) (imageScanRunResponse, error) {
@@ -204,11 +209,11 @@ func (r *execTrivyRunner) Scan(ctx context.Context, req imageScanRunRequest) (im
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return imageScanRunResponse{}, errors.New("镜像扫描已取消")
 		}
-		msg := redactTrivyError(stderr.String(), req.TrivyToken, req.DockerHubPass)
-		if msg == "" {
-			msg = redactTrivyError(runErr.Error(), req.TrivyToken, req.DockerHubPass)
+		msg := redactTrivySecrets(stderr.String(), req.TrivyToken, req.DockerHubPass)
+		if strings.TrimSpace(msg) == "" {
+			msg = redactTrivySecrets(runErr.Error(), req.TrivyToken, req.DockerHubPass)
 		}
-		return imageScanRunResponse{}, fmt.Errorf("%s", classifyTrivyErrorMessage(msg))
+		return imageScanRunResponse{}, fmt.Errorf("%s", shared.SanitizeHealthField(classifyTrivyErrorMessage(msg), 240))
 	}
 
 	fi, err := os.Stat(outPath)
@@ -255,14 +260,18 @@ func classifyTrivyErrorMessage(msg string) string {
 		return "镜像仓库拉取频率受限（可在体检设置中配置 Docker Hub 只读令牌）"
 	case strings.Contains(low, "unauthenticated") && strings.Contains(low, "token"):
 		return "Trivy 服务端鉴权失败，请检查 MUI_TRIVY_TOKEN 配置"
-	case strings.Contains(low, "manifest unknown") || strings.Contains(low, "name unknown") || strings.Contains(low, "not found") || strings.Contains(low, "unable to find the specified image"):
+	case strings.Contains(low, "manifest unknown") || strings.Contains(low, "name unknown"):
 		return imageScanErrRemoteNotFound
 	case strings.Contains(low, "unauthorized") || strings.Contains(low, "denied"):
-		return "镜像仓库拒绝访问（可能为私有镜像或凭据无效）"
-	case strings.Contains(low, "connection refused") || strings.Contains(low, "no such host") || strings.Contains(low, "dial tcp"):
+		return "镜像仓库拒绝访问（可能为私有镜像、凭据无效，或 Docker Hub 上该仓库已不存在）"
+	case strings.Contains(low, "connection refused") || strings.Contains(low, "no such host") || strings.Contains(low, "dial tcp") || strings.Contains(low, "i/o timeout") || strings.Contains(low, "tls handshake timeout"):
 		return "无法连接 Trivy 服务端或上游镜像仓库"
+	case strings.Contains(low, "not found"):
+		return imageScanErrRemoteNotFound
+	case strings.Contains(low, "unable to find the specified image"):
+		return imageScanErrRemoteFetch
 	default:
-		if msg == "" {
+		if strings.TrimSpace(msg) == "" {
 			return "Trivy 扫描失败"
 		}
 		return msg

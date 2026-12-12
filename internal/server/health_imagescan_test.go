@@ -845,15 +845,134 @@ func TestResolveContainerImageTarget_ContainerdSource(t *testing.T) {
 	}
 }
 
-func TestClassifyTrivyErrorMessage_RemoteNotFoundBeforeUnauthorized(t *testing.T) {
+func TestClassifyTrivyErrorMessage_FullStderrAndOrdering(t *testing.T) {
+	const wantDenied = "镜像仓库拒绝访问（可能为私有镜像、凭据无效，或 Docker Hub 上该仓库已不存在）"
+	const wantNetwork = "无法连接 Trivy 服务端或上游镜像仓库"
+	const wantRateLimit = "镜像仓库拉取频率受限（可在体检设置中配置 Docker Hub 只读令牌）"
+
+	line1 := func(ref string) string {
+		return `2026-12-12T12:00:00Z FATAL Fatal error run error: image scan error: scan error: unable to initialize a scan service: unable to initialize container image: unable to find the specified image "` + ref + `" in ["remote"]: 1 error occurred:`
+	}
+
+	// 1. Full two-line production stderr for ip and minio (line 2 past 240 chars, UNAUTHORIZED) -> access denied (1h backoff).
+	stderrIP := line1("docker.io/library/ip@sha256:3344556677889900aabbccddeeff11223344556677889900aabbccddeeff1122") + "\n" +
+		`  * remote error: GET https://index.docker.io/v2/library/ip/manifests/sha256:3344556677889900aabbccddeeff11223344556677889900aabbccddeeff1122: UNAUTHORIZED: authentication required; [map[Action:pull Class: Name:library/ip Type:repository]]`
+	if got := classifyTrivyErrorMessage(stderrIP); got != wantDenied || imageScanFailedBackoffForError(got) != imageScanFailedBackoff {
+		t.Fatalf("stderrIP: got %q (backoff=%v), want %q (1h)", got, imageScanFailedBackoffForError(got), wantDenied)
+	}
+
+	stderrMinio := line1("docker.io/minio/minio@sha256:44556677889900aabbccddeeff11223344556677889900aabbccddeeff112233") + "\n" +
+		`  * remote error: GET https://index.docker.io/v2/minio/minio/manifests/sha256:44556677889900aabbccddeeff11223344556677889900aabbccddeeff112233: UNAUTHORIZED: authentication required; [map[Action:pull Class: Name:minio/minio Type:repository]]`
+	if got := classifyTrivyErrorMessage(stderrMinio); got != wantDenied || imageScanFailedBackoffForError(got) != imageScanFailedBackoff {
+		t.Fatalf("stderrMinio: got %q (backoff=%v), want %q (1h)", got, imageScanFailedBackoffForError(got), wantDenied)
+	}
+
+	// 2. Full two-line production stderr for embyserver (MANIFEST_UNKNOWN past 240 chars) -> remote not found (24h backoff).
+	stderrEmby := line1("docker.io/amilys/embyserver@sha256:556677889900aabbccddeeff11223344556677889900aabbccddeeff11223344") + "\n" +
+		`  * remote error: GET https://index.docker.io/v2/amilys/embyserver/manifests/sha256:556677889900aabbccddeeff11223344556677889900aabbccddeeff11223344: MANIFEST_UNKNOWN: manifest unknown; unknown manifest name=amilys/embyserver revision=sha256:556677889900aabbccddeeff11223344556677889900aabbccddeeff11223344`
+	if got := classifyTrivyErrorMessage(stderrEmby); got != imageScanErrRemoteNotFound || imageScanFailedBackoffForError(got) != imageScanNotFoundBackoff {
+		t.Fatalf("stderrEmby: got %q (backoff=%v), want %q (24h)", got, imageScanFailedBackoffForError(got), imageScanErrRemoteNotFound)
+	}
+
+	// 3. Line 1 + network error -> network category, NOT not-found.
+	stderrNet := line1("docker.io/library/nginx@sha256:6677889900aabbccddeeff11223344556677889900aabbccddeeff1122334455") + "\n" +
+		`  * remote error: Get https://index.docker.io/v2/: dial tcp: lookup index.docker.io: no such host`
+	if got := classifyTrivyErrorMessage(stderrNet); got != wantNetwork || imageScanFailedBackoffForError(got) != imageScanFailedBackoff {
+		t.Fatalf("stderrNet: got %q, want %q", got, wantNetwork)
+	}
+	for _, netSnippet := range []string{"read tcp 1.2.3.4:443: i/o timeout", "net/http: TLS handshake timeout"} {
+		if got := classifyTrivyErrorMessage(line1("docker.io/library/nginx@sha256:00") + "\n" + netSnippet); got != wantNetwork {
+			t.Fatalf("network snippet %q: got %q, want %q", netSnippet, got, wantNetwork)
+		}
+	}
+
+	// 4. Line 1 + >400 chars padding + TOOMANYREQUESTS -> rate limit (proves classification runs before 240-rune truncation).
+	stderrRate := line1("docker.io/library/nginx@sha256:77889900aabbccddeeff11223344556677889900aabbccddeeff112233445566") + "\n" +
+		strings.Repeat("padding-detail ", 30) + "TOOMANYREQUESTS: You have reached your pull rate limit"
+	if got := classifyTrivyErrorMessage(stderrRate); got != wantRateLimit {
+		t.Fatalf("stderrRate: got %q, want %q", got, wantRateLimit)
+	}
+
+	// 5. Line 1 only (no more specific reason) -> imageScanErrRemoteFetch (1h backoff, NOT 24h).
+	stderrOnlyLine1 := line1("docker.io/library/unknown@sha256:889900aabbccddeeff11223344556677889900aabbccddeeff11223344556677")
+	if got := classifyTrivyErrorMessage(stderrOnlyLine1); got != imageScanErrRemoteFetch || imageScanFailedBackoffForError(got) != imageScanFailedBackoff {
+		t.Fatalf("stderrOnlyLine1: got %q (backoff=%v), want %q (1h)", got, imageScanFailedBackoffForError(got), imageScanErrRemoteFetch)
+	}
+
+	// 6. Existing rawProd case containing UNAUTHORIZED -> access denied.
 	rawProd := `2026-12-12T12:00:00Z FATAL Fatal error image scan error: scan error: unable to initialize a scanner: unable to initialize a docker scanner: 1 error occurred: unable to initialize container image: unable to find the specified image "docker.io/library/ip@sha256:3344556677889900aabbccddeeff11223344556677889900aabbccddeeff1122" in ["remote"]: GET https://index.docker.io/v2/library/ip/manifests/sha256:33445566: UNAUTHORIZED: authentication required`
-	if got := classifyTrivyErrorMessage(rawProd); got != imageScanErrRemoteNotFound {
-		t.Fatalf("classifyTrivyErrorMessage(prod unable-to-find+UNAUTHORIZED) = %q, want %q", got, imageScanErrRemoteNotFound)
+	if got := classifyTrivyErrorMessage(rawProd); got != wantDenied {
+		t.Fatalf("classifyTrivyErrorMessage(rawProd with UNAUTHORIZED) = %q, want %q", got, wantDenied)
 	}
-	if got := classifyTrivyErrorMessage("GET https://ghcr.io/v2/org/priv/manifests/sha256:abc: UNAUTHORIZED: authentication required"); got != "镜像仓库拒绝访问（可能为私有镜像或凭据无效）" {
-		t.Fatalf("pure UNAUTHORIZED should still classify as access denied, got %q", got)
+	if got := classifyTrivyErrorMessage("GET https://ghcr.io/v2/org/priv/manifests/sha256:abc: UNAUTHORIZED: authentication required"); got != wantDenied {
+		t.Fatalf("pure UNAUTHORIZED should classify as access denied, got %q", got)
 	}
-	if got := classifyTrivyErrorMessage("TOOMANYREQUESTS: You have reached your pull rate limit"); !strings.Contains(got, "拉取频率受限") {
-		t.Fatalf("rate limit classification broken: %q", got)
+}
+
+func TestExecTrivyRunner_ClassifyBeforeTruncateAndRedactSecrets(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script mock runner")
+	}
+	tmpBase := filepath.Join(t.TempDir(), "scan-tmp")
+	stderrFile := filepath.Join(t.TempDir(), "fake.stderr")
+	fakeBin := filepath.Join(t.TempDir(), "fake-trivy-err")
+	script := "#!/bin/sh\ncat \"" + stderrFile + "\" >&2\nexit 1\n"
+	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runner := &execTrivyRunner{
+		binaryPath:  fakeBin,
+		freeBytesFn: func(string) (uint64, error) { return 10 << 30, nil },
+	}
+	trivyTok := "super-secret-trivy-token-999"
+	hubPass := "super-secret-dockerhub-pass-888"
+
+	runWithStderr := func(content string) error {
+		if err := os.WriteFile(stderrFile, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := runner.Scan(context.Background(), imageScanRunRequest{
+			ImageRef:       "docker.io/library/nginx@" + testDigestA,
+			RegistryHost:   "docker.io",
+			Platform:       "linux/amd64",
+			TrivyURL:       "http://mui-trivy:4954",
+			TrivyToken:     trivyTok,
+			DockerHubUser:  "hub-user",
+			DockerHubPass:  hubPass,
+			ScanTmpBaseDir: tmpBase,
+		})
+		return err
+	}
+
+	// 1. Long unclassified stderr containing secrets -> redacted to [REDACTED], no raw secrets, <= 240 runes.
+	secretStderr := "unexpected failure token=" + trivyTok + " pass=" + hubPass + " " + strings.Repeat("x", 400)
+	err := runWithStderr(secretStderr)
+	if err == nil {
+		t.Fatal("expected error from failing fake trivy")
+	}
+	got := err.Error()
+	if strings.Contains(got, trivyTok) || strings.Contains(got, hubPass) {
+		t.Fatalf("leaked secret in scan error: %q", got)
+	}
+	if strings.Count(got, "[REDACTED]") != 2 {
+		t.Fatalf("expected both secrets replaced with [REDACTED], got %q", got)
+	}
+	if len([]rune(got)) > 240 {
+		t.Fatalf("error exceeded 240 runes: len=%d %q", len([]rune(got)), got)
+	}
+
+	// 2. Full >240-char production embyserver stderr via Scan() -> classified as imageScanErrRemoteNotFound (not truncated raw line 1).
+	embyStderr := `2026-12-12T12:00:00Z FATAL Fatal error run error: image scan error: scan error: unable to initialize a scan service: unable to initialize container image: unable to find the specified image "docker.io/amilys/embyserver@` + testDigestA + `" in ["remote"]: 1 error occurred:` + "\n" +
+		`  * remote error: GET https://index.docker.io/v2/amilys/embyserver/manifests/` + testDigestA + `: MANIFEST_UNKNOWN: manifest unknown; unknown manifest name=amilys/embyserver revision=` + testDigestA + "\n"
+	if err := runWithStderr(embyStderr); err == nil || err.Error() != imageScanErrRemoteNotFound {
+		t.Fatalf("Scan(embyStderr) = %v, want %q", err, imageScanErrRemoteNotFound)
+	}
+
+	// 3. Full >240-char production minio stderr via Scan() -> classified as access denied.
+	minioStderr := `2026-12-12T12:00:00Z FATAL Fatal error run error: image scan error: scan error: unable to initialize a scan service: unable to initialize container image: unable to find the specified image "docker.io/minio/minio@` + testDigestA + `" in ["remote"]: 1 error occurred:` + "\n" +
+		`  * remote error: GET https://index.docker.io/v2/minio/minio/manifests/` + testDigestA + `: UNAUTHORIZED: authentication required; [map[Action:pull Class: Name:minio/minio Type:repository]]` + "\n"
+	wantDenied := "镜像仓库拒绝访问（可能为私有镜像、凭据无效，或 Docker Hub 上该仓库已不存在）"
+	if err := runWithStderr(minioStderr); err == nil || err.Error() != wantDenied {
+		t.Fatalf("Scan(minioStderr) = %v, want %q", err, wantDenied)
 	}
 }
