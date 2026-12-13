@@ -701,6 +701,9 @@ td .menuList button {
     padding: 8px 16px;
     border-bottom: 1px solid var(--line);
   }
+  .cardTable tbody tr:hover td {
+    background: transparent;
+  }
   .cardTable tbody td {
     display: grid;
     grid-template-columns: 96px minmax(0, 1fr);
@@ -858,6 +861,11 @@ td .menuList button {
   .dateRange input {
     flex: 1 1 120px;
     min-width: 0;
+  }
+}
+@media (max-width: 760px) and (hover: hover) {
+  .cardTable tbody tr:not(.serverGroupRow):hover {
+    background: var(--surface-hover);
   }
 }
 

@@ -1212,6 +1212,7 @@ form.totpBox {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .dashKpiCell {
+    justify-content: flex-start;
     padding: 11px 12px;
     border-right: 1px solid var(--noc-kpi-sep);
   }
@@ -1229,6 +1230,16 @@ form.totpBox {
   }
   .dashKpiValue {
     font-size: 17px;
+  }
+  .dashKpiNote {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+  }
+  .dashRankTable tbody tr:hover td {
+    background: transparent;
   }
   .dashRankTable,
   .dashRankTable tbody {
