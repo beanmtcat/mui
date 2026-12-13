@@ -154,6 +154,12 @@ pre {
   color: var(--accent);
   box-shadow: none;
 }
+.sidebarDrawer {
+  display: contents;
+}
+.mobileNavBackdrop {
+  display: none;
+}
 .sidebar nav {
   display: grid;
   gap: 10px;
@@ -632,17 +638,14 @@ td > button.dangerText {
     display: block;
   }
   .sidebar {
-    flex-wrap: wrap;
-    overflow: visible;
-    position: sticky;
-    top: 0;
-    z-index: 9;
+    position: static;
     width: auto;
     height: auto;
+    overflow: visible;
     flex-direction: row;
     align-items: center;
     gap: 8px;
-    padding: 8px 12px;
+    padding: 8px 14px;
     border-right: 0;
     border-bottom: 1px solid var(--line);
     background: var(--bg);
@@ -654,25 +657,51 @@ td > button.dangerText {
     padding: 0;
     border-bottom: 0;
   }
+  .iconButton {
+    width: 32px;
+    height: 32px;
+  }
   .menuButton {
     display: inline-flex;
-    margin-left: auto;
   }
-  .sidebar nav,
-  .sideBottom {
+  .sidebarDrawer {
     display: none;
   }
-  .sidebar.menuOpen nav {
-    display: grid;
-    flex-basis: 100%;
-    max-height: calc(100vh - 110px);
-    overflow-y: auto;
-    padding-top: 6px;
-  }
-  .sidebar.menuOpen .sideBottom {
+  .mobileNavBackdrop {
     display: block;
-    flex-basis: 100%;
-    margin: 0;
+    position: fixed;
+    inset: var(--mobile-menu-top, 52px) 0 0 0;
+    z-index: 8;
+    background: rgb(15 23 42 / 0.45);
+  }
+  :root[data-theme="dark"] .mobileNavBackdrop {
+    background: rgb(5 11 22 / 0.72);
+  }
+  .sidebar.menuOpen .sidebarDrawer {
+    position: fixed;
+    top: var(--mobile-menu-top, 52px);
+    left: 0;
+    width: min(280px, 85vw);
+    height: calc(100dvh - var(--mobile-menu-top, 52px));
+    z-index: 9;
+    display: flex;
+    flex-direction: column;
+    padding: 10px 10px 0;
+    border-right: 1px solid var(--line);
+    background: var(--bg);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    box-shadow: var(--shadow-md);
+  }
+  .sidebar.menuOpen .sidebarDrawer nav {
+    display: grid;
+    padding-bottom: 12px;
+  }
+  .sidebar.menuOpen .sidebarDrawer .sideBottom {
+    display: block;
+    position: sticky;
+    bottom: 0;
+    margin-top: auto;
   }
   .sidebar nav button,
   .sideBottom button {
@@ -680,7 +709,8 @@ td > button.dangerText {
     white-space: nowrap;
   }
   header.hudHeader {
-    top: 47px;
+    top: 0;
+    z-index: 10;
     padding: 0 14px;
     gap: 10px;
   }
@@ -690,5 +720,6 @@ td > button.dangerText {
   }
   .mainBody {
     padding: 14px 14px 48px;
+    overflow-x: clip;
   }
 }

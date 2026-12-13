@@ -54,3 +54,44 @@ test('redacts server names rendered as attention name chips', () => {
   assert.ok(html.includes('服务器 1'), 'expected redacted server label');
   assert.ok(html.includes('[已隐藏]'), 'expected redacted domain label');
 });
+
+test('redacts server names and addresses in Dashboard server cards wrapped in TableWrap', () => {
+  const TableWrapStub = ({ children }) => React.createElement('div', { className: 'tableWrap cardTable' }, children);
+  const source = React.createElement(TableWrapStub, null,
+    React.createElement('table', { className: 'dashServerTable' },
+      React.createElement('thead', null,
+        React.createElement('tr', null,
+          React.createElement('th', null, '服务器'),
+          React.createElement('th', null, '状态'),
+        ),
+      ),
+      React.createElement('tbody', null,
+        React.createElement('tr', null,
+          React.createElement('td', null,
+            React.createElement('button', { type: 'button', className: 'textButton rowLink' },
+              React.createElement('strong', null, 'private-machine'),
+            ),
+            React.createElement('small', { className: 'mono' }, 'HK · proxy.example.com'),
+          ),
+          React.createElement('td', null, '在线'),
+        ),
+        React.createElement('tr', null,
+          React.createElement('td', null,
+            React.createElement('button', { type: 'button', className: 'textButton rowLink' },
+              React.createElement('strong', null, 'private-machine'),
+            ),
+            React.createElement('small', { className: 'mono' }, 'US · 203.0.113.42'),
+          ),
+          React.createElement('td', null, '在线'),
+        ),
+      ),
+    ),
+  );
+  const html = renderToStaticMarkup(screenshotView(source, text, new Set()));
+  for (const secret of ['private-machine', 'proxy.example.com', '203.0.113.42']) {
+    assert.ok(!html.includes(secret), `dashboard server card leaked ${secret}`);
+  }
+  assert.ok(html.includes('服务器 1'), 'expected redacted server name');
+  assert.ok(html.includes('[已隐藏]'), 'expected redacted domain');
+  assert.ok(html.includes('[IP 已隐藏]'), 'expected redacted IPv4');
+});

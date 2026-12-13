@@ -1205,6 +1205,9 @@ form.totpBox {
   }
 }
 @media (max-width: 760px) {
+  .twoCol {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .dashKpiStrip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1226,6 +1229,77 @@ form.totpBox {
   }
   .dashKpiValue {
     font-size: 17px;
+  }
+  .dashRankTable,
+  .dashRankTable tbody {
+    display: block;
+    width: 100%;
+  }
+  .dashRankTable tr {
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr) auto;
+    gap: 2px 8px;
+    align-items: center;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--noc-divider);
+  }
+  .dashRankTable tr:last-child {
+    border-bottom: 0;
+  }
+  .dashRankTable td {
+    padding: 0;
+    border: 0;
+  }
+  .dashRankTable td.rank {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+    width: auto;
+    align-self: start;
+    padding-top: 1px;
+  }
+  .dashRankTable td.dashRankMain,
+  .dashRankTable td.num {
+    display: contents;
+  }
+  .dashRankTable .dashRankName {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .dashRankTable .dashRankTotal {
+    grid-column: 3;
+    grid-row: 1;
+    text-align: right;
+    white-space: nowrap;
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums slashed-zero;
+  }
+  .dashRankTable .dashRankSub {
+    grid-column: 2;
+    grid-row: 2;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .dashRankTable .dashRankSplit {
+    grid-column: 3;
+    grid-row: 2;
+    text-align: right;
+    white-space: nowrap;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums slashed-zero;
+  }
+  .dashRankTable .rankBar {
+    grid-column: 2 / 4;
+    grid-row: 3;
+    margin-top: 4px;
   }
 }
 @media (max-width: 600px) {

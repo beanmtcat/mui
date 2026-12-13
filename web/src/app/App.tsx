@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { type CSSProperties, lazy, Suspense, useEffect, useRef, useState } from "react";
 import { mutation } from "../api";
 import AgentDownloads from "../components/AgentDownloads";
 import { HeaderClock } from "../components/HeaderClock";
@@ -155,7 +155,35 @@ export default function App() {
   const app = useAppState();
   const { tab, goTo, refresh, refreshing, screenshotMode, setScreenshotMode, theme, setTheme, expiring, unreadAttention, servers, confirmation, setConfirmation, offlineServer, setOfflineServer, agentDownloads, setAgentDownloads, agentReleases, copy, redactScreenshot, protect } = app;
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuTop, setMenuTop] = useState(52);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+  const headerRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const syncTop = () => {
+      const bottom = headerRef.current?.getBoundingClientRect().bottom;
+      setMenuTop(bottom && bottom > 0 ? Math.max(52, Math.round(bottom)) : 52);
+    };
+    syncTop();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    const mql = typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(min-width: 761px)")
+      : null;
+    const onDesktop = (e: MediaQueryListEvent) => {
+      if (e.matches) setMenuOpen(false);
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    document.addEventListener("keydown", onKey);
+    mql?.addEventListener?.("change", onDesktop);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("keydown", onKey);
+      mql?.removeEventListener?.("change", onDesktop);
+    };
+  }, [menuOpen]);
   if (app.authed === null) return <div className="loading">正在加载面板…</div>;
   if (!app.authed) return <Login app={app} />;
   const activeGroup = groups.find((g) => g.entries.some((t) => t.id === tab || t.children?.some((c) => c.id === tab)));
@@ -165,7 +193,10 @@ export default function App() {
   const open = (target: Tab) => { goTo(target); setMenuOpen(false); };
   return <AppContext.Provider value={app}>
     {protect(<div className="app">
-      <aside className={"sidebar" + (menuOpen ? " menuOpen" : "")}>
+      <aside
+        className={"sidebar" + (menuOpen ? " menuOpen" : "")}
+        style={menuOpen ? ({ "--mobile-menu-top": `${menuTop}px` } as CSSProperties) : undefined}
+      >
         <div className="brand">
           <span className="brandMark" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -177,71 +208,82 @@ export default function App() {
           </span>
           <span>MUI 节点管理面板</span>
         </div>
-        <button type="button" className="iconButton menuButton" aria-label="打开菜单" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}><Icon name="menu" /></button>
-        <nav>
-          {groups.map((group) => <div className="navGroup" key={group.title}>
-            {group.title && <div className="navTitle">{group.title}</div>}
-            {group.entries.map((t) => {
-              const hasActiveChild = !!t.children?.some((child) => child.id === tab);
-              const expanded = !!t.children && (openGroups[t.id] ?? hasActiveChild);
-              return <div key={t.id}>
-                <button
-                  className={t.children ? (expanded ? "open" : "") : tab === t.id ? "active" : ""}
-                  aria-expanded={t.children ? expanded : undefined}
-                  onClick={() => {
-                    if (t.children) {
-                      if (!hasActiveChild) {
-                        setOpenGroups((prev) => ({ ...prev, [t.id]: !expanded }));
-                        if (!expanded) open(t.id);
+        {menuOpen && <div className="mobileNavBackdrop" aria-hidden="true" onClick={() => setMenuOpen(false)} />}
+        <div className="sidebarDrawer">
+          <nav>
+            {groups.map((group) => <div className="navGroup" key={group.title}>
+              {group.title && <div className="navTitle">{group.title}</div>}
+              {group.entries.map((t) => {
+                const hasActiveChild = !!t.children?.some((child) => child.id === tab);
+                const expanded = !!t.children && (openGroups[t.id] ?? hasActiveChild);
+                return <div key={t.id}>
+                  <button
+                    className={t.children ? (expanded ? "open" : "") : tab === t.id ? "active" : ""}
+                    aria-expanded={t.children ? expanded : undefined}
+                    onClick={() => {
+                      if (t.children) {
+                        if (!hasActiveChild) {
+                          setOpenGroups((prev) => ({ ...prev, [t.id]: !expanded }));
+                          if (!expanded) open(t.id);
+                        } else {
+                          setOpenGroups((prev) => ({ ...prev, [t.id]: !expanded }));
+                        }
                       } else {
-                        setOpenGroups((prev) => ({ ...prev, [t.id]: !expanded }));
+                        open(t.id);
                       }
-                    } else {
-                      open(t.id);
-                    }
-                  }}
-                >
-                  <Icon name={t.icon} />
-                  <span>{t.label}</span>
-                  {t.id === "dashboard" && urgent > 0 && <span className="navBadge" title={`${urgent} 项需要关注`}>{urgent}</span>}
-                  {t.children && (
-                    <svg className="navChevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="m9 18 6-6-6-6" />
-                    </svg>
-                  )}
-                </button>
-                {expanded && <div className="navChildren">
-                  {t.children!.map((child) => (
-                    <button key={child.id} className={"child" + (tab === child.id ? " active" : "")} onClick={() => open(child.id)}>
-                      <Icon name={child.icon} />
-                      <span>{child.label}</span>
-                    </button>
-                  ))}
-                </div>}
-              </div>;
-            })}
-          </div>)}
-        </nav>
-        <div className="sideBottom">
-          <button
-            onClick={async () => {
-              try {
-                await mutation("/api/logout", "POST");
-                app.setAuthed(false);
-                clearFeedback();
-              } catch (e) {
-                setError((e as Error).message);
-              }
-            }}
-          >
-            <Icon name="logout" />
-            退出登录
-          </button>
+                    }}
+                  >
+                    <Icon name={t.icon} />
+                    <span>{t.label}</span>
+                    {t.id === "dashboard" && urgent > 0 && <span className="navBadge" title={`${urgent} 项需要关注`}>{urgent}</span>}
+                    {t.children && (
+                      <svg className="navChevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="m9 18 6-6-6-6" />
+                      </svg>
+                    )}
+                  </button>
+                  {expanded && <div className="navChildren">
+                    {t.children!.map((child) => (
+                      <button key={child.id} className={"child" + (tab === child.id ? " active" : "")} onClick={() => open(child.id)}>
+                        <Icon name={child.icon} />
+                        <span>{child.label}</span>
+                      </button>
+                    ))}
+                  </div>}
+                </div>;
+              })}
+            </div>)}
+          </nav>
+          <div className="sideBottom">
+            <button
+              onClick={async () => {
+                try {
+                  await mutation("/api/logout", "POST");
+                  app.setAuthed(false);
+                  clearFeedback();
+                } catch (e) {
+                  setError((e as Error).message);
+                }
+              }}
+            >
+              <Icon name="logout" />
+              退出登录
+            </button>
+          </div>
         </div>
       </aside>
       <main>
-        <header className="hudHeader">
+        <header className="hudHeader" ref={headerRef}>
           <div className="hudHeaderLeft">
+            <button
+              type="button"
+              className="iconButton menuButton"
+              aria-label={menuOpen ? "关闭菜单" : "打开菜单"}
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((v) => !v)}
+            >
+              <Icon name="menu" />
+            </button>
             <span
               className={"hudStatusDot" + (urgent > 0 ? " is-warn" : " is-ok")}
               title={urgent > 0 ? `有 ${urgent} 项需要处理` : "一切正常"}

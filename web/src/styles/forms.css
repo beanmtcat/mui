@@ -128,6 +128,7 @@ input[type="checkbox"] {
   color: var(--muted);
 }
 .helpTipButton {
+  position: relative;
   display: inline-grid;
   place-items: center;
   width: 18px;
@@ -685,6 +686,11 @@ input[type="checkbox"] {
 @media (max-width: 760px) {
   .formGrid {
     grid-template-columns: 1fr;
+  }
+  .helpTipButton::after {
+    content: "";
+    position: absolute;
+    inset: -7px;
   }
 }
 

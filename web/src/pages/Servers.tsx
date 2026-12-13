@@ -477,7 +477,7 @@ export default function Servers() {
                         const agentLine = s.managementMode === "external" ? "连接信息由卖家提供" : s.managementMode === "offline" ? (!s.offlineExportedAt || s.offlineExportedRevision !== s.revision ? "配置待导出" : `已导出 v${s.offlineExportedRevision}`) : `Agent ${s.agentVersion || "未接入"} · sing-box ${s.coreBuild ? `已安装 ${s.coreVersion || "版本待上报"}` : "未安装"}`;
                         return (
                     <tr key={s.id}>
-                      <td className="selectCell"><input type="checkbox" aria-label={`选择 ${s.name}`} checked={selection.has(s.id)} onChange={() => selection.toggle(s.id)} /></td>
+                      <td className="selectCell"><label className="selectRowLabel"><input type="checkbox" aria-label={`选择 ${s.name}`} checked={selection.has(s.id)} onChange={() => selection.toggle(s.id)} /></label></td>
                       <td>
                         <span className="serverNameLine">
                           <strong title={s.name}>{s.name}</strong>

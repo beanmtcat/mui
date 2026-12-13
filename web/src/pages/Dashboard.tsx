@@ -3,7 +3,7 @@ import { bytes } from "../api";
 import { ATTENTION_NAMES_PREVIEW_LIMIT, type Notice } from "../app/attention";
 import { useApp } from "../app/context";
 import { buildDashboardSeries, type DashboardPeriod } from "../app/helpers";
-import { Empty, kindLabel, Status } from "../app/ui";
+import { Empty, kindLabel, Status, TableWrap } from "../app/ui";
 
 const TrafficChart = lazy(() => import("../components/TrafficChart"));
 
@@ -307,19 +307,19 @@ export default function Dashboard() {
                   <button className="textButton" onClick={() => goTo("nodes", "")}>全部节点 →</button>
                 </div>
                 {topNodes.length ? (
-                  <table><tbody>
+                  <table className="dashRankTable"><tbody>
                     {topNodes.map((u, index) => {
                       const node = nodes.find((n) => n.id === u.id);
                       const pct = Math.max(4, Math.round((total(u) / maxNodeTraffic) * 100));
                       return (
                         <tr key={u.id}>
                           <td className="rank"><span className={"rankBadge" + (index < 3 ? " top" : "")}>{index + 1}</span></td>
-                          <td>
-                            <strong>{node?.name || "已删除的节点"}</strong>
-                            <small>{node ? serverName(node.serverId) : "—"}</small>
+                          <td className="dashRankMain">
+                            <strong className="dashRankName">{node?.name || "已删除的节点"}</strong>
+                            <small className="dashRankSub">{node ? serverName(node.serverId) : "—"}</small>
                             <div className="rankBar" aria-hidden="true"><div className="rankBarFill" style={{ width: `${pct}%` }} /></div>
                           </td>
-                          <td className="num">{bytes(total(u))}<small>{split(u)}</small></td>
+                          <td className="num"><span className="dashRankTotal">{bytes(total(u))}</span><small className="dashRankSplit">{split(u)}</small></td>
                         </tr>
                       );
                     })}
@@ -332,18 +332,18 @@ export default function Dashboard() {
                   <button className="textButton" onClick={() => goTo("nodes", "")}>全部节点 →</button>
                 </div>
                 {topNodeNames.length ? (
-                  <table><tbody>
+                  <table className="dashRankTable"><tbody>
                     {topNodeNames.map((u, index) => {
                       const pct = Math.max(4, Math.round((total(u) / maxNodeNameTraffic) * 100));
                       return (
                         <tr key={u.name}>
                           <td className="rank"><span className={"rankBadge" + (index < 3 ? " top" : "")}>{index + 1}</span></td>
-                          <td>
-                            <strong>{u.name}</strong>
-                            <small>{u.nodeCount} 个节点</small>
+                          <td className="dashRankMain">
+                            <strong className="dashRankName">{u.name}</strong>
+                            <small className="dashRankSub">{u.nodeCount} 个节点</small>
                             <div className="rankBar" aria-hidden="true"><div className="rankBarFill" style={{ width: `${pct}%` }} /></div>
                           </td>
-                          <td className="num">{bytes(total(u))}<small>{split(u)}</small></td>
+                          <td className="num"><span className="dashRankTotal">{bytes(total(u))}</span><small className="dashRankSplit">{split(u)}</small></td>
                         </tr>
                       );
                     })}
@@ -360,30 +360,32 @@ export default function Dashboard() {
                   <button className="textButton" onClick={() => goTo("servers")}>查看全部 →</button>
                 </div>
                 {servers.length ? (
-                  <table>
-                    <thead><tr><th>服务器</th><th>状态</th><th>节点</th><th className="num">{periodLabel}流量</th></tr></thead>
-                    <tbody>
-                      {topServers.map(({ sv, usage, sum }) => {
-                        const isNodeFallback = usage.source === "nodes" && sum > 0;
-                        return (
-                          <tr key={sv.id}>
-                            <td><button type="button" className="textButton rowLink" onClick={() => goTo("servers", "", { q: sv.name })}><strong>{sv.name}</strong></button><small className="mono">{sv.country} · {sv.domain || sv.ipv4 || sv.ipv6}</small></td>
-                            <td><Status value={sv.status} /></td>
-                            <td className="mono">{nodes.filter((n) => n.serverId === sv.id && n.enabled && n.status === "active").length} / {nodes.filter((n) => n.serverId === sv.id).length}</td>
-                            <td
-                              className="num"
-                              title={isNodeFallback ? "该服务器本周期无整机网卡流量记录，显示的是节点流量合计" : undefined}
-                            >
-                              {bytes(sum)}
-                              {sum > 0 && (
-                                <small>{isNodeFallback ? `节点合计 · ${split(usage)}` : split(usage)}</small>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                  <TableWrap>
+                    <table className="dashServerTable">
+                      <thead><tr><th>服务器</th><th>状态</th><th>节点</th><th className="num">{periodLabel}流量</th></tr></thead>
+                      <tbody>
+                        {topServers.map(({ sv, usage, sum }) => {
+                          const isNodeFallback = usage.source === "nodes" && sum > 0;
+                          return (
+                            <tr key={sv.id}>
+                              <td><button type="button" className="textButton rowLink" onClick={() => goTo("servers", "", { q: sv.name })}><strong>{sv.name}</strong></button><small className="mono">{sv.country} · {sv.domain || sv.ipv4 || sv.ipv6}</small></td>
+                              <td><Status value={sv.status} /></td>
+                              <td className="mono">{nodes.filter((n) => n.serverId === sv.id && n.enabled && n.status === "active").length} / {nodes.filter((n) => n.serverId === sv.id).length}</td>
+                              <td
+                                className="num"
+                                title={isNodeFallback ? "该服务器本周期无整机网卡流量记录，显示的是节点流量合计" : undefined}
+                              >
+                                {bytes(sum)}
+                                {sum > 0 && (
+                                  <small>{isNodeFallback ? `节点合计 · ${split(usage)}` : split(usage)}</small>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </TableWrap>
                 ) : (
                   <Empty text="暂无服务器" />
                 )}

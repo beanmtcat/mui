@@ -497,7 +497,8 @@ td .menuList button {
   width: auto;
   margin: 0;
 }
-.selectAllLabel {
+.selectAllLabel,
+.selectRowLabel {
   display: inline-flex;
   align-items: center;
   cursor: pointer;
@@ -579,6 +580,19 @@ td .menuList button {
   /* Sticky cells stack by row, so an open menu must lift its own cell. */
   .cardTable tbody tr:not(.serverGroupRow) td:last-child:has(.menuList) {
     z-index: 6;
+  }
+  .cardTable .dashServerTable th:last-child,
+  .cardTable .dashServerTable tbody tr td:last-child {
+    position: static;
+    box-shadow: none;
+    background: transparent;
+  }
+  .cardTable .dashServerTable tbody tr:hover td:last-child {
+    background: var(--surface-hover);
+  }
+  .cardTable.is-scrollable-right .dashServerTable th:last-child::before,
+  .cardTable.is-scrollable-right .dashServerTable tbody tr td:last-child::before {
+    content: none;
   }
 }
 
@@ -690,30 +704,96 @@ td .menuList button {
   .cardTable tbody td {
     display: grid;
     grid-template-columns: 96px minmax(0, 1fr);
-    gap: 8px;
-    padding: 4px 0;
+    gap: 2px 8px;
+    justify-items: start;
+    padding: 3px 0;
     border: 0;
     white-space: normal;
     overflow-wrap: anywhere;
   }
+  .cardTable tbody td.num {
+    text-align: left;
+  }
   .cardTable tbody td > * {
     grid-column: 2;
+    max-width: 100%;
+  }
+  .cardTable tbody td > .serverListLink {
+    justify-self: stretch;
   }
   .cardTable tbody td::before {
     content: attr(data-label);
-    grid-row: 1 / span 4;
+    grid-row: 1;
     grid-column: 1;
+    align-self: start;
     color: var(--muted);
     font-size: 12px;
+    line-height: 1.35;
   }
-  .cardTable tbody td:empty {
+  .cardTable tbody td:has(> :nth-child(2))::before {
+    grid-row: 1 / span 2;
+  }
+  .cardTable tbody td:has(> :nth-child(3))::before {
+    grid-row: 1 / span 3;
+  }
+  .cardTable tbody td:has(> :nth-child(4))::before {
+    grid-row: 1 / span 4;
+  }
+  .cardTable tbody td:empty,
+  .cardTable tbody td.errorCell.isEmpty {
     display: none;
   }
   .cardTable td.selectCell {
     display: block;
+    padding: 0 0 2px;
   }
   .cardTable td.selectCell::before {
     content: none;
+  }
+  .cardTable input[type="checkbox"],
+  .filters input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    flex: none;
+  }
+  .cardTable thead th.selectCell .selectAllLabel {
+    min-height: 32px;
+    padding-right: 4px;
+  }
+  .cardTable .selectRowLabel {
+    justify-content: center;
+    min-width: 32px;
+    min-height: 32px;
+    margin: -7px 0 -7px -7px;
+  }
+  .filters .check {
+    min-height: 32px;
+  }
+  .cardTable tbody .textButton,
+  .cardTable tbody .rowLink,
+  .cardTable tbody td > button:not(.serverListLink):not(.idsPillButton) {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    min-width: 32px;
+    margin-block: -4px;
+  }
+  .cardTable tbody .actions > button,
+  .cardTable tbody .actionMenu > button {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    min-width: 32px;
+  }
+  .cardTable tbody .serverListLink,
+  .cardTable tbody .idsPillButton {
+    position: relative;
+  }
+  .cardTable tbody .serverListLink::after,
+  .cardTable tbody .idsPillButton::after {
+    content: "";
+    position: absolute;
+    inset: -5px 0;
   }
   .cardTable tbody tr.serverGroupRow {
     padding: 6px 16px;
@@ -737,7 +817,47 @@ td .menuList button {
     max-width: 100%;
   }
   .batchBar {
-    top: 99px;
+    top: 52px;
+  }
+  .filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 10px 12px;
+    align-items: center;
+  }
+  .filters > input[type="search"],
+  .filters > input:not([type="checkbox"]):not([type="radio"]),
+  .filters > .dateRange,
+  .filters > .hint,
+  .filters > .check,
+  .filters > .serverFilterControls,
+  .filters > .serverFilterMeta,
+  .filters > .fleetSwMeta {
+    grid-column: 1 / -1;
+  }
+  .filters select,
+  .filters input[type="search"],
+  .filters input:not([type="checkbox"]):not([type="radio"]) {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .filters .hint {
+    white-space: normal;
+  }
+  .filters > .status {
+    justify-self: start;
+  }
+  .dateRange {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    width: 100%;
+  }
+  .dateRange input {
+    flex: 1 1 120px;
+    min-width: 0;
   }
 }
 

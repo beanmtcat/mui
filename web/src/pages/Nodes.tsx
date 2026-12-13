@@ -120,7 +120,7 @@ export default function Nodes() {
                 <tbody>
                   {visibleNodes.map((n) => (
                     <tr key={n.id}>
-                      <td className="selectCell"><input type="checkbox" aria-label={`选择 ${n.name}`} checked={selection.has(n.id)} disabled={!!n.deleting} onChange={() => selection.toggle(n.id)} /></td>
+                      <td className="selectCell"><label className="selectRowLabel"><input type="checkbox" aria-label={`选择 ${n.name}`} checked={selection.has(n.id)} disabled={!!n.deleting} onChange={() => selection.toggle(n.id)} /></label></td>
                       <td>
                         <strong>{n.name}</strong>
                         <small className="mono">{n.id.slice(0, 8)}</small>

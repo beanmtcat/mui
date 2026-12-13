@@ -466,6 +466,12 @@
     padding: 10px 12px;
   }
 }
+@media (max-width: 760px) {
+  .routeFilters select {
+    width: 100%;
+    min-width: 0;
+  }
+}
 /* A phone reads the line top to bottom, one row for each connection. */
 @media (max-width: 600px) {
   .routeTrackViewport {
