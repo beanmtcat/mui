@@ -192,6 +192,16 @@ export default function Monitor() {
     [serverPingTasks],
   );
 
+  const pingChartTasks = useMemo(
+    () =>
+      serverPingTasks.map((task) => ({
+        id: task.id,
+        name: redact(task.name),
+        records: pingRecordsMap[task.id] || [],
+      })),
+    [serverPingTasks, pingRecordsMap, redact],
+  );
+
   const historyControllerRef = useRef<AbortController | null>(null);
   const historyReqSeqRef = useRef(0);
   const prevHistoryTargetRef = useRef("");
@@ -687,18 +697,11 @@ export default function Monitor() {
             ) : (
               <>
                 <MonitorMetricsCharts records={records} range={range} />
-                {serverPingTasks.length > 0 && (
+                {pingChartTasks.length > 0 && (
                   <div className="monitorPingChartsSection">
                     <h3>TCP 延迟监测曲线</h3>
                     <div className="monitorChartsGrid">
-                      <PingCombinedChart
-                        tasks={serverPingTasks.map((task) => ({
-                          id: task.id,
-                          name: redact(task.name),
-                          records: pingRecordsMap[task.id] || [],
-                        }))}
-                        range={range}
-                      />
+                      <PingCombinedChart tasks={pingChartTasks} range={range} />
                     </div>
                   </div>
                 )}
