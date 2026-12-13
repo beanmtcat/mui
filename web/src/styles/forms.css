@@ -200,11 +200,19 @@ input[type="checkbox"] {
   border: 1px solid var(--line);
   border-radius: 4px;
 }
-.hint {
+/* Only standalone paragraph hints get top spacing; inline/flex span/small/code
+   hints (e.g. toolbars, filter counts, action bars) must stay vertically centered. */
+p.hint {
   margin-top: 12px;
 }
 .submit {
   margin-top: 16px;
+}
+.dialogActions > .submit,
+.confirmActions > .submit,
+.serverFormActions > .submit,
+.actions > .submit {
+  margin-top: 0;
 }
 
 /* Folded form sections */
@@ -470,7 +478,9 @@ input[type="checkbox"] {
 }
 .serverFormActions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 8px;
   margin-top: 20px;
   padding-top: 16px;
   border-top: 1px solid var(--line);
@@ -618,6 +628,7 @@ input[type="checkbox"] {
 }
 .confirmActions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 8px;
   padding: 12px 20px 20px;
@@ -700,10 +711,14 @@ input[type="checkbox"] {
   display: grid;
   gap: 14px;
 }
-.migrateForm .dialogActions {
+.dialogActions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 8px;
+  margin-top: 16px;
+}
+.migrateForm .dialogActions {
   margin-top: 4px;
 }
 .migrateSourceBar {
@@ -785,7 +800,7 @@ input[type="checkbox"] {
 .migrateImpactBox li + li {
   margin-top: 4px;
 }
-.migrateDualNote {
+p.migrateDualNote {
   margin: 8px 0 0;
 }
 .migrateBatchHead {
