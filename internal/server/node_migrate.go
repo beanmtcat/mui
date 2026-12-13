@@ -777,7 +777,7 @@ func (a *App) planNodeMigration(
 			}
 			plan.routesToClearInternal = append(plan.routesToClearInternal, updatedRt)
 			clearedRouteIDs = append(clearedRouteIDs, rt.ID)
-			addWarning(fmt.Sprintf("链路“%s”原使用内网地址连接落地节点，目标服务器不在同一内网，迁移时将改为公网地址连接", rt.Name))
+			addWarning(fmt.Sprintf("链路“%s”原使用内网地址连接落地节点，目标服务器不在同一内网，新服务器部署成功后将改为公网地址连接", rt.Name))
 		}
 		if hopAddress(target, effectiveInternal) == "" {
 			addBlocker(fmt.Sprintf("目标服务器缺少可供链路“%s”连接的地址", rt.Name))

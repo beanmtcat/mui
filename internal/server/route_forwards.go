@@ -65,9 +65,26 @@ func routeForwardID(routeID, serverID, network string) string {
 	return hex.EncodeToString(digest[:16])
 }
 
+// routeActiveNode returns the node view (server, port, etc.) and NodeInternal
+// setting that active route forwards currently connect to. While a node is
+// migrating, routes continue targeting the old server (with its pre-migration
+// port and NodeInternal flag) until the new server's nodes.apply succeeds.
+func (w routeWorld) routeActiveNode(rt shared.Route) (shared.Node, bool) {
+	node := w.nodes[rt.NodeID]
+	if node.MigratingFromServerID != "" {
+		oldNode := restoreMigratingNodeForSource(node, node.MigratingFromServerID)
+		oldInternal := rt.NodeInternal
+		if node.MigrationSnapshot != nil && slices.Contains(node.MigrationSnapshot.ClearedNodeInternalRouteIDs, rt.ID) {
+			oldInternal = true
+		}
+		return oldNode, oldInternal
+	}
+	return node, rt.NodeInternal
+}
+
 // routeForwards generates the forwards one route needs, keyed by ID.
 func (w routeWorld) routeForwards(rt shared.Route) []shared.ForwardRule {
-	node := w.nodes[rt.NodeID]
+	node, nodeInternal := w.routeActiveNode(rt)
 	exit := w.servers[node.ServerID]
 	networks := []string{"tcp"}
 	if node.Protocol == "ss" {
@@ -88,7 +105,7 @@ func (w routeWorld) routeForwards(rt shared.Route) []shared.ForwardRule {
 				targets = append(targets, shared.ForwardTarget{Host: hopAddress(w.servers[id], next.UsesInternal(id)), Port: rt.Port})
 			}
 		} else {
-			targets = []shared.ForwardTarget{{Host: hopAddress(exit, rt.NodeInternal), Port: node.Port}}
+			targets = []shared.ForwardTarget{{Host: hopAddress(exit, nodeInternal), Port: node.Port}}
 		}
 		for _, id := range group {
 			policy, sources := "all", ""
@@ -315,7 +332,8 @@ func (w routeWorld) groupSources(group []string, internal bool, family string, t
 }
 
 // nodeRouteSources lists the addresses the last hops of enabled routes reach
-// a node from.
+// a node's current owner server from (during migration this is the new server,
+// so its firewall allows the last hops before routes cut over).
 func (w routeWorld) nodeRouteSources(nodeID string) string {
 	var out []string
 	for _, rt := range w.routes {
@@ -327,6 +345,30 @@ func (w routeWorld) nodeRouteSources(nodeID string) string {
 			last = rt.Hops[len(rt.Hops)-1].ServerIDs
 		}
 		for _, ip := range w.groupSources(last, routeSourceInternal(rt.NodeInternal, rt.NodeSourceMode), rt.NodeSourceFamily, hopAddress(w.servers[w.nodes[nodeID].ServerID], rt.NodeInternal)) {
+			if !slices.Contains(out, ip) {
+				out = append(out, ip)
+			}
+		}
+	}
+	sort.Strings(out)
+	return strings.Join(out, ",")
+}
+
+// nodeActiveRouteSources lists the addresses the last hops of enabled routes
+// currently connect from via routeActiveNode (during migration this is the old
+// dual-serving server and its pre-migration NodeInternal setting).
+func (w routeWorld) nodeActiveRouteSources(nodeID string) string {
+	var out []string
+	for _, rt := range w.routes {
+		if rt.NodeID != nodeID || !rt.Enabled {
+			continue
+		}
+		targetNode, targetInternal := w.routeActiveNode(rt)
+		last := []string{rt.EntryServerID}
+		if len(rt.Hops) > 0 {
+			last = rt.Hops[len(rt.Hops)-1].ServerIDs
+		}
+		for _, ip := range w.groupSources(last, routeSourceInternal(targetInternal, rt.NodeSourceMode), rt.NodeSourceFamily, hopAddress(w.servers[targetNode.ServerID], targetInternal)) {
 			if !slices.Contains(out, ip) {
 				out = append(out, ip)
 			}

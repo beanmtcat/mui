@@ -56,7 +56,7 @@ func routeStatus(rt shared.Route, forwards []shared.ForwardRule) string {
 // routeExitAccessLive checks the firewall the exit actually applied. Checking
 // only the node login is insufficient when adding a new entry to an existing node.
 func (a *App) routeExitAccessLive(rt shared.Route, world routeWorld) (bool, error) {
-	node := world.nodes[rt.NodeID]
+	node, _ := world.routeActiveNode(rt)
 	if shared.ExternalManaged(world.servers[node.ServerID]) {
 		return true, nil // The seller controls the exit firewall.
 	}
@@ -68,7 +68,7 @@ func (a *App) routeExitAccessLive(rt shared.Route, world routeWorld) (bool, erro
 }
 
 func routeExitAccessLiveWithApplied(rt shared.Route, world routeWorld, applied map[string]shared.NodeDeployment) bool {
-	node := world.nodes[rt.NodeID]
+	node, nodeInternal := world.routeActiveNode(rt)
 	access, ok := applied[node.ID]
 	if !ok {
 		return false
@@ -84,10 +84,10 @@ func routeExitAccessLiveWithApplied(rt shared.Route, world routeWorld, applied m
 	if len(rt.Hops) > 0 {
 		last = rt.Hops[len(rt.Hops)-1].ServerIDs
 	}
-	if err := world.checkSources(last, routeSourceInternal(rt.NodeInternal, rt.NodeSourceMode), rt.NodeSourceFamily, hopAddress(world.servers[node.ServerID], rt.NodeInternal)); err != nil {
+	if err := world.checkSources(last, routeSourceInternal(nodeInternal, rt.NodeSourceMode), rt.NodeSourceFamily, hopAddress(world.servers[node.ServerID], nodeInternal)); err != nil {
 		return false
 	}
-	for _, source := range world.groupSources(last, routeSourceInternal(rt.NodeInternal, rt.NodeSourceMode), rt.NodeSourceFamily, hopAddress(world.servers[node.ServerID], rt.NodeInternal)) {
+	for _, source := range world.groupSources(last, routeSourceInternal(nodeInternal, rt.NodeSourceMode), rt.NodeSourceFamily, hopAddress(world.servers[node.ServerID], nodeInternal)) {
 		addr, err := netip.ParseAddr(source)
 		if err != nil {
 			return false

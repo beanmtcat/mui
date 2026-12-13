@@ -39,9 +39,11 @@ func (w routeWorld) relayTargets(rule shared.ForwardRule) []string {
 		if len(rt.Hops) > 0 {
 			last = slices.Contains(rt.Hops[len(rt.Hops)-1].ServerIDs, rule.ServerID)
 		}
-		if node, ok := w.nodes[rt.NodeID]; last && ok && len(rule.Targets) == 1 &&
-			rule.Targets[0].Host == hopAddress(w.servers[node.ServerID], rt.NodeInternal) && rule.Targets[0].Port == node.Port {
-			ids = []string{node.ServerID}
+		if _, ok := w.nodes[rt.NodeID]; last && ok && len(rule.Targets) == 1 {
+			node, nodeInternal := w.routeActiveNode(rt)
+			if rule.Targets[0].Host == hopAddress(w.servers[node.ServerID], nodeInternal) && rule.Targets[0].Port == node.Port {
+				ids = []string{node.ServerID}
+			}
 		}
 		if len(ids) == 0 || result != nil && !slices.Equal(result, ids) {
 			return nil

@@ -95,6 +95,27 @@ func createMigrateTestNode(t *testing.T, p *testMui, body map[string]any) string
 	return out["id"].(string)
 }
 
+func latestQueuedOpRowID(t *testing.T, s *Store, serverID, kind string) int64 {
+	t.Helper()
+	rows, err := s.DB.Query(`SELECT rowid, data FROM mui_operations WHERE server_id=$1 ORDER BY rowid DESC`, serverID)
+	if err != nil {
+		t.Fatalf("query operations for %s: %v", serverID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rowid int64
+		var raw string
+		if err := rows.Scan(&rowid, &raw); err != nil {
+			t.Fatal(err)
+		}
+		var op shared.Operation
+		if err := json.Unmarshal([]byte(raw), &op); err == nil && op.Status == "queued" && op.Kind == kind {
+			return rowid
+		}
+	}
+	return 0
+}
+
 func getPreview(t *testing.T, p *testMui, nodeID string, query url.Values) nodeMigratePreview {
 	t.Helper()
 	path := "/api/nodes/" + nodeID + "/migrate/preview"
@@ -605,7 +626,9 @@ func TestNodeMigrateRoutesAndSubscriptionFollow(t *testing.T) {
 		t.Fatalf("migrate: %d %v", code, mOut)
 	}
 
-	// Route NodeInternal must now be false, and entry forward target must point to exit2 (203.0.113.20:15101).
+	// Route NodeInternal is cleared for target, BUT while exit2 has not finished
+	// nodes.apply yet, the entry forward MUST keep pointing at exit1's old
+	// internal address and old port (10.10.0.2:15100) with zero forward jobs queued.
 	routesAfter, err := p.store.Routes()
 	if err != nil {
 		t.Fatal(err)
@@ -620,32 +643,71 @@ func TestNodeMigrateRoutesAndSubscriptionFollow(t *testing.T) {
 	if rtAfter.ID == "" || rtAfter.NodeInternal {
 		t.Fatalf("expected route NodeInternal reset to false, got %+v", rtAfter)
 	}
-	entryForwards, err := p.store.Forwards(entryID)
-	if err != nil || len(entryForwards) == 0 {
-		t.Fatalf("entry forwards: %v %+v", err, entryForwards)
+	entryForwardsDuring, err := p.store.Forwards(entryID)
+	if err != nil || len(entryForwardsDuring) == 0 {
+		t.Fatalf("entry forwards during migration: %v %+v", err, entryForwardsDuring)
 	}
-	foundNewTarget := false
-	for _, f := range entryForwards {
-		if f.RouteID == routeID && len(f.Targets) == 1 && f.Targets[0].Host == "203.0.113.20" && f.Targets[0].Port == 15101 {
-			foundNewTarget = true
+	foundOldTarget := false
+	for _, f := range entryForwardsDuring {
+		if f.RouteID == routeID {
+			if len(f.Targets) != 1 || f.Targets[0].Host != "10.10.0.2" || f.Targets[0].Port != 15100 {
+				t.Fatalf("during migration route forward must stay on old internal target 10.10.0.2:15100, got %+v", f.Targets)
+			}
+			foundOldTarget = true
 		}
 	}
-	if !foundNewTarget {
-		t.Fatalf("expected route forward target updated to 203.0.113.20:15101, got %+v", entryForwards)
+	if !foundOldTarget {
+		t.Fatalf("missing route forward during migration: %+v", entryForwardsDuring)
+	}
+	if jobCode, jobOut, _ := p.do("GET", "/agent/job", nil, entryAgent); jobCode != 204 {
+		t.Fatalf("expected no forwards.apply on entry before target completes, got %d %v", jobCode, jobOut)
 	}
 
-	// RouteSources on the migrated node must include entry-1's public IPv4 (203.0.113.1).
+	// RouteSources on BOTH servers must allow entry-1 during migration:
+	// - new server (exit2) pre-allows entry's public IPv4 (203.0.113.1)
+	// - old dual-serving server (exit1) keeps allowing entry's internal IP (10.10.0.1)
 	nodeAfter, err := p.store.Node(nID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(nodeAfter.RouteSources, "203.0.113.1") {
-		t.Fatalf("expected RouteSources to include entry IP 203.0.113.1, got %q", nodeAfter.RouteSources)
+		t.Fatalf("expected new server RouteSources to include entry public IP 203.0.113.1, got %q", nodeAfter.RouteSources)
+	}
+	oldDesiredDuring, err := p.app.desired(exit1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(oldDesiredDuring.Nodes) != 1 || !strings.Contains(oldDesiredDuring.Nodes[0].Node.RouteSources, "10.10.0.1") {
+		t.Fatalf("expected old dual-serving server RouteSources to keep internal IP 10.10.0.1, got %+v", oldDesiredDuring.Nodes)
 	}
 
-	// Apply on exit2 so the node is active on the new server.
+	// Apply on exit2 -> completes migration, cuts route over to exit2 FIRST,
+	// then queues teardown on exit1.
 	p.applyAll(agent2)
+
+	entryForwardsAfter, err := p.store.Forwards(entryID)
+	if err != nil || len(entryForwardsAfter) == 0 {
+		t.Fatalf("entry forwards after completion: %v %+v", err, entryForwardsAfter)
+	}
+	foundNewTarget := false
+	for _, f := range entryForwardsAfter {
+		if f.RouteID == routeID && len(f.Targets) == 1 && f.Targets[0].Host == "203.0.113.20" && f.Targets[0].Port == 15101 {
+			foundNewTarget = true
+		}
+	}
+	if !foundNewTarget {
+		t.Fatalf("expected route forward target switched to 203.0.113.20:15101 after target active, got %+v", entryForwardsAfter)
+	}
+
+	// Verify operation ordering: entry forwards.apply was queued BEFORE exit1 teardown nodes.apply.
+	entryFwdRowID := latestQueuedOpRowID(t, p.store, entryID, "forwards.apply")
+	oldTeardownRowID := latestQueuedOpRowID(t, p.store, exit1, "nodes.apply")
+	if entryFwdRowID <= 0 || oldTeardownRowID <= 0 || entryFwdRowID >= oldTeardownRowID {
+		t.Fatalf("expected entry forwards.apply (rowid=%d) queued strictly before old teardown nodes.apply (rowid=%d)", entryFwdRowID, oldTeardownRowID)
+	}
+
 	p.applyAll(entryAgent)
+	p.applyAll(agent1)
 
 	// Subscription NodeIDs unchanged, and downloaded Clash config uses new server IP & port.
 	subsAfter, err := p.store.Subscriptions()
@@ -782,7 +844,7 @@ func TestNodeMigrateTrafficGracePeriodAndDedup(t *testing.T) {
 
 func TestNodeMigrateCancelRollback(t *testing.T) {
 	p := newTestMui(t)
-	entryID, _ := setupMigrateOnlineServer(t, p, "entry-c", "203.0.113.1", "", func(s *shared.Server) {
+	entryID, entryAgent := setupMigrateOnlineServer(t, p, "entry-c", "203.0.113.1", "", func(s *shared.Server) {
 		s.Roles = []string{shared.RoleEntry}
 		s.InternalAddress = "10.20.0.1"
 	})
@@ -804,6 +866,7 @@ func TestNodeMigrateCancelRollback(t *testing.T) {
 	}
 	routeID := rtOut["id"].(string)
 	p.applyAll(agent1)
+	p.applyAll(entryAgent)
 
 	// Start migration to s2 with a new port.
 	code, mOut, _ := p.do("POST", "/api/nodes/"+nID+"/migrate", map[string]any{
@@ -822,11 +885,35 @@ func TestNodeMigrateCancelRollback(t *testing.T) {
 	if failedNode.Status != "error" || failedNode.MigratingFromServerID != s1 {
 		t.Fatalf("expected error node still migrating from %s, got %+v", s1, failedNode)
 	}
+	// While failed on target, route forward must still target old server 10.20.0.2:15300.
+	entryForwardsFailed, err := p.store.Forwards(entryID)
+	if err != nil || len(entryForwardsFailed) == 0 {
+		t.Fatalf("entry forwards on failure: %v %+v", err, entryForwardsFailed)
+	}
+	for _, f := range entryForwardsFailed {
+		if f.RouteID == routeID && (len(f.Targets) != 1 || f.Targets[0].Host != "10.20.0.2" || f.Targets[0].Port != 15300) {
+			t.Fatalf("route forward drifted on target failure: %+v", f.Targets)
+		}
+	}
 
 	// Cancel migration -> restores old ServerID, Port, Listen, PublishAddress, OutboundInterface, and Route NodeInternal.
 	code, cOut, _ := p.do("POST", "/api/nodes/"+nID+"/migrate/cancel", nil, nil)
 	if code != 200 {
 		t.Fatalf("cancel: %d %v", code, cOut)
+	}
+	// Because the route stayed pointed at s1 throughout migration, cancelling must
+	// NOT change entry forwards or queue any forwards.apply on entryID.
+	if jobCode, jobOut, _ := p.do("GET", "/agent/job", nil, entryAgent); jobCode != 204 {
+		t.Fatalf("expected zero forwards.apply on entry after cancel, got %d %v", jobCode, jobOut)
+	}
+	entryForwardsAfterCancel, err := p.store.Forwards(entryID)
+	if err != nil || len(entryForwardsAfterCancel) == 0 {
+		t.Fatalf("entry forwards after cancel: %v %+v", err, entryForwardsAfterCancel)
+	}
+	for _, f := range entryForwardsAfterCancel {
+		if f.RouteID == routeID && (len(f.Targets) != 1 || f.Targets[0].Host != "10.20.0.2" || f.Targets[0].Port != 15300) {
+			t.Fatalf("route forward changed unexpectedly after cancel: %+v", f.Targets)
+		}
 	}
 	restored, err := p.store.Node(nID)
 	if err != nil {
@@ -1119,4 +1206,87 @@ func TestNodeMigrateAgentProxyFollows(t *testing.T) {
 		t.Fatalf("expected clientSrv AgentProxy updated to 203.0.113.20:15701, got %+v", clientDesired.AgentProxy)
 	}
 	p.applyAll(clientAgent)
+}
+
+func TestNodeMigrateRoutePublicPortChangeAndDualFirewall(t *testing.T) {
+	p := newTestMui(t)
+	entryID, entryAgent := setupMigrateOnlineServer(t, p, "entry-pub", "203.0.113.5", "", func(s *shared.Server) {
+		s.Roles = []string{shared.RoleEntry}
+	})
+	exit1, agent1 := setupMigrateOnlineServer(t, p, "exit-pub-1", "203.0.113.15", "", nil)
+	exit2, agent2 := setupMigrateOnlineServer(t, p, "exit-pub-2", "203.0.113.25", "", nil)
+
+	// Route-only node (direct=false) so UFW relies exclusively on RouteSources via effectiveNodeAccess.
+	nID := createMigrateTestNode(t, p, map[string]any{
+		"serverId": exit1, "name": "ss-route-only", "protocol": "ss", "port": 15800, "direct": false,
+	})
+	code, rtOut, _ := p.do("POST", "/api/routes", map[string]any{
+		"name": "rt-pub", "entryServerId": entryID, "nodeId": nID, "port": 16800, "enabled": true,
+	}, nil)
+	if code != 201 {
+		t.Fatalf("create route: %d %v", code, rtOut)
+	}
+	routeID := rtOut["id"].(string)
+	p.applyAll(agent1)
+	p.applyAll(entryAgent)
+
+	// Start migration with a different port (15800 -> 15899).
+	code, mOut, _ := p.do("POST", "/api/nodes/"+nID+"/migrate", map[string]any{
+		"targetServerId": exit2,
+		"port":           15899,
+	}, nil)
+	if code != 200 {
+		t.Fatalf("migrate: %d %v", code, mOut)
+	}
+
+	// 1) Before target applies: entry forward still points to 203.0.113.15:15800.
+	fwdsDuring, err := p.store.Forwards(entryID)
+	if err != nil || len(fwdsDuring) == 0 {
+		t.Fatalf("entry forwards during migration: %v %+v", err, fwdsDuring)
+	}
+	for _, f := range fwdsDuring {
+		if f.RouteID == routeID && (len(f.Targets) != 1 || f.Targets[0].Host != "203.0.113.15" || f.Targets[0].Port != 15800) {
+			t.Fatalf("expected route forward to remain on old server 203.0.113.15:15800, got %+v", f.Targets)
+		}
+	}
+	if jobCode, jobOut, _ := p.do("GET", "/agent/job", nil, entryAgent); jobCode != 204 {
+		t.Fatalf("expected no forwards.apply on entry during migration, got %d %v", jobCode, jobOut)
+	}
+
+	// 2) Both old and new servers' desired firewall rules admit entry-pub (203.0.113.5).
+	oldDesired, err := p.app.desired(exit1)
+	if err != nil || len(oldDesired.Nodes) != 1 {
+		t.Fatalf("old desired: %v %+v", err, oldDesired.Nodes)
+	}
+	if oldDesired.Nodes[0].Node.Port != 15800 || oldDesired.Nodes[0].Node.FirewallPolicy != "restricted" || !strings.Contains(oldDesired.Nodes[0].Node.FirewallSources, "203.0.113.5") {
+		t.Fatalf("old server dual-serving firewall should admit 203.0.113.5 on :15800, got %+v", oldDesired.Nodes[0].Node)
+	}
+	newDesired, err := p.app.desired(exit2)
+	if err != nil || len(newDesired.Nodes) != 1 {
+		t.Fatalf("new desired: %v %+v", err, newDesired.Nodes)
+	}
+	if newDesired.Nodes[0].Node.Port != 15899 || newDesired.Nodes[0].Node.FirewallPolicy != "restricted" || !strings.Contains(newDesired.Nodes[0].Node.FirewallSources, "203.0.113.5") {
+		t.Fatalf("new server firewall should pre-admit 203.0.113.5 on :15899, got %+v", newDesired.Nodes[0].Node)
+	}
+
+	// 3) Target applies -> route switches to 203.0.113.25:15899 BEFORE old server teardown is queued.
+	p.applyAll(agent2)
+	fwdsAfter, err := p.store.Forwards(entryID)
+	if err != nil || len(fwdsAfter) == 0 {
+		t.Fatalf("entry forwards after completion: %v %+v", err, fwdsAfter)
+	}
+	for _, f := range fwdsAfter {
+		if f.RouteID == routeID && (len(f.Targets) != 1 || f.Targets[0].Host != "203.0.113.25" || f.Targets[0].Port != 15899) {
+			t.Fatalf("expected route forward switched to 203.0.113.25:15899, got %+v", f.Targets)
+		}
+	}
+	entryRowID := latestQueuedOpRowID(t, p.store, entryID, "forwards.apply")
+	oldRowID := latestQueuedOpRowID(t, p.store, exit1, "nodes.apply")
+	if entryRowID <= 0 || oldRowID <= 0 || entryRowID >= oldRowID {
+		t.Fatalf("expected route forwards.apply (rowid=%d) queued before old teardown nodes.apply (rowid=%d)", entryRowID, oldRowID)
+	}
+	oldDesiredAfter, err := p.app.desired(exit1)
+	if err != nil || len(oldDesiredAfter.Nodes) != 0 {
+		t.Fatalf("expected old server desired empty after completion, got %v %+v", err, oldDesiredAfter.Nodes)
+	}
 }

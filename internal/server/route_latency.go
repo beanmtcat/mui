@@ -40,10 +40,10 @@ func routeEdgeLatencies(rt shared.Route, world routeWorld, now time.Time) []shar
 	if !rt.Enabled {
 		return nil
 	}
-	node, ok := world.nodes[rt.NodeID]
-	if !ok {
+	if _, ok := world.nodes[rt.NodeID]; !ok {
 		return nil
 	}
+	node, nodeInternal := world.routeActiveNode(rt)
 	groups := [][]string{{rt.EntryServerID}}
 	for _, hop := range rt.Hops {
 		groups = append(groups, hop.ServerIDs)
@@ -72,7 +72,7 @@ func routeEdgeLatencies(rt shared.Route, world routeWorld, now time.Time) []shar
 				if !ok {
 					continue
 				}
-				internal := rt.NodeInternal
+				internal := nodeInternal
 				if k < len(rt.Hops) {
 					internal = rt.Hops[k].UsesInternal(toID)
 				}

@@ -379,7 +379,7 @@ export default function NodeMigrateDialog({ nodeId }: { nodeId: string }) {
                   <ul>
                     {preview.impact.routes.length > 0 && (
                       <li>
-                        <strong>{preview.impact.routes.length} 条链路</strong>会改为连接新服务器：{preview.impact.routes.join("、")}
+                        <strong>{preview.impact.routes.length} 条链路</strong>会在新服务器部署成功后改为连接新服务器：{preview.impact.routes.join("、")}
                       </li>
                     )}
                     {preview.impact.subscriptions.length > 0 && (

@@ -381,8 +381,10 @@ func (w routeWorld) checkRoutePort(rt shared.Route) error {
 // the previous hop, not this listener.
 // Entries remain separate so client observations keep the right route identity.
 func (w routeWorld) sameSharedHop(a, b shared.Route, serverID string) bool {
+	_, aInternal := w.routeActiveNode(a)
+	_, bInternal := w.routeActiveNode(b)
 	if a.ID == b.ID || !a.Enabled || !b.Enabled || a.Port != b.Port ||
-		a.NodeID != b.NodeID || a.NodeInternal != b.NodeInternal {
+		a.NodeID != b.NodeID || aInternal != bInternal {
 		return false
 	}
 	ai := slices.IndexFunc(a.Hops, func(h shared.RouteHop) bool { return slices.Contains(h.ServerIDs, serverID) })

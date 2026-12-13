@@ -545,6 +545,8 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		unlockOnce()
 		if len(cleanupFromServers) > 0 {
+			// Cut routes over to the new server before tearing down the old one.
+			a.syncRoutesInBackground()
 			a.queueMigrationCleanup(cleanupFromServers)
 		}
 		if dispatch {
@@ -1147,12 +1149,20 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(cleanupFromServers) > 0 {
-		// Release this server's lock before queuing teardown on old servers so
-		// lock acquisition order can never deadlock and teardown jobs are
-		// committed before the report HTTP response returns.
+		// Ordering is critical for zero-downtime route cutover:
+		// 1. MigratingFromServerID has been cleared in DB and lockServer(id) is
+		//    released first, so taking a.mu via syncRoutesInBackground follows
+		//    the canonical lock hierarchy (a.mu -> lockServer) with no deadlock.
+		// 2. syncRoutesInBackground() runs FIRST so every route ending at the
+		//    migrated node switches its forward target to the new server and
+		//    queues forwards.apply on entry/middle hops BEFORE old teardown.
+		// 3. queueMigrationCleanup(toClean) runs SECOND to queue nodes.apply
+		//    teardown on the old server(s), guaranteeing the old server is never
+		//    torn down while routes still point at it.
 		toClean := cleanupFromServers
 		cleanupFromServers = nil
 		unlockOnce()
+		a.syncRoutesInBackground()
 		a.queueMigrationCleanup(toClean)
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true, "autoSyncPublicIp": server.AutoSyncPublicIP})

@@ -29,6 +29,7 @@ func (a *App) desiredForServer(server shared.Server) (shared.DesiredState, error
 	// Dual-serve: keep nodes currently migrating out of this server in its
 	// desired state (using their pre-migration port/cert/listen) until the
 	// target server applies cleanly.
+	migratingOriginals := map[string]shared.Node{}
 	if migratingOut, err := a.Store.MigratingFromNodes(serverID); err != nil {
 		return shared.DesiredState{}, err
 	} else if len(migratingOut) > 0 {
@@ -40,6 +41,7 @@ func (a *App) desiredForServer(server shared.Server) (shared.DesiredState, error
 			if mn.Deleting || seen[mn.ID] {
 				continue
 			}
+			migratingOriginals[mn.ID] = mn
 			nodes = append(nodes, restoreMigratingNodeForSource(mn, serverID))
 		}
 	}
@@ -62,22 +64,35 @@ func (a *App) desiredForServer(server shared.Server) (shared.DesiredState, error
 	for i, sub := range subscriptions {
 		subNodes[i] = subscriptionNodeIDs(sub, routes)
 	}
-	proxyWorld := routeWorld{servers: map[string]shared.Server{}, nodes: map[string]shared.Node{}}
-	if slices.ContainsFunc(nodes, func(n shared.Node) bool { return n.Protocol == "socks5" }) {
+	proxyWorld := routeWorld{servers: map[string]shared.Server{}, nodes: map[string]shared.Node{}, routes: routes}
+	migratingRouteWorld := routeWorld{servers: map[string]shared.Server{}, nodes: map[string]shared.Node{}, routes: routes}
+	needServers := len(migratingOriginals) > 0 || slices.ContainsFunc(nodes, func(n shared.Node) bool { return n.Protocol == "socks5" })
+	if needServers {
 		servers, err := a.Store.Servers()
 		if err != nil {
 			return state, err
 		}
 		for _, s := range servers {
 			proxyWorld.servers[s.ID] = s
+			migratingRouteWorld.servers[s.ID] = s
 		}
 		for _, n := range nodes {
 			proxyWorld.nodes[n.ID] = n
+		}
+		for id, orig := range migratingOriginals {
+			migratingRouteWorld.nodes[id] = orig
 		}
 	}
 	for _, n := range nodes {
 		if n.Deleting {
 			continue
+		}
+		// Keep the old dual-serving server's RouteSources matched to the
+		// active route target (including any pre-migration NodeInternal flag
+		// that was cleared for the new server), so both old and new servers
+		// allow their respective last-hop source IPs during migration.
+		if _, isMigratingOut := migratingOriginals[n.ID]; isMigratingOut {
+			n.RouteSources = migratingRouteWorld.nodeActiveRouteSources(n.ID)
 		}
 		// Compute from current assignments even before syncRoutes persists its
 		// display cache. Closing client direct access must never queue a job
