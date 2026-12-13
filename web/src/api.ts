@@ -534,6 +534,14 @@ export const canHostNodes = (server: Partial<Server>) =>
   (server.managementMode === "external" && !!server.roles?.includes("exit") ||
     server.managementMode !== "offline" && server.managementMode !== "external" && !!server.roles?.some((r) => r === "exit" || r === "transit"));
 
+export const canMigrateTargetServer = (server: Partial<Server>, excludeServerId: string) =>
+  !!server.id &&
+  server.id !== excludeServerId &&
+  server.managementMode !== "external" &&
+  server.managementMode !== "offline" &&
+  canHostNodes(server) &&
+  server.status === "online";
+
 export type Node = {
   id: string;
   serverId: string;
@@ -564,11 +572,68 @@ export type Node = {
   agentProxySources?: string;
   enabled: boolean;
   deleting?: boolean;
+  migratingFromServerId?: string;
+  migratedAt?: string;
+  previousServerId?: string;
   status: string;
   error: string;
   uplink: number;
   downlink: number;
   createdAt: string;
+};
+export type NodeMigrateRequest = {
+  targetServerId?: string;
+  port?: number;
+  snellPort?: number;
+  listen?: string;
+  publishAddress?: string;
+  outboundMode?: string;
+  outboundInterface?: string;
+  certificateId?: string;
+  tlsName?: string;
+  force?: boolean;
+};
+export type NodeMigrateSuggested = {
+  port: number;
+  portReusable: boolean;
+  snellPort?: number;
+  snellPortReusable?: boolean;
+  listen: string;
+  publishAddress: string;
+  outboundMode: string;
+  outboundInterface: string;
+  certificateId?: string;
+  tlsName?: string;
+};
+export type NodeMigrateImpact = {
+  routes: string[];
+  subscriptions: string[];
+  agentProxies: string[];
+  upstreamUsers: string[];
+};
+export type NodeMigratePreview = {
+  nodeId: string;
+  nodeName: string;
+  protocol: Node["protocol"];
+  sourceServerId: string;
+  sourceServerName: string;
+  targetServerId: string;
+  targetServerName: string;
+  canMigrate: boolean;
+  blockers: string[];
+  warnings: string[];
+  suggested: NodeMigrateSuggested;
+  impact: NodeMigrateImpact;
+};
+export type ServerBatchMigratePreview = {
+  sourceServerId: string;
+  sourceServerName: string;
+  targetServerId: string;
+  targetServerName: string;
+  canMigrate: boolean;
+  blockers: string[];
+  warnings: string[];
+  nodes: NodeMigratePreview[];
 };
 export type NodeTemplate = {
   id: string;

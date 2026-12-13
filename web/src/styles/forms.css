@@ -681,6 +681,248 @@ input[type="checkbox"] {
   text-align: right;
 }
 
+/* Node migration dialogs & table status badges */
+.migrateNodeHintRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-top: 6px;
+}
+.migrateInlineBtn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.migrateForm {
+  display: grid;
+  gap: 14px;
+}
+.migrateForm .dialogActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+.migrateSourceBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--code-bg);
+}
+.migrateSourceBar > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.migrateMetaLabel {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.migrateAlert {
+  padding: 10px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.migrateAlert strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 13px;
+}
+.migrateAlert p {
+  margin: 0;
+}
+.migrateAlert ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.migrateAlert li + li {
+  margin-top: 3px;
+}
+.migrateAlert.isDanger {
+  border-color: color-mix(in srgb, var(--bad) 40%, var(--line));
+  background: color-mix(in srgb, var(--bad) 10%, var(--surface));
+  color: var(--bad-text);
+}
+.migrateAlert.isWarn {
+  border-color: color-mix(in srgb, var(--warn) 42%, var(--line));
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+  color: var(--warn-text);
+}
+.migrateSection {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.migrateSection h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.migrateImpactBox {
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--code-bg);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.migrateImpactBox ul {
+  margin: 0;
+  padding-left: 18px;
+}
+.migrateImpactBox li + li {
+  margin-top: 4px;
+}
+.migrateDualNote {
+  margin: 8px 0 0;
+}
+.migrateBatchHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.migrateGoodText {
+  color: var(--good-text);
+}
+.migrateWarnText {
+  color: var(--warn-text);
+}
+.migrateBatchTableWrap {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+.migrateBatchTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.migrateBatchTable th,
+.migrateBatchTable td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.migrateBatchTable th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--code-bg);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.migrateBatchTable tbody tr:last-child td {
+  border-bottom: 0;
+}
+.migrateBatchTable tbody tr.isBlocked td {
+  background: color-mix(in srgb, var(--bad) 5%, transparent);
+}
+.migrateRowMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.migrateInlineFields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: end;
+}
+.migrateMiniField {
+  display: grid;
+  gap: 3px;
+  width: 96px;
+  min-width: 0;
+}
+.migrateMiniField.isWide {
+  width: 160px;
+}
+.migrateMiniField span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.migrateMiniField input,
+.migrateMiniField select {
+  height: 30px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  min-width: 0;
+  width: 100%;
+}
+.migrateStatusTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.migrateStatusTag.isOk {
+  background: color-mix(in srgb, var(--good) 14%, var(--surface));
+  color: var(--good-text);
+}
+.migrateCellIssues {
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.migrateCellIssues.isDanger {
+  color: var(--bad-text);
+}
+.migrateCellIssues.isWarn {
+  margin-top: 4px;
+  color: var(--warn-text);
+}
+.nodeMigrateStatus {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-top: 4px;
+}
+.nodeMigrateBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--line));
+  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+  color: var(--warn-text);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.nodeMigrateCancelBtn {
+  font-size: 12px;
+  color: var(--accent-text);
+  padding: 0;
+}
+.nodeMigratedTag {
+  display: block;
+  margin-top: 3px;
+  color: var(--good-text);
+  font-size: 11.5px;
+}
+
 @media (max-width: 760px) {
   .formGrid {
     grid-template-columns: 1fr;
@@ -689,6 +931,47 @@ input[type="checkbox"] {
     content: "";
     position: absolute;
     inset: -7px;
+  }
+  .migrateBatchTableWrap {
+    max-height: none;
+    overflow: visible;
+    border: 0;
+  }
+  .migrateBatchTable thead {
+    display: none;
+  }
+  .migrateBatchTable,
+  .migrateBatchTable tbody,
+  .migrateBatchTable tr,
+  .migrateBatchTable td {
+    display: block;
+    width: 100%;
+  }
+  .migrateBatchTable tbody tr {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    background: var(--surface);
+  }
+  .migrateBatchTable tbody tr:last-child {
+    margin-bottom: 0;
+  }
+  .migrateBatchTable td {
+    border-bottom: 0;
+    padding: 4px 0;
+  }
+  .migrateBatchTable td::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 3px;
+  }
+  .migrateMiniField,
+  .migrateMiniField.isWide {
+    width: calc(50% - 4px);
+    flex: 1 1 120px;
   }
 }
 

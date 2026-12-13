@@ -678,6 +678,14 @@ export default function Servers() {
                             </button>
                           )}
                           {s.managementMode !== "offline" && s.managementMode !== "external" && <>
+                          {nodes.some((n) => n.serverId === s.id && !n.deleting) && (
+                            <button
+                              type="button"
+                              onClick={() => openModal({ kind: "serverMigrate", serverId: s.id })}
+                            >
+                              迁移全部节点…
+                            </button>
+                          )}
                           <button
                             disabled={s.status === "revoked" || !s.agentSelfUpdate || !!agentReleases.releaseVersion && !supportsGitHubUpgrade(s.agentVersion || "") || !agentReleases[s.arch] || s.agentBuild === agentReleases[s.arch] || operations.some((o) => o.serverId === s.id && ["agent.upgrade", "core.upgrade"].includes(o.kind) && ["queued", "running", "activating"].includes(o.status))}
                             title={s.status === "revoked" ? "凭据已吊销，请重新接入后升级" : !s.agentSelfUpdate ? "当前 Agent 不支持自更新；请先手动安装新版一次"

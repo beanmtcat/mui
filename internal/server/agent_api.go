@@ -532,10 +532,21 @@ func (a *App) agentJob(w http.ResponseWriter, r *http.Request) {
 func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 	id := r.Header.Get("X-Server-ID")
 	unlock := a.lockServer(id)
+	unlocked := false
+	unlockOnce := func() {
+		if !unlocked {
+			unlocked = true
+			unlock()
+		}
+	}
+	var cleanupFromServers []string
 	dispatch := false
 	refillHealthQueue := false
 	defer func() {
-		unlock()
+		unlockOnce()
+		if len(cleanupFromServers) > 0 {
+			a.queueMigrationCleanup(cleanupFromServers)
+		}
 		if dispatch {
 			a.dispatchDownstream(id)
 		}
@@ -962,6 +973,11 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 						n.Status = "disabled"
 					}
 					n.Error = ""
+					if n.MigratingFromServerID != "" {
+						cleanupFromServers = append(cleanupFromServers, n.MigratingFromServerID)
+						n.MigratingFromServerID = ""
+						n.MigrationSnapshot = nil
+					}
 					_ = a.Store.UpdateNodeData(n)
 				}
 				if err := a.dropFromSubscriptions(deleted); err != nil {
@@ -1129,6 +1145,15 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 			errorJSON(w, 500, err.Error())
 			return
 		}
+	}
+	if len(cleanupFromServers) > 0 {
+		// Release this server's lock before queuing teardown on old servers so
+		// lock acquisition order can never deadlock and teardown jobs are
+		// committed before the report HTTP response returns.
+		toClean := cleanupFromServers
+		cleanupFromServers = nil
+		unlockOnce()
+		a.queueMigrationCleanup(toClean)
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true, "autoSyncPublicIp": server.AutoSyncPublicIP})
 }

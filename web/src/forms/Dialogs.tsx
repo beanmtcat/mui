@@ -3,6 +3,7 @@ import CertificateDialog from "./CertificateDialog";
 import CustomerDialog from "./CustomerDialog";
 import ForwardDialog from "./ForwardDialog";
 import NodeDialog from "./NodeDialog";
+import NodeMigrateDialog from "./NodeMigrateDialog";
 import { BatchDialog, InstallDialog, NodeTraffic, SubscriptionTraffic } from "./Overlays";
 import RelayOverrideDialog from "./RelayOverrideDialog";
 import RouteDialog from "./RouteDialog";
@@ -10,6 +11,7 @@ import RuleDialog from "./RuleDialog";
 import ServerDialog from "./ServerDialog";
 import ServerFaultDialog from "./ServerFaultDialog";
 import ServerIDSDialog from "./ServerIDSDialog";
+import ServerMigrateDialog from "./ServerMigrateDialog";
 import SubscriptionDialog from "./SubscriptionDialog";
 import TemplateDialog from "./TemplateDialog";
 
@@ -23,7 +25,9 @@ function EditDialog() {
     case "serverFault": return <ServerFaultDialog key={modal.serverId} serverId={modal.serverId} />;
     case "serverIDS": return <ServerIDSDialog key={modal.serverId} serverId={modal.serverId} initialTab={modal.tab} />;
     case "server": return <ServerDialog key={modal.form.id || "new"} initial={modal.form} />;
+    case "serverMigrate": return <ServerMigrateDialog key={modal.serverId} serverId={modal.serverId} />;
     case "node": return <NodeDialog key={modal.form.id || "new"} initial={modal.form} templateId={modal.templateId} />;
+    case "nodeMigrate": return <NodeMigrateDialog key={modal.nodeId} nodeId={modal.nodeId} />;
     case "template": return <TemplateDialog initial={modal.form} />;
     case "certificate": return <CertificateDialog initial={modal.form} />;
     case "rule": return <RuleDialog initial={modal.form} />;

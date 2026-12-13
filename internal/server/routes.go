@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,7 +20,7 @@ func (s *Store) Routes() ([]shared.Route, error) {
 	return queryJSON[shared.Route](s.DB, `SELECT data FROM mui_routes ORDER BY id`)
 }
 
-func (s *Store) PutRoute(v shared.Route) error {
+func prepareRouteForStore(v shared.Route) shared.Route {
 	v.Status = ""
 	v.Error = ""
 	v.CycleTraffic = nil
@@ -29,7 +30,18 @@ func (s *Store) PutRoute(v shared.Route) error {
 	v.RelayEdges = nil
 	v.HealthLabel = ""
 	v.HealthReasons = nil
+	return v
+}
+
+func (s *Store) PutRoute(v shared.Route) error {
+	v = prepareRouteForStore(v)
 	_, err := s.DB.Exec(`INSERT INTO mui_routes(id,data) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, v.ID, Marshal(v))
+	return err
+}
+
+func (s *Store) PutRouteTx(tx *sql.Tx, v shared.Route) error {
+	v = prepareRouteForStore(v)
+	_, err := tx.Exec(`INSERT INTO mui_routes(id,data) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, v.ID, Marshal(v))
 	return err
 }
 

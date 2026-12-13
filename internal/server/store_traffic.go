@@ -99,6 +99,8 @@ func (s *Store) SaveForwardTraffic(serverID string, points []shared.ForwardTraff
 	return tx.Commit()
 }
 
+const nodeMigrationTrafficGrace = 24 * time.Hour
+
 func (s *Store) SaveTraffic(serverID string, points []shared.TrafficPoint) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -111,7 +113,8 @@ func (s *Store) SaveTraffic(serverID string, points []shared.TrafficPoint) error
 	for _, p := range points {
 		nodeIDs = append(nodeIDs, p.NodeID)
 	}
-	owned, err := ownedIDs(ctx, tx, "mui_nodes", serverID, nodeIDs)
+	graceCutoffMs := time.Now().Add(-nodeMigrationTrafficGrace).UnixMilli()
+	owned, err := ownedTrafficNodeIDs(ctx, tx, serverID, nodeIDs, graceCutoffMs)
 	if err != nil {
 		return err
 	}
@@ -151,7 +154,8 @@ func (s *Store) SaveUserTraffic(serverID string, points []shared.UserTrafficPoin
 		nodeIDs = append(nodeIDs, p.NodeID)
 		subIDs = append(subIDs, p.SubscriptionID)
 	}
-	owned, err := ownedIDs(ctx, tx, "mui_nodes", serverID, nodeIDs)
+	graceCutoffMs := time.Now().Add(-nodeMigrationTrafficGrace).UnixMilli()
+	owned, err := ownedTrafficNodeIDs(ctx, tx, serverID, nodeIDs, graceCutoffMs)
 	if err != nil {
 		return err
 	}

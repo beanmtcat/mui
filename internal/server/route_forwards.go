@@ -347,9 +347,14 @@ func sameRouteForward(a, b shared.ForwardRule) bool {
 // Every change to routes, servers or nodes calls it; it is cheap when nothing
 // changed.
 func (a *App) syncRoutes() error {
+	_, err := a.syncRoutesReturningQueued()
+	return err
+}
+
+func (a *App) syncRoutesReturningQueued() (map[string]string, error) {
 	w, err := a.loadRouteWorld()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	existing := map[string]shared.ForwardRule{}
 	for _, f := range w.forwards {
@@ -365,7 +370,7 @@ func (a *App) syncRoutes() error {
 	for id, next := range manualDesired {
 		old, err := a.Store.Forward(id)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if slices.Equal(old.RouteIDs, next.RouteIDs) && slices.Equal(old.Targets, next.Targets) && slices.Equal(old.ManualBaseTargets, next.ManualBaseTargets) &&
 			old.FirewallPolicy == next.FirewallPolicy && old.FirewallSources == next.FirewallSources &&
@@ -377,7 +382,7 @@ func (a *App) syncRoutes() error {
 		next.Status = "pending"
 		queue[next.ServerID] = "forwards.apply"
 		if err := a.Store.PutForward(next); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for _, f := range desired {
@@ -387,7 +392,7 @@ func (a *App) syncRoutes() error {
 			continue
 		}
 		if err = a.Store.PutForward(f); err != nil {
-			return err
+			return nil, err
 		}
 		queue[f.ServerID] = "forwards.apply"
 	}
@@ -397,7 +402,7 @@ func (a *App) syncRoutes() error {
 		}
 		old.Deleting, old.Status = true, "pending"
 		if err = a.Store.PutForward(old); err != nil {
-			return err
+			return nil, err
 		}
 		queue[old.ServerID] = "forwards.apply"
 	}
@@ -407,10 +412,10 @@ func (a *App) syncRoutes() error {
 			n.RouteSources, n.AgentProxySources = sources, proxySources
 			password, err := a.Store.NodeSecret(n.ID)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if err = a.Store.PutNode(n, password); err != nil {
-				return err
+				return nil, err
 			}
 			if !shared.ExternalManaged(w.servers[n.ServerID]) {
 				queue[n.ServerID] = "nodes.apply"
@@ -419,10 +424,10 @@ func (a *App) syncRoutes() error {
 	}
 	for id, kind := range queue {
 		if err = a.queueApply(id, kind); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return queue, nil
 }
 
 // syncRoutesInBackground runs syncRoutes outside a request, under the same

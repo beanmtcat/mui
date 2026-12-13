@@ -134,7 +134,7 @@ func (a *App) nodes(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 400, err.Error())
 		return
 	}
-	others, _ := a.Store.Nodes(n.ServerID)
+	others, _ := a.serverPortConflictNodes(n.ServerID)
 	for _, other := range others {
 		if shared.PortConflict(n, other) {
 			errorJSON(w, 409, "端口已被其他节点占用")
@@ -297,6 +297,10 @@ func (a *App) nodeByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "DELETE" {
+		if old.MigratingFromServerID != "" {
+			errorJSON(w, 409, "节点正在迁移中，请等待完成或先撤销迁移")
+			return
+		}
 		if err := a.protectProxyNode(old, old, "", true); err != nil {
 			errorJSON(w, 409, err.Error())
 			return
@@ -341,6 +345,10 @@ func (a *App) nodeByID(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 409, "节点正在删除，无法编辑")
 		return
 	}
+	if old.MigratingFromServerID != "" {
+		errorJSON(w, 409, "节点正在迁移中，请等待完成或先撤销迁移")
+		return
+	}
 	var in struct {
 		shared.Node
 		Password          string `json:"password"`
@@ -361,6 +369,10 @@ func (a *App) nodeByID(w http.ResponseWriter, r *http.Request) {
 	}
 	n.RouteSources = old.RouteSources
 	n.AgentProxySources = old.AgentProxySources
+	n.MigratingFromServerID = old.MigratingFromServerID
+	n.PreviousServerID = old.PreviousServerID
+	n.MigratedAt = old.MigratedAt
+	n.MigrationSnapshot = old.MigrationSnapshot
 	n.CreatedAt = old.CreatedAt
 	n.Status = "pending"
 	n.Deleting = false
@@ -467,7 +479,7 @@ func (a *App) nodeByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	others, _ := a.Store.Nodes(n.ServerID)
+	others, _ := a.serverPortConflictNodes(n.ServerID)
 	for _, other := range others {
 		if shared.PortConflict(n, other) {
 			errorJSON(w, 409, "端口已被其他节点占用")

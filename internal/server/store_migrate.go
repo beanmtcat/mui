@@ -376,6 +376,7 @@ ARM64 服务器将 amd64 换成 arm64。已是当前构建、Agent 不支持自�
 		`CREATE INDEX IF NOT EXISTS mui_idx_image_scans_status_queued ON mui_image_scans(status, queued_at)`,
 	},
 	{},
+	{},
 }
 
 var dataMigrations = map[int64]func(*sql.Tx, string) error{
@@ -385,6 +386,7 @@ var dataMigrations = map[int64]func(*sql.Tx, string) error{
 	39: migrateHealthIgnoreEnrollGeneration,
 	40: migrateHealthIgnoreRevision,
 	42: migrateImageScanPrevResult,
+	43: migrateNodeMigrationColumns,
 }
 
 func columnExists(tx *sql.Tx, driver, table, column string) (bool, error) {
@@ -538,6 +540,38 @@ func migrateImageScanPrevResult(tx *sql.Tx, driver string) error {
 			continue
 		}
 		if _, err := tx.Exec(col.ddl); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func migrateNodeMigrationColumns(tx *sql.Tx, driver string) error {
+	cols := []struct {
+		name string
+		ddl  string
+	}{
+		{"migrating_from_server_id", `ALTER TABLE mui_nodes ADD COLUMN migrating_from_server_id TEXT NOT NULL DEFAULT ''`},
+		{"previous_server_id", `ALTER TABLE mui_nodes ADD COLUMN previous_server_id TEXT NOT NULL DEFAULT ''`},
+		{"migrated_at_ms", `ALTER TABLE mui_nodes ADD COLUMN migrated_at_ms BIGINT NOT NULL DEFAULT 0`},
+	}
+	for _, col := range cols {
+		exists, err := columnExists(tx, driver, "mui_nodes", col.name)
+		if err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
+		if _, err := tx.Exec(col.ddl); err != nil {
+			return err
+		}
+	}
+	for _, stmt := range []string{
+		`CREATE INDEX IF NOT EXISTS mui_idx_nodes_migrating_from ON mui_nodes(migrating_from_server_id)`,
+		`CREATE INDEX IF NOT EXISTS mui_idx_nodes_previous_server ON mui_nodes(previous_server_id)`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
 			return err
 		}
 	}

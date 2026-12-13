@@ -26,6 +26,23 @@ func (a *App) desiredForServer(server shared.Server) (shared.DesiredState, error
 	if err != nil {
 		return shared.DesiredState{}, err
 	}
+	// Dual-serve: keep nodes currently migrating out of this server in its
+	// desired state (using their pre-migration port/cert/listen) until the
+	// target server applies cleanly.
+	if migratingOut, err := a.Store.MigratingFromNodes(serverID); err != nil {
+		return shared.DesiredState{}, err
+	} else if len(migratingOut) > 0 {
+		seen := make(map[string]bool, len(nodes))
+		for _, n := range nodes {
+			seen[n.ID] = true
+		}
+		for _, mn := range migratingOut {
+			if mn.Deleting || seen[mn.ID] {
+				continue
+			}
+			nodes = append(nodes, restoreMigratingNodeForSource(mn, serverID))
+		}
+	}
 	state := shared.DesiredState{OutboundInterface: server.OutboundInterface, FirewallMode: server.FirewallMode, Revision: server.Revision, ProtocolVersion: 1, Nodes: []shared.ManagedNode{}, Rules: []shared.FirewallRule{}, Forwards: []shared.ForwardRule{}}
 	if server.AgentProxySupport || server.AgentProxyNodeID != "" {
 		state.AgentProxy, err = a.agentProxy(server)
@@ -67,9 +84,13 @@ func (a *App) desiredForServer(server shared.Server) (shared.DesiredState, error
 		// that temporarily removes existing Agents' access.
 		n.AgentProxySources = proxyWorld.nodeAgentProxySources(n.ID)
 		n.FirewallPolicy, n.FirewallSources = effectiveNodeAccess(n)
-		// This is panel-only metadata. Older installed Agents need only the
-		// normalized firewall sources, so signed jobs introduce no new field.
+		// Strip panel-only metadata so signed jobs introduce no unknown fields
+		// for installed Agents.
 		n.AgentProxySources = ""
+		n.MigratingFromServerID = ""
+		n.PreviousServerID = ""
+		n.MigratedAt = nil
+		n.MigrationSnapshot = nil
 		if shared.ManualFirewall(server.FirewallMode) {
 			n.FirewallPolicy, n.FirewallSources = "manual", ""
 		}

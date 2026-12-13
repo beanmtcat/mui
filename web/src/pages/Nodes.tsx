@@ -5,7 +5,7 @@ import { ActionMenu, Empty, parseSort, SortHeader, sortRows, Status, statusLabel
 import { useServerParam, useUrlParam } from "../app/url";
 
 export default function Nodes() {
-  const { servers, nodes, serverName, goTo, act, copy, runBatch, setConfirmation, setTrafficNode, openNode, openTemplate, deleteItem, matches, protect } = useApp();
+  const { servers, nodes, serverName, goTo, act, copy, runBatch, setConfirmation, setTrafficNode, openModal, openNode, openTemplate, deleteItem, matches, protect } = useApp();
   const [serverFilter, setServerFilter] = useServerParam();
   const [q, setQ] = useUrlParam("q"), [protocol, setProtocol] = useUrlParam("protocol"), [status, setStatus] = useUrlParam("status"), [sortValue, setSort] = useUrlParam("sort");
   const sort = parseSort(sortValue, setSort);
@@ -30,10 +30,31 @@ export default function Nodes() {
   }), sort, {
     name: (n) => n.name, server: (n) => serverName(n.serverId), port: (n) => n.port, up: (n) => n.uplink, down: (n) => n.downlink, status: (n) => n.status,
   }), [nodes, nodeById, serverFilter, protocol, status, q, sort.key, sort.descending, matches, serverName]);
-  const selection = useSelection(visibleNodes.filter((n) => !n.deleting).map((n) => n.id));
+  const selection = useSelection(visibleNodes.filter((n) => !n.deleting && !n.migratingFromServerId).map((n) => n.id));
   const picked = nodes.filter((n) => selection.has(n.id));
   // Seller-run nodes have no local sing-box for a change to restart.
   const managed = (n: Node) => servers.find((s) => s.id === n.serverId)?.managementMode !== "external";
+  const canMigrateNode = (n: Node) => {
+    const srv = servers.find((s) => s.id === n.serverId);
+    return !n.deleting && !n.migratingFromServerId && srv?.managementMode !== "external" && srv?.managementMode !== "offline";
+  };
+  const recentlyMigrated = (n: Node) => {
+    if (n.migratingFromServerId || !n.migratedAt) return false;
+    const ts = Date.parse(n.migratedAt);
+    return Number.isFinite(ts) && Date.now() - ts < 24 * 3600 * 1000;
+  };
+  const cancelMigration = (n: Node) => {
+    const oldName = n.migratingFromServerId ? serverName(n.migratingFromServerId) : "原服务器";
+    const curName = serverName(n.serverId);
+    setConfirmation({
+      title: "撤销节点迁移",
+      message: `确定撤销节点「${n.name}」的迁移？\n节点将恢复归属「${oldName}」并还原原端口与配置，同时撤下「${curName}」上的待生效配置。`,
+      confirmLabel: "撤销迁移",
+      onConfirm: () => {
+        void act(() => mutation("/api/nodes/" + n.id + "/migrate/cancel", "POST"), `已撤销节点「${n.name}」迁移，正在恢复原服务器配置`);
+      },
+    });
+  };
   const save = (n: Node, enabled: boolean) => mutation("/api/nodes/" + n.id, "PATCH", { ...n, enabled, password: "", shadowTlsPassword: "" });
   const setEnabled = (list: Node[], enabled: boolean) => {
     const changing = list.filter((n) => n.enabled !== enabled);
@@ -120,7 +141,7 @@ export default function Nodes() {
                 <tbody>
                   {visibleNodes.map((n) => (
                     <tr key={n.id}>
-                      <td className="selectCell"><label className="selectRowLabel"><input type="checkbox" aria-label={`选择 ${n.name}`} checked={selection.has(n.id)} disabled={!!n.deleting} onChange={() => selection.toggle(n.id)} /></label></td>
+                      <td className="selectCell"><label className="selectRowLabel"><input type="checkbox" aria-label={`选择 ${n.name}`} checked={selection.has(n.id)} disabled={!!n.deleting || !!n.migratingFromServerId} onChange={() => selection.toggle(n.id)} /></label></td>
                       <td>
                         <strong>{n.name}</strong>
                         <small className="mono">{n.id.slice(0, 8)}</small>
@@ -150,6 +171,24 @@ export default function Nodes() {
                       <td className="mono">{bytes(n.downlink)}</td>
                       <td>
                         <Status value={n.deleting ? "deleting" : n.status} />
+                        {n.migratingFromServerId && (
+                          <div className="nodeMigrateStatus">
+                            <span className="nodeMigrateBadge">
+                              迁移中：{serverName(n.migratingFromServerId)} → {serverName(n.serverId)}
+                            </span>
+                            <button type="button" className="textButton nodeMigrateCancelBtn" onClick={() => cancelMigration(n)}>
+                              撤销迁移
+                            </button>
+                          </div>
+                        )}
+                        {recentlyMigrated(n) && (
+                          <small
+                            className="nodeMigratedTag"
+                            title={`于 ${new Date(n.migratedAt!).toLocaleString()} 从「${n.previousServerId ? serverName(n.previousServerId) : "原服务器"}」迁移`}
+                          >
+                            已迁移{n.previousServerId ? `（自 ${serverName(n.previousServerId)}）` : ""}
+                          </small>
+                        )}
                         {n.error && (
                           <small className="dangerText">{n.error}</small>
                         )}
@@ -163,9 +202,26 @@ export default function Nodes() {
                           <button onClick={() => setTrafficNode(n)}>
                             流量
                           </button>
-                          <button onClick={() => openNode(n)} disabled={!!n.deleting} title={n.deleting ? "节点正在删除" : ""}>编辑</button>
+                          <button onClick={() => openNode(n)} disabled={!!n.deleting || !!n.migratingFromServerId} title={n.deleting ? "节点正在删除" : n.migratingFromServerId ? "节点正在迁移中，请等待完成或先撤销迁移" : ""}>编辑</button>
                           <ActionMenu>
-                          <button disabled={!!n.deleting} onClick={() => setEnabled([n], !n.enabled)}>{n.enabled ? "停用" : "启用"}</button>
+                          <button disabled={!!n.deleting || !!n.migratingFromServerId} title={n.migratingFromServerId ? "节点正在迁移中，请等待完成或先撤销迁移" : undefined} onClick={() => setEnabled([n], !n.enabled)}>{n.enabled ? "停用" : "启用"}</button>
+                          <button
+                            disabled={!canMigrateNode(n)}
+                            title={
+                              n.deleting
+                                ? "节点正在删除"
+                                : n.migratingFromServerId
+                                  ? "节点正在迁移中"
+                                  : !managed(n)
+                                    ? "暂不支持迁移外部管理服务器上的节点"
+                                    : servers.find((s) => s.id === n.serverId)?.managementMode === "offline"
+                                      ? "暂不支持迁移离线管理服务器上的节点"
+                                      : "将节点迁移到其他在线服务器"
+                            }
+                            onClick={() => openModal({ kind: "nodeMigrate", nodeId: n.id })}
+                          >
+                            迁移…
+                          </button>
                           <button onClick={() => openTemplate(n)}>存为模板</button>
                           {n.protocol === "snell" ? (
                             <button onClick={() => goTo("subscriptions", "")}>
@@ -189,6 +245,8 @@ export default function Nodes() {
                           )}
                           <button
                             className="dangerText"
+                            disabled={!!n.migratingFromServerId}
+                            title={n.migratingFromServerId ? "节点正在迁移中，请等待完成或先撤销迁移" : undefined}
                             onClick={() =>
                               deleteItem("/api/nodes/" + n.id, "节点")
                             }

@@ -135,7 +135,7 @@ func (a *App) certificateByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, n := range nodes {
-		if n.CertificateID == id {
+		if n.CertificateID == id || (n.MigrationSnapshot != nil && n.MigrationSnapshot.CertificateID == id) {
 			errorJSON(w, 409, "证书仍被节点使用")
 			return
 		}

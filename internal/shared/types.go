@@ -172,6 +172,30 @@ type Node struct {
 	Uplink            int64     `json:"uplink"`
 	Downlink          int64     `json:"downlink"`
 	CreatedAt         time.Time `json:"createdAt"`
+	// MigratingFromServerID is set while the node is being moved to ServerID;
+	// cleared once the target server applies the configuration cleanly.
+	MigratingFromServerID string `json:"migratingFromServerId,omitempty"`
+	// MigratedAt records the most recent migration timestamp (for display and
+	// the 24-hour traffic reporting grace period from PreviousServerID).
+	MigratedAt *time.Time `json:"migratedAt,omitempty"`
+	// PreviousServerID records the server the node most recently migrated from.
+	PreviousServerID string `json:"previousServerId,omitempty"`
+	// MigrationSnapshot preserves pre-migration server-bound fields so the old
+	// server keeps serving seamlessly during migration and rollback can restore them.
+	MigrationSnapshot *NodeMigrationSnapshot `json:"migrationSnapshot,omitempty"`
+}
+
+type NodeMigrationSnapshot struct {
+	Port                        int      `json:"port"`
+	SnellPort                   int      `json:"snellPort,omitempty"`
+	Listen                      string   `json:"listen"`
+	PublishAddress              string   `json:"publishAddress,omitempty"`
+	OutboundMode                string   `json:"outboundMode,omitempty"`
+	OutboundInterface           string   `json:"outboundInterface,omitempty"`
+	CertificateID               string   `json:"certificateId,omitempty"`
+	TLSName                     string   `json:"tlsName,omitempty"`
+	ClearedNodeInternalRouteIDs []string `json:"clearedNodeInternalRouteIds,omitempty"`
+	ClearedProxyInternalIDs     []string `json:"clearedProxyInternalIds,omitempty"`
 }
 
 // NodeTemplate stores reusable node settings without a server-specific address

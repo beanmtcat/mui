@@ -24,7 +24,9 @@ export type ModalSpec =
   | { kind: "serverFault"; serverId: string }
   | { kind: "serverIDS"; serverId: string; tab?: "ids" | "health" }
   | { kind: "server"; form: ServerForm }
+  | { kind: "serverMigrate"; serverId: string }
   | { kind: "node"; form: NodeForm; templateId: string }
+  | { kind: "nodeMigrate"; nodeId: string }
   | { kind: "template"; form: TemplateForm }
   | { kind: "certificate"; form: CertificateForm }
   | { kind: "rule"; form: RuleForm }

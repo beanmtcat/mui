@@ -97,6 +97,13 @@ func (s *Store) Nodes(serverID string) ([]shared.Node, error) {
 	return queryJSON[shared.Node](s.DB, `SELECT data FROM mui_nodes WHERE server_id=$1 ORDER BY id`, serverID)
 }
 
+func (s *Store) MigratingFromNodes(serverID string) ([]shared.Node, error) {
+	if serverID == "" {
+		return nil, nil
+	}
+	return queryJSON[shared.Node](s.DB, `SELECT data FROM mui_nodes WHERE migrating_from_server_id=$1 ORDER BY id`, serverID)
+}
+
 func (s *Store) NodeTemplates() ([]shared.NodeTemplate, error) {
 	return queryJSON[shared.NodeTemplate](s.DB, `SELECT data FROM mui_node_templates ORDER BY id`)
 }
@@ -210,26 +217,42 @@ func (s *Store) SubscriptionUser(n shared.Node, subscriptionID string) shared.No
 	}
 }
 
+func nodeMigratedAtMs(v shared.Node) int64 {
+	if v.MigratedAt == nil || v.MigratedAt.IsZero() {
+		return 0
+	}
+	return v.MigratedAt.UnixMilli()
+}
+
 func (s *Store) PutNode(v shared.Node, password string) error {
 	secret, err := s.Encrypt(password)
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.Exec(`INSERT INTO mui_nodes(id,server_id,data,secret) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET server_id=excluded.server_id,data=excluded.data,secret=excluded.secret`, v.ID, v.ServerID, Marshal(v), secret)
+	_, err = s.DB.Exec(
+		`INSERT INTO mui_nodes(id,server_id,data,secret,migrating_from_server_id,previous_server_id,migrated_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET server_id=excluded.server_id,data=excluded.data,secret=excluded.secret,migrating_from_server_id=excluded.migrating_from_server_id,previous_server_id=excluded.previous_server_id,migrated_at_ms=excluded.migrated_at_ms`,
+		v.ID, v.ServerID, Marshal(v), secret, v.MigratingFromServerID, v.PreviousServerID, nodeMigratedAtMs(v),
+	)
 	return err
 }
 
-// UpdateNodeData updates only a node's JSON metadata column without reading or
-// modifying its encrypted secret columns.
+// UpdateNodeData updates a node's server/migration columns and JSON metadata
+// without reading or modifying its encrypted secret columns.
 func (s *Store) UpdateNodeData(v shared.Node) error {
-	_, err := s.DB.Exec(`UPDATE mui_nodes SET data=$1 WHERE id=$2`, Marshal(v), v.ID)
+	_, err := s.DB.Exec(
+		`UPDATE mui_nodes SET server_id=$1,migrating_from_server_id=$2,previous_server_id=$3,migrated_at_ms=$4,data=$5 WHERE id=$6`,
+		v.ServerID, v.MigratingFromServerID, v.PreviousServerID, nodeMigratedAtMs(v), Marshal(v), v.ID,
+	)
 	return err
 }
 
-// UpdateNodeDataTx updates only a node's JSON metadata column inside an active
-// transaction without reading or modifying its encrypted secret columns.
+// UpdateNodeDataTx updates a node's server/migration columns and JSON metadata
+// inside an active transaction without reading or modifying its encrypted secret columns.
 func (s *Store) UpdateNodeDataTx(tx *sql.Tx, v shared.Node) error {
-	_, err := tx.Exec(`UPDATE mui_nodes SET data=$1 WHERE id=$2`, Marshal(v), v.ID)
+	_, err := tx.Exec(
+		`UPDATE mui_nodes SET server_id=$1,migrating_from_server_id=$2,previous_server_id=$3,migrated_at_ms=$4,data=$5 WHERE id=$6`,
+		v.ServerID, v.MigratingFromServerID, v.PreviousServerID, nodeMigratedAtMs(v), Marshal(v), v.ID,
+	)
 	return err
 }
 
@@ -245,7 +268,10 @@ func (s *Store) PutNodeWithShadowTLS(v shared.Node, password, shadowTLSPassword 
 			return err
 		}
 	}
-	_, err = s.DB.Exec(`INSERT INTO mui_nodes(id,server_id,data,secret,shadow_tls_secret) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO UPDATE SET server_id=excluded.server_id,data=excluded.data,secret=excluded.secret,shadow_tls_secret=excluded.shadow_tls_secret`, v.ID, v.ServerID, Marshal(v), secret, shadowSecret)
+	_, err = s.DB.Exec(
+		`INSERT INTO mui_nodes(id,server_id,data,secret,shadow_tls_secret,migrating_from_server_id,previous_server_id,migrated_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO UPDATE SET server_id=excluded.server_id,data=excluded.data,secret=excluded.secret,shadow_tls_secret=excluded.shadow_tls_secret,migrating_from_server_id=excluded.migrating_from_server_id,previous_server_id=excluded.previous_server_id,migrated_at_ms=excluded.migrated_at_ms`,
+		v.ID, v.ServerID, Marshal(v), secret, shadowSecret, v.MigratingFromServerID, v.PreviousServerID, nodeMigratedAtMs(v),
+	)
 	return err
 }
 
@@ -392,6 +418,48 @@ func ownedIDs(ctx context.Context, tx *sql.Tx, table, serverID string, ids []str
 		placeholders = append(placeholders, "$"+strconv.Itoa(i+2))
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM `+table+` WHERE server_id=$1 AND id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+// ownedTrafficNodeIDs resolves which of ids may accept traffic reports from
+// serverID: nodes currently owned by serverID, plus nodes migrated away from
+// serverID within the 24-hour grace window.
+func ownedTrafficNodeIDs(ctx context.Context, tx *sql.Tx, serverID string, ids []string, graceCutoffMs int64) (map[string]bool, error) {
+	seen := map[string]bool{}
+	unique := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			unique = append(unique, id)
+		}
+	}
+	out := map[string]bool{}
+	if len(unique) == 0 {
+		return out, nil
+	}
+	args := make([]any, 0, len(unique)+2)
+	args = append(args, serverID, graceCutoffMs)
+	placeholders := make([]string, 0, len(unique))
+	for i, id := range unique {
+		args = append(args, id)
+		placeholders = append(placeholders, "$"+strconv.Itoa(i+3))
+	}
+	rows, err := tx.QueryContext(
+		ctx,
+		`SELECT id FROM mui_nodes WHERE (server_id=$1 OR (previous_server_id=$1 AND migrated_at_ms>=$2)) AND id IN (`+strings.Join(placeholders, ",")+`)`,
+		args...,
+	)
 	if err != nil {
 		return nil, err
 	}

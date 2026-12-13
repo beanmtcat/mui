@@ -8,14 +8,16 @@ import { MemoSecretField as SecretField } from "../components/secrets";
 import { Dialog } from "./Dialog";
 
 export default function NodeDialog({ initial, templateId }: { initial: NodeForm; templateId: string }) {
-  const { servers, nodes, forwards, templates, certificates, operations, agentReleases, coreReleases, refreshing, refresh, act, closeModal, matchingCertificate, templateNodeForm } = useApp();
+  const { servers, nodes, forwards, templates, certificates, operations, agentReleases, coreReleases, refreshing, refresh, act, openModal, closeModal, matchingCertificate, templateNodeForm } = useApp();
   const [nodeForm, setNodeForm] = useState(initial);
   const [selectedTemplate, setSelectedTemplate] = useState(templateId);
   const [templateLoading, setTemplateLoading] = useState(false);
   const templateRequest = useRef(0);
   const { busy, run } = useBusy();
   const selectedNodeServer = servers.find((s) => s.id === nodeForm.serverId);
+  const existingNode = nodeForm.id ? nodes.find((n) => n.id === nodeForm.id) : undefined;
   const externalNode = selectedNodeServer?.managementMode === "external";
+  const canOpenMigrate = !!nodeForm.id && !externalNode && selectedNodeServer?.managementMode !== "offline" && !existingNode?.deleting;
   const nodeCoreMissing = !!selectedNodeServer && !externalNode && canHostNodes(selectedNodeServer) && !selectedNodeServer.coreBuild &&
     (!!selectedNodeServer.agentVersion || !selectedNodeServer.roles?.includes("exit"));
   const nodeCoreInstalling = operations.some((o) => o.serverId === nodeForm.serverId &&
@@ -106,6 +108,22 @@ export default function NodeDialog({ initial, templateId }: { initial: NodeForm;
                         </option>
                       ))}
                     </select>
+                    {!!nodeForm.id && (
+                      <div className="migrateNodeHintRow">
+                        <span className="hint">节点创建后服务器固定；要换服务器请使用迁移</span>
+                        {canOpenMigrate && (
+                          <button
+                            type="button"
+                            className="ghost migrateInlineBtn"
+                            disabled={!!existingNode?.migratingFromServerId}
+                            title={existingNode?.migratingFromServerId ? "节点正在迁移中，请等待完成或先撤销迁移" : undefined}
+                            onClick={() => openModal({ kind: "nodeMigrate", nodeId: nodeForm.id! })}
+                          >
+                            迁移到其他服务器…
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </Field>
                   {!nodeForm.id && selectedNodeServer && !canHostNodes(selectedNodeServer) && <p className="hint">当前服务器不能创建节点；请选择在线中转、落地或外部节点服务器。</p>}
                   {!nodeForm.id && (
