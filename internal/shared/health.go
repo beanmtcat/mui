@@ -3,6 +3,7 @@ package shared
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -12,6 +13,10 @@ const (
 	// HealthMinAgentVersion is the first Agent release supporting helper health.scan
 	// and POST /agent/health.
 	HealthMinAgentVersion = "0.6.37"
+
+	// RebootReadinessMinAgentVersion is the first Agent release collecting
+	// read-only reboot-readiness facts for patch.reboot.
+	RebootReadinessMinAgentVersion = "0.6.42"
 
 	// PinnedSingBoxVersion is the panel's pinned sing-box release version
 	// (kept in sync with deploy/build-agent.sh and deploy/Agent.Dockerfile).
@@ -97,6 +102,20 @@ const (
 	HealthTableToneOK     = "ok"
 
 	MaxHealthTableRows = 64
+
+	RebootVerdictSafe    = "safe"
+	RebootVerdictCaution = "caution"
+	RebootVerdictBlocked = "blocked"
+	RebootVerdictUnknown = "unknown"
+
+	RebootGroupBoot    = "boot"
+	RebootGroupAccess  = "access"
+	RebootGroupService = "service"
+
+	RebootItemPass    = "pass"
+	RebootItemWarn    = "warn"
+	RebootItemFail    = "fail"
+	RebootItemUnknown = "unknown"
 )
 
 // DockerAllowedVersionEnvVars lists the ONLY container/image environment
@@ -260,10 +279,114 @@ type HealthPatchFacts struct {
 	LatestInstalledKernel   string     `json:"latestInstalledKernel,omitempty"`
 	LatestKernelInstalledAt *time.Time `json:"latestKernelInstalledAt,omitempty"`
 
-	AutoUpdateChecked            bool   `json:"autoUpdateChecked,omitempty"`
-	UnattendedUpgradesInstalled  bool   `json:"unattendedUpgradesInstalled,omitempty"`
-	APTPeriodicUnattendedUpgrade string `json:"aptPeriodicUnattendedUpgrade,omitempty"`
-	APTDailyUpgradeTimerState    string `json:"aptDailyUpgradeTimerState,omitempty"`
+	AutoUpdateChecked            bool                        `json:"autoUpdateChecked,omitempty"`
+	UnattendedUpgradesInstalled  bool                        `json:"unattendedUpgradesInstalled,omitempty"`
+	APTPeriodicUnattendedUpgrade string                      `json:"aptPeriodicUnattendedUpgrade,omitempty"`
+	APTDailyUpgradeTimerState    string                      `json:"aptDailyUpgradeTimerState,omitempty"`
+	Readiness                    *HealthRebootReadinessFacts `json:"readiness,omitempty"`
+}
+
+// HealthUnitState records the boot-enablement state of one systemd unit or OpenRC service.
+type HealthUnitState struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+// HealthRebootReadinessFacts holds read-only host facts collected by the Agent
+// only when a reboot is needed, enabling the panel to evaluate boot, remote
+// access, and service recovery readiness.
+type HealthRebootReadinessFacts struct {
+	// A. Boot
+	TargetKernel        string   `json:"targetKernel,omitempty"`
+	TargetKernelFlavor  string   `json:"targetKernelFlavor,omitempty"`
+	TargetKernelChecked bool     `json:"targetKernelChecked,omitempty"`
+	TargetVmlinuzOK     bool     `json:"targetVmlinuzOk,omitempty"`
+	TargetInitrdOK      bool     `json:"targetInitrdOk,omitempty"`
+	TargetModulesDepOK  bool     `json:"targetModulesDepOk,omitempty"`
+	FallbackKernels     []string `json:"fallbackKernels,omitempty"`
+
+	BootFreeBytes  *uint64 `json:"bootFreeBytes,omitempty"`
+	RootFreeBytes  *uint64 `json:"rootFreeBytes,omitempty"`
+	BootSameAsRoot bool    `json:"bootSameAsRoot,omitempty"`
+
+	GrubCfgStatus    string `json:"grubCfgStatus,omitempty"` // ok | missing | unreadable
+	GrubCfgHasTarget *bool  `json:"grubCfgHasTarget,omitempty"`
+	GrubDefault      string `json:"grubDefault,omitempty"`
+	GrubTimeout      string `json:"grubTimeout,omitempty"`
+	GrubTimeoutStyle string `json:"grubTimeoutStyle,omitempty"`
+
+	DpkgAuditChecked bool     `json:"dpkgAuditChecked,omitempty"`
+	DpkgAuditClean   bool     `json:"dpkgAuditClean,omitempty"`
+	DpkgAuditIssues  []string `json:"dpkgAuditIssues,omitempty"`
+
+	FstabChecked       bool     `json:"fstabChecked,omitempty"`
+	FstabVerifyChecked bool     `json:"fstabVerifyChecked,omitempty"`
+	FstabErrorCount    int      `json:"fstabErrorCount,omitempty"`
+	FstabErrors        []string `json:"fstabErrors,omitempty"`
+	FstabWarningCount  int      `json:"fstabWarningCount,omitempty"`
+	FstabWarnings      []string `json:"fstabWarnings,omitempty"`
+	FstabNetNoFail     []string `json:"fstabNetNoFail,omitempty"`
+
+	// B. Remote access
+	SSHAutoStartChecked bool              `json:"sshAutoStartChecked,omitempty"`
+	SSHUnits            []HealthUnitState `json:"sshUnits,omitempty"`
+	SSHDTestChecked     bool              `json:"sshdTestChecked,omitempty"`
+	SSHDTestOK          bool              `json:"sshdTestOk,omitempty"`
+	SSHDTestErrors      []string          `json:"sshdTestErrors,omitempty"`
+	SSHPorts            []int             `json:"sshPorts,omitempty"`
+	SSHSocketActivated  bool              `json:"sshSocketActivated,omitempty"`
+	SSHSocketPorts      []int             `json:"sshSocketPorts,omitempty"`
+
+	UFWBootChecked     bool   `json:"ufwBootChecked,omitempty"`
+	UFWBootEnabled     bool   `json:"ufwBootEnabled,omitempty"`
+	UFWCurrentStatus   string `json:"ufwCurrentStatus,omitempty"`
+	UFWDefaultIncoming string `json:"ufwDefaultIncoming,omitempty"`
+	UFWInactiveNow     bool   `json:"ufwInactiveNow,omitempty"`
+	UFWAllowedSSHPorts []int  `json:"ufwAllowedSshPorts,omitempty"`
+	UFWMissingSSHPorts []int  `json:"ufwMissingSshPorts,omitempty"`
+	UFWRulesReadError  string `json:"ufwRulesReadError,omitempty"`
+
+	NetChecked       bool   `json:"netChecked,omitempty"`
+	NetDefaultIface  string `json:"netDefaultIface,omitempty"`
+	NetPrimaryIPv4   string `json:"netPrimaryIpv4,omitempty"`
+	NetPrimaryIPv6   string `json:"netPrimaryIpv6,omitempty"`
+	NetPersisted     bool   `json:"netPersisted,omitempty"`
+	NetPersistSource string `json:"netPersistSource,omitempty"`
+
+	// C. Service recovery
+	ServiceUnitsChecked  bool              `json:"serviceUnitsChecked,omitempty"`
+	ServiceUnits         []HealthUnitState `json:"serviceUnits,omitempty"`
+	DockerChecked        bool              `json:"dockerChecked,omitempty"`
+	DockerRunningTotal   int               `json:"dockerRunningTotal,omitempty"`
+	DockerNoRestart      []string          `json:"dockerNoRestart,omitempty"`
+	DockerNoRestartTotal int               `json:"dockerNoRestartTotal,omitempty"`
+	DockerOnFailure      []string          `json:"dockerOnFailure,omitempty"`
+	DockerOnFailureTotal int               `json:"dockerOnFailureTotal,omitempty"`
+
+	FailedUnitsChecked bool     `json:"failedUnitsChecked,omitempty"`
+	FailedUnits        []string `json:"failedUnits,omitempty"`
+	FailedUnitsTotal   int      `json:"failedUnitsTotal,omitempty"`
+
+	UptimeSeconds *int64     `json:"uptimeSeconds,omitempty"`
+	BootedAt      *time.Time `json:"bootedAt,omitempty"`
+
+	Errors map[string]string `json:"errors,omitempty"`
+}
+
+// HealthRebootReadinessItem is one evaluated reboot readiness checklist entry.
+type HealthRebootReadinessItem struct {
+	ID     string `json:"id"`
+	Group  string `json:"group"`  // boot | access | service
+	Status string `json:"status"` // pass | warn | fail | unknown
+	Title  string `json:"title"`
+	Detail string `json:"detail"`
+}
+
+// HealthRebootReadiness is the panel-evaluated reboot readiness result attached to patch.reboot.
+type HealthRebootReadiness struct {
+	Verdict string                      `json:"verdict"` // safe | caution | blocked | unknown
+	Summary string                      `json:"summary,omitempty"`
+	Items   []HealthRebootReadinessItem `json:"items,omitempty"`
 }
 
 // HealthAccountFacts holds non-sensitive account facts from /etc/passwd,
@@ -400,6 +523,7 @@ type HealthDockerContainer struct {
 	ImagePullRepos  []string            `json:"imagePullRepos,omitempty"` // from Identity.Pull[].Repository
 	Privileged      bool                `json:"privileged,omitempty"`
 	NetworkMode     string              `json:"networkMode,omitempty"`
+	RestartPolicy   string              `json:"restartPolicy,omitempty"`
 	Ports           []HealthDockerPort  `json:"ports,omitempty"`
 	PortsTruncated  bool                `json:"portsTruncated,omitempty"`
 	Mounts          []HealthDockerMount `json:"mounts,omitempty"`
@@ -794,8 +918,9 @@ type HealthCheckResult struct {
 	CanUpgrade                     bool                     `json:"canUpgrade,omitempty"`
 	Packages                       []HealthPackageUpdate    `json:"packages,omitempty"`
 	PackagesTotal                  int                      `json:"packagesTotal,omitempty"`
-	RebootDays                     *int                     `json:"rebootDays,omitempty"`
-	SSHKeys                        []HealthSSHKeyFinding    `json:"sshKeys,omitempty"`
+	RebootDays                     *int                   `json:"rebootDays,omitempty"`
+	RebootReadiness                *HealthRebootReadiness `json:"rebootReadiness,omitempty"`
+	SSHKeys                        []HealthSSHKeyFinding  `json:"sshKeys,omitempty"`
 	SSHKeyIncompleteFiles          []HealthSSHKeyFileIssue  `json:"sshKeyIncompleteFiles,omitempty"`
 	SSHKeyIncompleteFilesTruncated bool                     `json:"sshKeyIncompleteFilesTruncated,omitempty"`
 	SSHKeysTotal                   int                      `json:"sshKeysTotal,omitempty"`
@@ -837,6 +962,7 @@ type ServerHealthSummary struct {
 	AgentVersion       string         `json:"agentVersion,omitempty"`
 	IncompleteReason   string         `json:"incompleteReason,omitempty"`
 	StaleAfterReenroll bool           `json:"staleAfterReenroll,omitempty"`
+	RebootSummary      string         `json:"rebootSummary,omitempty"`
 	ActiveScan         *HealthScanRef `json:"activeScan,omitempty"`
 }
 
@@ -933,4 +1059,106 @@ type ServerHealthReport struct {
 	Errors                  map[string]string          `json:"errors,omitempty"`
 	ActiveScan        *HealthScanRef          `json:"activeScan,omitempty"`
 	LastFailedScan    *HealthScanRef          `json:"lastFailedScan,omitempty"`
+}
+
+// IsInstalledKernelNewer reports whether installedKernel is strictly newer than
+// runningKernel, accounting for Alpine's `uname -r` vs apk version format.
+func IsInstalledKernelNewer(isAlpine bool, runningKernel, installedKernel string) bool {
+	run := strings.TrimSpace(runningKernel)
+	inst := strings.TrimSpace(installedKernel)
+	if run == "" || inst == "" {
+		return false
+	}
+	if isAlpine {
+		normRun := NormalizeAlpineRunningKernelVersion(run)
+		if normRun == "" {
+			return false
+		}
+		return CompareHealthVersions(inst, normRun) > 0
+	}
+	return CompareHealthVersions(inst, run) > 0
+}
+
+// NormalizeAlpineRunningKernelVersion converts `uname -r` such as
+// "6.6.58-0-virt" or "6.6.65-0-lts" into Alpine package version form "6.6.58-r0".
+func NormalizeAlpineRunningKernelVersion(running string) string {
+	parts := strings.Split(strings.TrimSpace(running), "-")
+	if len(parts) < 3 {
+		return ""
+	}
+	rel := parts[len(parts)-2]
+	if _, err := strconv.Atoi(rel); err != nil {
+		return ""
+	}
+	upstream := strings.Join(parts[:len(parts)-2], "-")
+	if upstream == "" {
+		return ""
+	}
+	return upstream + "-r" + rel
+}
+
+// CompareHealthVersions compares dot/dash-separated version strings numerically
+// where segments contain digits.
+func CompareHealthVersions(a, b string) int {
+	toksA := splitHealthVersionTokens(a)
+	toksB := splitHealthVersionTokens(b)
+	n := len(toksA)
+	if len(toksB) > n {
+		n = len(toksB)
+	}
+	for i := 0; i < n; i++ {
+		var sa, sb string
+		if i < len(toksA) {
+			sa = toksA[i]
+		}
+		if i < len(toksB) {
+			sb = toksB[i]
+		}
+		if sa == sb {
+			continue
+		}
+		na, errA := strconv.Atoi(sa)
+		nb, errB := strconv.Atoi(sb)
+		if errA == nil && errB == nil {
+			if na != nb {
+				if na < nb {
+					return -1
+				}
+				return 1
+			}
+			continue
+		}
+		if sa < sb {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+func splitHealthVersionTokens(v string) []string {
+	var out []string
+	var cur strings.Builder
+	curDigit := false
+	flush := func() {
+		if cur.Len() > 0 {
+			out = append(out, cur.String())
+			cur.Reset()
+		}
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if c == '.' || c == '-' || c == '_' || c == '+' || c == '~' {
+			flush()
+			continue
+		}
+		isDigit := c >= '0' && c <= '9'
+		if cur.Len() > 0 && isDigit != curDigit {
+			flush()
+		}
+		curDigit = isDigit
+		cur.WriteByte(c)
+	}
+	flush()
+	return out
 }

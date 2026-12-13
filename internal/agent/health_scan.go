@@ -65,7 +65,9 @@ type healthEnv interface {
 	ReadDir(path string) ([]string, error)
 	ListProcPIDs() ([]string, error)
 	StatExists(path string) bool
+	StatSize(path string) (int64, bool)
 	StatModTime(path string) (time.Time, bool)
+	StatFSFree(path string) (availBytes uint64, devID uint64, err error)
 	MkdirAll(path string, perm os.FileMode) error
 	WriteFile(path string, data []byte, perm os.FileMode) error
 	Remove(path string) error
@@ -143,6 +145,11 @@ func collectHealthFactsWithOptions(parent context.Context, env healthEnv, opts *
 
 	// 8. Watched system packages, panel components, non-loopback listener ownership, and Redis no-auth probe.
 	collectAppsFacts(ctx, env, &facts, allTCPListeners, simUpdates, recordErr)
+
+	// 9. Read-only reboot readiness facts (collected ONLY when a reboot is needed).
+	if facts.Patches != nil && patchNeedsReboot(facts.OSFamily, facts.Patches) {
+		collectRebootReadinessFacts(ctx, env, &facts, sshdGlobalOut)
+	}
 
 	if len(facts.Errors) == 0 {
 		facts.Errors = nil

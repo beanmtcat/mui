@@ -172,8 +172,11 @@ type dockerContainerInspectResp struct {
 		Env   []string `json:"Env"`
 	} `json:"Config"`
 	HostConfig struct {
-		Privileged  bool   `json:"Privileged"`
-		NetworkMode string `json:"NetworkMode"`
+		Privileged    bool   `json:"Privileged"`
+		NetworkMode   string `json:"NetworkMode"`
+		RestartPolicy struct {
+			Name string `json:"Name"`
+		} `json:"RestartPolicy"`
 	} `json:"HostConfig"`
 	NetworkSettings struct {
 		Ports map[string][]struct {
@@ -437,6 +440,7 @@ func collectDockerFacts(ctx context.Context, env healthEnv, facts *shared.Health
 		}
 		c.Privileged = insp.HostConfig.Privileged
 		c.NetworkMode = shared.SanitizeHealthField(insp.HostConfig.NetworkMode, 64)
+		c.RestartPolicy = strings.ToLower(shared.SanitizeHealthField(insp.HostConfig.RestartPolicy.Name, 32))
 		if ports, portsTrunc := parseDockerInspectPorts(insp.NetworkSettings.Ports); len(ports) > 0 {
 			c.Ports = ports
 			c.PortsTruncated = portsTrunc

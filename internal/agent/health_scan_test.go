@@ -428,6 +428,8 @@ type fakeHealthEnv struct {
 	files      map[string]string
 	keyReads   map[string]healthKeyFileRead
 	useRealFS  bool
+	fileSizes  map[string]int64
+	fsFree     map[string]fakeFSFree
 	modTimes   map[string]time.Time
 	dirs       map[string][]string
 	exists     map[string]bool
@@ -450,6 +452,12 @@ type fakeHealthEnv struct {
 	removedPaths    []string
 	removeErrs      map[string]error
 	onRun           func(call fakeHealthRunCall)
+}
+
+type fakeFSFree struct {
+	avail uint64
+	dev   uint64
+	err   error
 }
 
 type fakeHealthRunCall struct {
@@ -575,11 +583,28 @@ func (f *fakeHealthEnv) ReadDir(path string) ([]string, error) {
 
 func (f *fakeHealthEnv) StatExists(path string) bool { return f.exists[path] }
 
+func (f *fakeHealthEnv) StatSize(path string) (int64, bool) {
+	if sz, ok := f.fileSizes[path]; ok {
+		return sz, true
+	}
+	if s, ok := f.files[path]; ok {
+		return int64(len(s)), true
+	}
+	return 0, false
+}
+
 func (f *fakeHealthEnv) StatModTime(path string) (time.Time, bool) {
 	if t, ok := f.modTimes[path]; ok {
 		return t, true
 	}
 	return time.Time{}, false
+}
+
+func (f *fakeHealthEnv) StatFSFree(path string) (uint64, uint64, error) {
+	if fsInfo, ok := f.fsFree[path]; ok {
+		return fsInfo.avail, fsInfo.dev, fsInfo.err
+	}
+	return 0, 0, fs.ErrNotExist
 }
 
 func (f *fakeHealthEnv) MkdirAll(path string, perm os.FileMode) error {

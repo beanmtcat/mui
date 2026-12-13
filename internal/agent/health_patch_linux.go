@@ -65,12 +65,38 @@ func (e *linuxHealthEnv) ChownAPT(path string) error {
 	return os.Chown(path, uid, gid)
 }
 
+func (e *linuxHealthEnv) StatSize(path string) (int64, bool) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return 0, false
+	}
+	return info.Size(), true
+}
+
 func (e *linuxHealthEnv) StatModTime(path string) (time.Time, bool) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return time.Time{}, false
 	}
 	return info.ModTime(), true
+}
+
+func (e *linuxHealthEnv) StatFSFree(path string) (uint64, uint64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, 0, err
+	}
+	var dev uint64
+	if info, err := os.Stat(path); err == nil {
+		if sys, ok := info.Sys().(*syscall.Stat_t); ok {
+			dev = uint64(sys.Dev)
+		}
+	}
+	var bsize uint64
+	if st.Bsize > 0 {
+		bsize = uint64(st.Bsize)
+	}
+	return st.Bavail * bsize, dev, nil
 }
 
 func (e *linuxHealthEnv) KernelRelease() (string, error) {

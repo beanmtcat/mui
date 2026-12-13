@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -347,10 +346,7 @@ func buildPatchSecurityRemediation(
 }
 
 func buildPatchRebootRemediation() *shared.HealthRemediation {
-	return &shared.HealthRemediation{
-		Debian: "sudo reboot   # 请在业务维护窗口执行；重启前确认服务商有 VNC 控制台或快照，若刚更新内核请先检查 /boot 空间与引导配置",
-		Alpine: "reboot   # 请在业务维护窗口执行；重启前确认服务商有 VNC 控制台或快照",
-	}
+	return buildPatchRebootRemediationForReadiness(nil, shared.HealthFacts{})
 }
 
 // patch.reboot
@@ -444,109 +440,30 @@ func evalPatchReboot(facts shared.HealthFacts, ctx healthEvalContext) shared.Hea
 	} else {
 		res.Summary = "已安装系统补丁但尚未重启" + daysText
 	}
+	readiness := evalRebootReadiness(facts, ctx)
+	res.RebootReadiness = readiness
+	if readiness != nil && readiness.Summary != "" &&
+		(readiness.Verdict == shared.RebootVerdictSafe ||
+			readiness.Verdict == shared.RebootVerdictCaution ||
+			readiness.Verdict == shared.RebootVerdictBlocked) {
+		res.Summary += " · " + readiness.Summary
+	}
 	res.Actual = strings.Join(reasons, "；")
 	res.Risk = "新安装的内核或核心共享库补丁只有在重启后才会生效，未重启前系统仍在运行旧版本代码。"
-	res.Remediation = buildPatchRebootRemediation()
+	res.Remediation = buildPatchRebootRemediationForReadiness(readiness, facts)
 	return res
 }
 
 func isInstalledKernelNewer(isAlpine bool, runningKernel, installedKernel string) bool {
-	run := strings.TrimSpace(runningKernel)
-	inst := strings.TrimSpace(installedKernel)
-	if run == "" || inst == "" {
-		return false
-	}
-	if isAlpine {
-		normRun := normalizeAlpineRunningKernelVersion(run)
-		if normRun == "" {
-			return false
-		}
-		return compareHealthVersions(inst, normRun) > 0
-	}
-	return compareHealthVersions(inst, run) > 0
+	return shared.IsInstalledKernelNewer(isAlpine, runningKernel, installedKernel)
 }
 
-// normalizeAlpineRunningKernelVersion converts `uname -r` such as
-// "6.6.58-0-virt" or "6.6.65-0-lts" into Alpine package version form "6.6.58-r0".
 func normalizeAlpineRunningKernelVersion(running string) string {
-	parts := strings.Split(strings.TrimSpace(running), "-")
-	if len(parts) < 3 {
-		return ""
-	}
-	// Last segment is flavor (virt/lts/edge/...), second-to-last is release integer.
-	rel := parts[len(parts)-2]
-	if _, err := strconv.Atoi(rel); err != nil {
-		return ""
-	}
-	upstream := strings.Join(parts[:len(parts)-2], "-")
-	if upstream == "" {
-		return ""
-	}
-	return upstream + "-r" + rel
+	return shared.NormalizeAlpineRunningKernelVersion(running)
 }
 
 func compareHealthVersions(a, b string) int {
-	toksA := splitHealthVersionTokens(a)
-	toksB := splitHealthVersionTokens(b)
-	n := len(toksA)
-	if len(toksB) > n {
-		n = len(toksB)
-	}
-	for i := 0; i < n; i++ {
-		var sa, sb string
-		if i < len(toksA) {
-			sa = toksA[i]
-		}
-		if i < len(toksB) {
-			sb = toksB[i]
-		}
-		if sa == sb {
-			continue
-		}
-		na, errA := strconv.Atoi(sa)
-		nb, errB := strconv.Atoi(sb)
-		if errA == nil && errB == nil {
-			if na != nb {
-				if na < nb {
-					return -1
-				}
-				return 1
-			}
-			continue
-		}
-		if sa < sb {
-			return -1
-		}
-		return 1
-	}
-	return 0
-}
-
-func splitHealthVersionTokens(v string) []string {
-	var out []string
-	var cur strings.Builder
-	curDigit := false
-	flush := func() {
-		if cur.Len() > 0 {
-			out = append(out, cur.String())
-			cur.Reset()
-		}
-	}
-	for i := 0; i < len(v); i++ {
-		c := v[i]
-		if c == '.' || c == '-' || c == '_' || c == '+' || c == '~' {
-			flush()
-			continue
-		}
-		isDigit := c >= '0' && c <= '9'
-		if cur.Len() > 0 && isDigit != curDigit {
-			flush()
-		}
-		curDigit = isDigit
-		cur.WriteByte(c)
-	}
-	flush()
-	return out
+	return shared.CompareHealthVersions(a, b)
 }
 
 // patch.eol

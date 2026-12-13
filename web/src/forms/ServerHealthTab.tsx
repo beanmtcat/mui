@@ -12,6 +12,7 @@ import {
   type HealthImageVulnRow,
   type HealthLoginUserFinding,
   type HealthPackageUpdate,
+  type HealthRebootReadiness,
   type HealthResultTable,
   type HealthSSHKeyFileIssue,
   type HealthSSHKeyFinding,
@@ -47,6 +48,11 @@ import {
   tableBadgeClass,
   tableTextToneClass,
 } from "./healthTableHelpers";
+import {
+  formatRebootVerdictMeta,
+  groupRebootReadinessItems,
+  rebootItemDotClass,
+} from "./healthRebootHelpers";
 import {
   runConfirmHealthBaseline,
   runRemoveHealthIgnore,
@@ -146,6 +152,9 @@ export function buildHealthTooltip(summary?: ServerHealthSummary): string {
   if (summary.incompleteReason) {
     lines.push(summary.incompleteReason);
   }
+  if (summary.rebootSummary) {
+    lines.push(summary.rebootSummary);
+  }
   if (summary.scannedAt) {
     lines.push(`上次体检：${new Date(summary.scannedAt).toLocaleString()}（${formatRelativeAge(summary.scannedAt)}）`);
   }
@@ -156,6 +165,68 @@ export function buildHealthTooltip(summary?: ServerHealthSummary): string {
 }
 
 const PATCH_PKG_COLLAPSE_LIMIT = 20;
+
+function RebootReadinessBlock({ readiness }: { readiness: HealthRebootReadiness }) {
+  const meta = formatRebootVerdictMeta(readiness);
+  const groups = useMemo(() => groupRebootReadinessItems(readiness.items ?? []), [readiness.items]);
+  const attentionGroups = groups.filter((g) => g.attention.length > 0);
+  const passedGroups = groups.filter((g) => g.passed.length > 0);
+  const passCount = passedGroups.reduce((sum, g) => sum + g.passed.length, 0);
+  const attentionCount = attentionGroups.reduce((sum, g) => sum + g.attention.length, 0);
+
+  return (
+    <div className="healthRebootBlock">
+      <div className="healthRebootHead">
+        <span className="healthFieldLabel">重启评估</span>
+        <span className={meta.badgeClass}>{meta.label}</span>
+        {readiness.verdict === "unknown" && readiness.summary && (
+          <span className="healthRebootUnknownNote">{readiness.summary}</span>
+        )}
+      </div>
+
+      {attentionGroups.length > 0 && (
+        <div className="healthRebootGroups">
+          {attentionGroups.map((g) => (
+            <div key={g.id} className="healthRebootGroup">
+              <div className="healthRebootGroupTitle">{g.label}</div>
+              <ul className="healthRebootList">
+                {g.attention.map((item) => (
+                  <li key={item.id} className={`healthRebootRow is-${item.status}`}>
+                    <span className={rebootItemDotClass(item.status)} aria-hidden="true" />
+                    <span className="healthRebootItemTitle">{item.title}</span>
+                    <span className="mono healthRebootItemDetail">{item.detail}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {passCount > 0 && (
+        <details className="healthRebootPassDetails">
+          <summary>{attentionCount > 0 ? `另有 ${passCount} 项通过` : `共 ${passCount} 项通过`}</summary>
+          <div className="healthRebootPassBody">
+            {passedGroups.map((g) => (
+              <div key={g.id} className="healthRebootGroup">
+                <div className="healthRebootGroupTitle">{g.label}</div>
+                <ul className="healthRebootList">
+                  {g.passed.map((item) => (
+                    <li key={item.id} className="healthRebootRow is-pass">
+                      <span className={rebootItemDotClass(item.status)} aria-hidden="true" />
+                      <span className="healthRebootItemTitle">{item.title}</span>
+                      <span className="mono healthRebootItemDetail">{item.detail}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
 
 function PatchPackagesBlock({
   packages,
@@ -1625,6 +1696,9 @@ export default function ServerHealthTab({
                               <span className="healthFieldLabel">已等待</span>
                               <span>{check.rebootDays === 0 ? "不足 1 天" : `${check.rebootDays} 天`}</span>
                             </div>
+                          )}
+                          {check.id === "patch.reboot" && check.rebootReadiness && (
+                            <RebootReadinessBlock readiness={check.rebootReadiness} />
                           )}
                           {check.risk && (
                             <div className="healthFieldRow">

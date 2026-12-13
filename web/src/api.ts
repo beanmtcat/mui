@@ -353,6 +353,21 @@ export type HealthImageVulnRow = {
   medium: number;
   low: number;
 };
+export type HealthRebootReadinessVerdict = "safe" | "caution" | "blocked" | "unknown";
+export type HealthRebootReadinessGroup = "boot" | "access" | "service";
+export type HealthRebootReadinessItemStatus = "pass" | "warn" | "fail" | "unknown";
+export type HealthRebootReadinessItem = {
+  id: string;
+  group: HealthRebootReadinessGroup | string;
+  status: HealthRebootReadinessItemStatus | string;
+  title: string;
+  detail: string;
+};
+export type HealthRebootReadiness = {
+  verdict: HealthRebootReadinessVerdict | string;
+  summary?: string;
+  items?: HealthRebootReadinessItem[];
+};
 export type HealthCheckResult = {
   id: string;
   category: "patch" | "ssh" | "account" | "exposure" | "app" | "system" | string;
@@ -368,6 +383,7 @@ export type HealthCheckResult = {
   packages?: HealthPackageUpdate[];
   packagesTotal?: number;
   rebootDays?: number;
+  rebootReadiness?: HealthRebootReadiness;
   sshKeys?: HealthSSHKeyFinding[];
   sshKeyIncompleteFiles?: HealthSSHKeyFileIssue[];
   sshKeyIncompleteFilesTruncated?: boolean;
@@ -406,6 +422,7 @@ export type ServerHealthSummary = {
   agentVersion?: string;
   incompleteReason?: string;
   staleAfterReenroll?: boolean;
+  rebootSummary?: string;
   activeScan?: HealthScanRef;
 };
 export type HealthSoftwareVersion = {

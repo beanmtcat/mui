@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -148,6 +149,11 @@ type App struct {
 	imageScanVerLoaded      bool
 	imageScanOnComplete     func(digest, platform string)
 	imageScanDockerHubCreds func() (user, pass string)
+
+	panelHostIPMu      sync.Mutex
+	panelHostIPs       []netip.Addr
+	panelHostIPExpires time.Time
+	panelHostLookup    func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
 func NewApp(s *Store, publicURL string) (*App, error) {

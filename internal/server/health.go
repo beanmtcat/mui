@@ -733,6 +733,7 @@ func (a *App) healthOverview(w http.ResponseWriter, r *http.Request) {
 		item.Grade = grade
 		item.Counts = counts
 		item.IncompleteReason = incompleteReason
+		item.RebootSummary = buildOverviewRebootSummary(checks)
 		out = append(out, item)
 	}
 
@@ -764,9 +765,11 @@ func (a *App) buildServerHealthReport(server shared.Server) (shared.ServerHealth
 	}
 	// Backfill structured NewLoginUsers on legacy stored results so pre-Phase-C
 	// reports still expose per-row baseline confirmation buttons before rescan,
-	// and refresh patch.security / patch.reboot remediations so older reports
-	// never keep showing unsafe dist-upgrade commands before the next scan.
+	// and refresh patch.security / patch.reboot remediations & readiness so older
+	// reports never keep showing unsafe dist-upgrade commands before the next scan.
 	if rep != nil {
+		a.refreshPanelHostIPsCache()
+		isPanelHost := a.isPanelHostServer(server)
 		for i := range checks {
 			switch checks[i].ID {
 			case "acct.new_login_user":
@@ -803,7 +806,14 @@ func (a *App) buildServerHealthReport(server shared.Server) (shared.ServerHealth
 				}
 			case "patch.reboot":
 				if checks[i].Status == shared.HealthStatusFail {
-					checks[i].Remediation = buildPatchRebootRemediation()
+					if checks[i].RebootReadiness == nil {
+						checks[i].RebootReadiness = evalRebootReadiness(rep.Facts, healthEvalContext{
+							Server:      server,
+							Now:         now,
+							IsPanelHost: isPanelHost,
+						})
+					}
+					checks[i].Remediation = buildPatchRebootRemediationForReadiness(checks[i].RebootReadiness, rep.Facts)
 				}
 			}
 		}
@@ -1042,6 +1052,7 @@ func (a *App) evaluateAndSaveHealth(opts healthEvalSaveOpts) ([]shared.HealthChe
 		ImageScans:                imageScans,
 		ImageScanPendingOnExpired: opts.AllowInitBaselines,
 		MissingScanIsPending:      opts.MissingScanIsPending,
+		IsPanelHost:               a.isPanelHostServer(server),
 	}
 	results, currentLoginUsers, currentSSHKeys := evaluateHealthChecks(opts.Facts, evalCtx)
 
@@ -1144,6 +1155,10 @@ func (a *App) agentHealth(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(in.JobID) == "" {
 		errorJSON(w, 400, "jobId is required")
 		return
+	}
+
+	if in.Facts.Patches != nil && in.Facts.Patches.Readiness != nil {
+		a.refreshPanelHostIPsCache()
 	}
 
 	serverID := r.Header.Get("X-Server-ID")
@@ -1332,6 +1347,7 @@ func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
 		pf.LatestInstalledKernel = shared.SanitizeHealthField(pf.LatestInstalledKernel, 96)
 		pf.APTPeriodicUnattendedUpgrade = shared.SanitizeHealthField(pf.APTPeriodicUnattendedUpgrade, 32)
 		pf.APTDailyUpgradeTimerState = shared.SanitizeHealthField(pf.APTDailyUpgradeTimerState, 32)
+		sanitizeRebootReadinessFacts(pf.Readiness)
 	}
 	if f.Accounts != nil {
 		if len(f.Accounts.Users) > 500 {
@@ -1528,6 +1544,7 @@ func sanitizeIncomingHealthFacts(f *shared.HealthFacts) {
 				c.ImagePullRepos = nil
 			}
 			c.NetworkMode = shared.SanitizeHealthField(c.NetworkMode, 64)
+			c.RestartPolicy = strings.ToLower(shared.SanitizeHealthField(c.RestartPolicy, 32))
 			c.InspectError = shared.SanitizeHealthField(c.InspectError, 240)
 			if len(c.RepoTags) > 5 {
 				c.RepoTags = c.RepoTags[:5]

@@ -104,6 +104,7 @@ type healthEvalContext struct {
 	ImageScans                map[imageScanKey]storedImageScan
 	ImageScanPendingOnExpired bool
 	MissingScanIsPending      bool
+	IsPanelHost               bool
 }
 
 type riskyServiceSpec struct {
