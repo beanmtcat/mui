@@ -52,7 +52,7 @@ export default function Servers() {
   } | null>(null);
   const sort = parseSort(sortValue, setSort, "");
   const filters = [
-    ["国家代码", "country", country, setCountry], ["服务商", "provider", provider, setProvider],
+    ["服务商", "provider", provider, setProvider],
     ["地区", "region", region, setRegion], ["城市", "city", city, setCity],
   ] as const;
   const groupOptions = useMemo(() => serverGroupFilterOptions(servers), [servers]);
@@ -69,7 +69,7 @@ export default function Servers() {
     const fallbackGrade = s.managementMode === "offline" || s.managementMode === "external" ? "unsupported" : "unscanned";
     return hs?.grade || fallbackGrade;
   }, [healthSummaries]);
-  const activeExtraFilterCount = [groupFilter, country, provider, region, city].filter(Boolean).length;
+  const activeExtraFilterCount = [groupFilter, provider, region, city].filter(Boolean).length;
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(() => activeExtraFilterCount > 0);
   const prevExtraFilterCountRef = useRef(activeExtraFilterCount);
   useEffect(() => {
@@ -273,6 +273,10 @@ export default function Servers() {
                   aria-label="搜索服务器"
                 />
                 <div className="serverFilterControls">
+                  <select aria-label="按国家代码筛选服务器" value={country} onChange={(e) => setCountry(e.target.value)}>
+                    <option value="">全部国家代码</option>
+                    {serverFilterValues(servers, "country").map((item) => <option key={item} value={item}>{item}</option>)}
+                  </select>
                   <select aria-label="按状态筛选服务器" value={status} onChange={(e) => setStatus(e.target.value)}>
                     <option value="">全部状态</option>
                     <option value="online">在线</option>

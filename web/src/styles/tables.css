@@ -2296,6 +2296,7 @@ td .menuList button {
 }
 @media (min-width: 1024px) and (max-width: 1180px) {
   .serverFilterPrimary {
+    flex-wrap: wrap;
     gap: 6px;
     padding: 10px 14px;
   }
@@ -2512,7 +2513,7 @@ td .menuList button {
   }
   .serverFilterControls {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
     width: 100%;
   }
