@@ -821,10 +821,6 @@ td > button.dangerText {
     color 0.14s ease,
     background-color 0.14s ease;
 }
-.loginPasswordToggle:hover {
-  color: var(--text);
-  background: var(--surface-hover);
-}
 .loginPasswordToggle svg {
   width: 16px;
   height: 16px;
@@ -908,14 +904,23 @@ td > button.dangerText {
     color 0.14s ease,
     background-color 0.14s ease;
 }
-.loginThemeBtn:hover {
-  color: var(--text);
-  background: var(--surface-hover);
-}
 .loginThemeBtn svg {
   width: 13px;
   height: 13px;
   flex: none;
+}
+@media (hover: hover) {
+  .loginPasswordToggle:hover,
+  .loginThemeBtn:hover {
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+}
+@media (hover: none) {
+  .loginSubmit:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--noc-accent) 45%, transparent);
+    background: color-mix(in srgb, var(--noc-accent) 14%, transparent);
+  }
 }
 @keyframes login-fade-up {
   from {
