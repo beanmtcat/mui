@@ -604,33 +604,355 @@ td > button.dangerText {
 
 /* Login */
 .loginShell {
-  display: grid;
-  place-items: start center;
-  min-height: 100vh;
-  padding: 16vh 16px 0;
+  --login-grid: rgba(15, 23, 42, 0.045);
+  --login-glow: color-mix(in srgb, var(--accent) 8%, transparent);
+  --login-vignette: rgba(15, 23, 42, 0.07);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 100dvh;
+  padding: 16vh 16px 32px;
+  background-color: var(--noc-page-bg);
+  background-image:
+    radial-gradient(ellipse farthest-corner at 50% 45%, transparent 35%, var(--login-vignette) 100%),
+    radial-gradient(circle 420px at 50% 40%, var(--login-glow), transparent 72%),
+    repeating-linear-gradient(0deg, var(--login-grid) 0 1px, transparent 1px 32px),
+    repeating-linear-gradient(90deg, var(--login-grid) 0 1px, transparent 1px 32px);
+}
+:root[data-theme="dark"] .loginShell {
+  --login-grid: rgba(56, 189, 248, 0.045);
+  --login-glow: color-mix(in srgb, var(--accent) 11%, transparent);
+  --login-vignette: rgba(0, 0, 0, 0.45);
+}
+.loginStage {
+  width: min(400px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.loginBrand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  margin-bottom: 24px;
+  animation: login-fade-up 240ms ease-out both;
+}
+.loginBrandMark {
+  width: 40px;
+  height: 40px;
+  margin-bottom: 14px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+.loginBrandMark svg {
+  width: 24px;
+  height: 24px;
+}
+.loginTitle {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.loginSubtitle {
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: 0.16em;
+  color: var(--noc-text-muted);
+}
+.loginCardWrap {
+  width: 100%;
+  animation: login-fade-up 240ms ease-out 60ms both;
 }
 .loginCard {
-  width: min(380px, 100%);
-  padding: 28px 28px 24px;
+  position: relative;
+  width: 100%;
   border: 1px solid var(--line);
-  border-top: 2px solid var(--accent);
   border-radius: 8px;
   background: var(--surface);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--noc-shadow-card);
 }
-.loginCard h1 {
-  margin-bottom: 20px;
-  font-size: 18px;
-  font-weight: 600;
+.loginCardCorners {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
 }
-.loginCard .primary {
-  width: 100%;
-  margin-top: 6px;
-  padding: 9px;
+.loginCard::before,
+.loginCard::after,
+.loginCardCorners::before,
+.loginCardCorners::after {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+  border-color: var(--accent);
+  border-style: solid;
+  border-width: 0;
 }
-.loginCard .error {
-  margin-bottom: 10px;
+.loginCard::before {
+  top: -1px;
+  left: -1px;
+  border-top-width: 2px;
+  border-left-width: 2px;
+  border-top-left-radius: 8px;
+}
+.loginCard::after {
+  top: -1px;
+  right: -1px;
+  border-top-width: 2px;
+  border-right-width: 2px;
+  border-top-right-radius: 8px;
+}
+.loginCardCorners::before {
+  bottom: -1px;
+  left: -1px;
+  border-bottom-width: 2px;
+  border-left-width: 2px;
+  border-bottom-left-radius: 8px;
+}
+.loginCardCorners::after {
+  bottom: -1px;
+  right: -1px;
+  border-bottom-width: 2px;
+  border-right-width: 2px;
+  border-bottom-right-radius: 8px;
+}
+.loginCard.isShaking {
+  animation: login-card-shake 260ms ease-in-out;
+}
+.loginStatusBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--noc-divider);
+}
+.loginConnStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.loginConnStatus.is-secure {
+  color: var(--good-text);
+}
+.loginConnStatus.is-insecure {
+  color: var(--warn-text);
+}
+.loginConnDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+}
+.loginConnStatus.is-secure .loginConnDot {
+  background: var(--good);
+}
+.loginConnStatus.is-insecure .loginConnDot {
+  background: var(--warn);
+}
+.loginStatusBar .headerClock {
+  display: inline;
+  margin-right: 0;
+  font-size: 11px;
+  color: var(--noc-text-muted);
+}
+.loginForm {
+  padding: 24px;
+}
+.loginField {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+.loginField label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.loginCard input {
+  height: 38px;
+  padding: 7px 10px;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--noc-kpi-bg);
+}
+.loginCard input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+  outline: none;
+}
+.loginPasswordWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.loginPasswordWrap input {
+  padding-right: 40px;
+}
+.loginPasswordToggle {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  transition:
+    color 0.14s ease,
+    background-color 0.14s ease;
+}
+.loginPasswordToggle:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+.loginPasswordToggle svg {
+  width: 16px;
+  height: 16px;
+}
+.loginCodeInput {
+  font-family: var(--mono);
+  font-size: 16px;
+  letter-spacing: 0.3em;
+  text-align: center;
+  padding-left: calc(10px + 0.3em);
+  font-variant-numeric: tabular-nums slashed-zero;
+}
+.loginCodeInput::placeholder {
+  color: var(--noc-text-dim);
+  opacity: 0.7;
+  letter-spacing: 0.3em;
+}
+.loginError {
+  margin: 0 0 16px;
+  padding: 9px 12px;
+  border-left: 3px solid var(--bad);
+  border-radius: 0 4px 4px 0;
+  background: var(--bad-bg);
+  color: var(--bad-text);
   font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="dark"] .loginError {
+  background: color-mix(in srgb, var(--bad) 7%, transparent);
+}
+.loginSubmit {
+  width: 100%;
+  height: 40px;
+  margin-top: 2px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.loginSpinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: mui-refresh-spin 0.75s linear infinite;
+}
+.loginFooter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 18px;
+  font-size: 11px;
+  color: var(--noc-text-muted);
+  animation: login-fade-up 240ms ease-out 60ms both;
+}
+.loginFooterHost {
+  font-size: 11px;
+  color: var(--noc-text-muted);
+}
+.loginFooterSep {
+  color: var(--noc-text-muted);
+}
+.loginThemeBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--noc-text-muted);
+  font-size: 11px;
+  line-height: 1.2;
+  transition:
+    color 0.14s ease,
+    background-color 0.14s ease;
+}
+.loginThemeBtn:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+.loginThemeBtn svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+@keyframes login-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes login-card-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-6px);
+  }
+  40% {
+    transform: translateX(5px);
+  }
+  60% {
+    transform: translateX(-3px);
+  }
+  80% {
+    transform: translateX(2px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loginBrand,
+  .loginCardWrap,
+  .loginFooter,
+  .loginCard.isShaking,
+  .loginSpinner {
+    animation: none;
+  }
 }
 
 @media (max-width: 760px) {
@@ -717,6 +1039,38 @@ td > button.dangerText {
   .headerBreadcrumb,
   .headerClock {
     display: none;
+  }
+  .loginShell {
+    padding: 10vh 16px 24px;
+  }
+  .loginBrand {
+    margin-bottom: 18px;
+  }
+  .loginBrandMark {
+    width: 32px;
+    height: 32px;
+    margin-bottom: 12px;
+    border-radius: 6px;
+  }
+  .loginBrandMark svg {
+    width: 19px;
+    height: 19px;
+  }
+  .loginStatusBar {
+    padding: 10px 20px;
+  }
+  .loginStatusBar .headerClock {
+    display: inline;
+  }
+  .loginForm {
+    padding: 20px;
+  }
+  .loginCard input {
+    height: 40px;
+    font-size: 16px;
+  }
+  .loginThemeBtn {
+    min-height: 32px;
   }
   .mainBody {
     padding: 14px 14px 48px;

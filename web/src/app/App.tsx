@@ -1,6 +1,7 @@
 import { type CSSProperties, lazy, Suspense, useEffect, useRef, useState } from "react";
 import { mutation } from "../api";
 import AgentDownloads from "../components/AgentDownloads";
+import { BrandMark } from "../components/BrandMark";
 import { HeaderClock } from "../components/HeaderClock";
 import HelpPage from "../components/HelpPage";
 import OfflineManager from "../components/OfflineManager";
@@ -112,40 +113,153 @@ function Toasts({ app }: { app: AppState }) {
 
 function Login({ app }: { app: AppState }) {
   const { error } = useFeedback();
-  const [password, setPassword] = useState(""), [code, setCode] = useState(""), [busy, setBusy] = useState(false);
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [shaking, setShaking] = useState(false);
+  const [errorSeq, setErrorSeq] = useState(0);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const isHttps = typeof window !== "undefined" && window.location.protocol === "https:";
+  const host = typeof window !== "undefined" ? window.location.host : "";
+
+  useEffect(() => {
+    if (errorSeq === 0) return;
+    passwordRef.current?.focus();
+  }, [errorSeq]);
+
   return (
     <div className="loginShell">
-      <div className="loginCard">
-        <h1>MUI 节点管理面板</h1>
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (busy) return;
-            setBusy(true);
-            clearFeedback();
-            try {
-              const result = await mutation<{ totpEnabled: boolean }>("/api/login", "POST", { password, code });
-              app.setTotpEnabled(result.totpEnabled);
-              app.setAuthed(true);
-              await app.refresh();
-            } catch (err) {
-              setError((err as Error).message);
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          <label>
-            管理员密码
-            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoFocus />
-          </label>
-          <label>
-            动态验证码（未启用请留空）
-            <input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" maxLength={6} />
-          </label>
-          {error && <div className="error">{error}</div>}
-          <button className="primary" type="submit" disabled={busy}>{busy ? "登录中…" : "登录"}</button>
-        </form>
+      <div className="loginStage">
+        <div className="loginBrand">
+          <span className="brandMark loginBrandMark" aria-hidden="true">
+            <BrandMark size={24} />
+          </span>
+          <h1 className="loginTitle">MUI 节点管理面板</h1>
+          <p className="loginSubtitle">NODE CONTROL CONSOLE</p>
+        </div>
+
+        <div className="loginCardWrap">
+          <div
+            className={"loginCard" + (shaking ? " isShaking" : "")}
+            onAnimationEnd={(e) => {
+              if (e.target === e.currentTarget) setShaking(false);
+            }}
+          >
+            <span className="loginCardCorners" aria-hidden="true" />
+            <div className="loginStatusBar">
+              <span className={"loginConnStatus " + (isHttps ? "is-secure" : "is-insecure")}>
+                <span className="loginConnDot" aria-hidden="true" />
+                <span>{isHttps ? "安全连接" : "未加密连接"}</span>
+              </span>
+              <HeaderClock />
+            </div>
+
+            <form
+              className="loginForm"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (busy) return;
+                setBusy(true);
+                setShaking(false);
+                clearFeedback();
+                try {
+                  const result = await mutation<{ totpEnabled: boolean }>("/api/login", "POST", { password, code });
+                  app.setTotpEnabled(result.totpEnabled);
+                  app.setAuthed(true);
+                  await app.refresh();
+                } catch (err) {
+                  setError((err as Error).message);
+                  setShaking(true);
+                  setErrorSeq((n) => n + 1);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <div className="loginField">
+                <label htmlFor="login-password">管理员密码</label>
+                <div className="loginPasswordWrap">
+                  <input
+                    ref={passwordRef}
+                    id="login-password"
+                    name="password"
+                    type={showPassword ? "text" : "password"}
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    className="loginPasswordToggle"
+                    aria-label={showPassword ? "隐藏密码" : "显示密码"}
+                    aria-pressed={showPassword}
+                    onClick={() => setShowPassword((v) => !v)}
+                  >
+                    <Icon name={showPassword ? "eye-off" : "eye"} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="loginField">
+                <label htmlFor="login-code">动态验证码（未启用请留空）</label>
+                <input
+                  id="login-code"
+                  className="loginCodeInput"
+                  name="code"
+                  type="text"
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  maxLength={6}
+                  placeholder="······"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData("text");
+                    if (!pasted) return;
+                    e.preventDefault();
+                    const el = e.currentTarget;
+                    const start = el.selectionStart ?? code.length;
+                    const end = el.selectionEnd ?? code.length;
+                    const next = (code.slice(0, start) + pasted + code.slice(end)).replace(/\D/g, "").slice(0, 6);
+                    setCode(next);
+                  }}
+                />
+              </div>
+
+              {error && <div className="loginError" role="alert">{error}</div>}
+
+              <button className="primary loginSubmit" type="submit" disabled={busy}>
+                {busy ? (
+                  <>
+                    <span className="loginSpinner" aria-hidden="true" />
+                    <span>验证中…</span>
+                  </>
+                ) : (
+                  "登录"
+                )}
+              </button>
+            </form>
+          </div>
+        </div>
+
+        <footer className="loginFooter">
+          <span className="mono loginFooterHost">{host}</span>
+          <span className="loginFooterSep" aria-hidden="true">·</span>
+          <button
+            type="button"
+            className="loginThemeBtn"
+            onClick={() => app.setTheme(app.theme === "dark" ? "light" : "dark")}
+            aria-label={app.theme === "dark" ? "切换浅色模式" : "切换深色模式"}
+            title={app.theme === "dark" ? "切换浅色模式" : "切换深色模式"}
+          >
+            <Icon name={app.theme === "dark" ? "sun" : "moon"} />
+            <span>{app.theme === "dark" ? "浅色模式" : "深色模式"}</span>
+          </button>
+        </footer>
       </div>
     </div>
   );
@@ -199,12 +313,7 @@ export default function App() {
       >
         <div className="brand">
           <span className="brandMark" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="6" cy="6" r="2.5" />
-              <circle cx="18" cy="6" r="2.5" />
-              <circle cx="12" cy="18" r="2.5" />
-              <path d="M8.5 6h7M7.2 8.2l3.6 7.6M16.8 8.2l-3.6 7.6" />
-            </svg>
+            <BrandMark />
           </span>
           <span>MUI 节点管理面板</span>
         </div>
