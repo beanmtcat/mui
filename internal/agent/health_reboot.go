@@ -584,6 +584,9 @@ func collectRebootSSHAccessFacts(
 	recordErr func(string, error),
 ) {
 	sshdPorts := parseSSHDPorts(sshdGlobalOut)
+	if len(sshdPorts) > 0 {
+		r.SSHDPorts = sshdPorts
+	}
 
 	// 7. Boot auto-start
 	var activeSocketUnit string
@@ -604,6 +607,7 @@ func collectRebootSSHAccessFacts(
 			if activeSocketUnit != "" {
 				r.SSHSocketActivated = true
 				r.SSHSocketPorts = collectSystemdSocketPorts(ctx, env, systemctlBin, activeSocketUnit)
+				r.SSHSocketGenerated = hasSSHDSocketGenerator(env, activeSocketUnit)
 			}
 		} else {
 			recordErr("ssh_units", err)
@@ -645,6 +649,13 @@ func collectRebootSSHAccessFacts(
 
 	// 9. Boot SSH listening ports
 	switch {
+	case r.SSHSocketActivated && r.SSHSocketGenerated && len(sshdPorts) > 0:
+		// Under sshd-socket-generator (e.g. Ubuntu 24.04), reboot regenerates
+		// ssh.socket ListenStream from sshd_config (sshd -T).
+		r.SSHPorts = sshdPorts
+		if len(r.SSHSocketPorts) > 0 && !slices.Equal(sshdPorts, r.SSHSocketPorts) {
+			r.SSHPortMismatch = true
+		}
 	case r.SSHSocketActivated && len(r.SSHSocketPorts) > 0:
 		r.SSHPorts = r.SSHSocketPorts
 	case len(sshdPorts) > 0:
@@ -652,6 +663,28 @@ func collectRebootSSHAccessFacts(
 	case facts.SSH != nil && facts.SSH.Installed && facts.Errors["ssh"] == "":
 		r.SSHPorts = []int{22}
 	}
+}
+
+func hasSSHDSocketGenerator(env healthEnv, unit string) bool {
+	dir := filepath.Join("/run/systemd/generator", unit+".d")
+	names, err := env.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		if n == "" || strings.HasPrefix(n, ".") {
+			continue
+		}
+		raw, rerr := env.ReadRegularFileLimit(filepath.Join(dir, n), 32*1024)
+		if rerr != nil {
+			continue
+		}
+		if strings.Contains(string(raw), "sshd-socket-generator") {
+			return true
+		}
+	}
+	return false
 }
 
 func parseSSHDPorts(sshdOut string) []int {

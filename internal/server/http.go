@@ -150,6 +150,8 @@ type App struct {
 	imageScanOnComplete     func(digest, platform string)
 	imageScanDockerHubCreds func() (user, pass string)
 
+	panelContainerID   string
+	panelHostServerID  string
 	panelHostIPMu      sync.Mutex
 	panelHostIPs       []netip.Addr
 	panelHostIPExpires time.Time
@@ -233,6 +235,8 @@ func NewApp(s *Store, publicURL string) (*App, error) {
 		imageScanTmpDir:        defaultImageScanTmp,
 		imageScanRunner:        newExecTrivyRunner(),
 		imageScanWake:          make(chan struct{}, 1),
+		panelContainerID:       detectSelfContainerID(nil, nil),
+		panelHostServerID:      strings.TrimSpace(os.Getenv("PANEL_HOST_SERVER_ID")),
 	}
 	app.imageScanOnComplete = app.reconcileImageScanWriteback
 	app.imageScanDockerHubCreds = app.loadDockerHubCredsForScan

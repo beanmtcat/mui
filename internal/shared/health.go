@@ -334,8 +334,11 @@ type HealthRebootReadinessFacts struct {
 	SSHDTestOK          bool              `json:"sshdTestOk,omitempty"`
 	SSHDTestErrors      []string          `json:"sshdTestErrors,omitempty"`
 	SSHPorts            []int             `json:"sshPorts,omitempty"`
+	SSHDPorts           []int             `json:"sshdPorts,omitempty"`
 	SSHSocketActivated  bool              `json:"sshSocketActivated,omitempty"`
+	SSHSocketGenerated  bool              `json:"sshSocketGenerated,omitempty"`
 	SSHSocketPorts      []int             `json:"sshSocketPorts,omitempty"`
+	SSHPortMismatch     bool              `json:"sshPortMismatch,omitempty"`
 
 	UFWBootChecked     bool   `json:"ufwBootChecked,omitempty"`
 	UFWBootEnabled     bool   `json:"ufwBootEnabled,omitempty"`

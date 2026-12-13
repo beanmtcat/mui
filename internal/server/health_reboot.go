@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +15,51 @@ import (
 
 	"mui/internal/shared"
 )
+
+var (
+	selfMountinfoContainerIDRe = regexp.MustCompile(`/(?:docker/)?containers/([0-9a-fA-F]{64})/`)
+	shortHexContainerIDRe      = regexp.MustCompile(`^[0-9a-fA-F]{12}$`)
+)
+
+// detectSelfContainerID reads the panel's own Docker container ID once at startup
+// (best-effort, strictly read-only, never errors). It prefers a 64-hex container
+// ID from /proc/self/mountinfo and falls back to os.Hostname() when it is an
+// exact 12-hex short container ID.
+func detectSelfContainerID(readMountinfo func() (string, error), getHostname func() (string, error)) string {
+	if readMountinfo == nil {
+		readMountinfo = func() (string, error) {
+			raw, err := os.ReadFile("/proc/self/mountinfo")
+			if err != nil {
+				return "", err
+			}
+			return string(raw), nil
+		}
+	}
+	if getHostname == nil {
+		getHostname = os.Hostname
+	}
+	if raw, err := readMountinfo(); err == nil && raw != "" {
+		if id := parseContainerIDFromMountinfo(raw); id != "" {
+			return id
+		}
+	}
+	if host, err := getHostname(); err == nil {
+		h := strings.TrimSpace(host)
+		if shortHexContainerIDRe.MatchString(h) {
+			return strings.ToLower(h)
+		}
+	}
+	return ""
+}
+
+func parseContainerIDFromMountinfo(content string) string {
+	for _, line := range strings.Split(content, "\n") {
+		if m := selfMountinfoContainerIDRe.FindStringSubmatch(line); m != nil {
+			return strings.ToLower(m[1])
+		}
+	}
+	return ""
+}
 
 const (
 	rebootBootFailFreeBytes = 30 << 20  // 30 MiB
@@ -131,11 +178,33 @@ func (a *App) refreshPanelHostIPsCache() {
 	a.panelHostIPMu.Unlock()
 }
 
-// isPanelHostServer reports whether server's public IPv4 or IPv6 matches any
-// cached IP resolved from PANEL_PUBLIC_URL. Never performs network I/O.
-func (a *App) isPanelHostServer(server shared.Server) bool {
+// isPanelHostServer reports whether server is the host running the panel itself.
+// Precedence:
+//  1. Explicit PANEL_HOST_SERVER_ID override when configured.
+//  2. Panel's own Docker container ID (full 64-hex or 12-hex prefix) appearing
+//     in the server's reported facts.Docker.Containers.
+//  3. Server's public IPv4/IPv6 matching cached DNS IPs for PANEL_PUBLIC_URL.
+//
+// Never performs network I/O.
+func (a *App) isPanelHostServer(server shared.Server, facts *shared.HealthFacts) bool {
 	if a == nil {
 		return false
+	}
+	if override := strings.TrimSpace(a.panelHostServerID); override != "" {
+		return strings.TrimSpace(server.ID) == override
+	}
+	if selfID := strings.ToLower(strings.TrimSpace(a.panelContainerID)); selfID != "" && facts != nil && facts.Docker != nil {
+		for _, c := range facts.Docker.Containers {
+			cid := strings.ToLower(strings.TrimSpace(c.ID))
+			if cid == "" {
+				continue
+			}
+			if cid == selfID ||
+				(len(selfID) >= 12 && strings.HasPrefix(cid, selfID)) ||
+				(len(cid) >= 12 && strings.HasPrefix(selfID, cid)) {
+				return true
+			}
+		}
 	}
 	a.panelHostIPMu.Lock()
 	ips := append([]netip.Addr(nil), a.panelHostIPs...)
@@ -191,6 +260,7 @@ func sanitizeRebootReadinessFacts(r *shared.HealthRebootReadinessFacts) {
 	r.SSHUnits = sanitizeUnitStates(r.SSHUnits, 8)
 	r.SSHDTestErrors = sanitizeHealthStringSlice(r.SSHDTestErrors, 3, 200)
 	r.SSHPorts = sanitizePortSlice(r.SSHPorts, 16)
+	r.SSHDPorts = sanitizePortSlice(r.SSHDPorts, 16)
 	r.SSHSocketPorts = sanitizePortSlice(r.SSHSocketPorts, 16)
 
 	r.UFWCurrentStatus = shared.SanitizeHealthField(r.UFWCurrentStatus, 32)
@@ -549,8 +619,10 @@ func evalRebootReadiness(facts shared.HealthFacts, ctx healthEvalContext) *share
 		detail := "sshd -t 校验通过"
 		if len(r.SSHPorts) > 0 {
 			src := "sshd -T"
-			if r.SSHSocketActivated && len(r.SSHSocketPorts) > 0 {
+			if r.SSHSocketActivated && !r.SSHSocketGenerated && len(r.SSHSocketPorts) > 0 {
 				src = "ssh.socket"
+			} else if r.SSHSocketActivated && r.SSHSocketGenerated {
+				src = "sshd -T / ssh.socket"
 			}
 			detail += fmt.Sprintf("；开机后监听端口：%s（来源：%s）", formatIntPorts(r.SSHPorts), src)
 		}
@@ -561,6 +633,19 @@ func evalRebootReadiness(facts shared.HealthFacts, ctx healthEvalContext) *share
 			detail += "：" + strings.Join(r.SSHDTestErrors, "；")
 		}
 		add("access.sshd_syntax", shared.RebootGroupAccess, shared.RebootItemFail, "sshd 配置语法", detail)
+	}
+
+	// 9b. sshd_config vs active ssh.socket port mismatch (when managed by sshd-socket-generator)
+	portMismatch := r.SSHPortMismatch ||
+		(r.SSHSocketGenerated && len(r.SSHDPorts) > 0 && len(r.SSHSocketPorts) > 0 && !slices.Equal(r.SSHDPorts, r.SSHSocketPorts))
+	if portMismatch {
+		bootPorts := r.SSHPorts
+		if len(bootPorts) == 0 {
+			bootPorts = r.SSHDPorts
+		}
+		add("access.ssh_port_mismatch", shared.RebootGroupAccess, shared.RebootItemWarn, "SSH 端口待生效变更",
+			fmt.Sprintf("sshd_config 端口（%s）与当前 ssh.socket 监听端口（%s）不一致，重启后将改为监听 %s",
+				formatIntPorts(bootPorts), formatIntPorts(r.SSHSocketPorts), formatIntPorts(bootPorts)))
 	}
 
 	// 9 & 10. Boot UFW rules for SSH ports

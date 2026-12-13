@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"strings"
 	"testing"
@@ -362,6 +363,21 @@ func TestEvalPatchRebootReadinessTable(t *testing.T) {
 			wantItemID:     "service.panel_host",
 			wantItemStatus: shared.RebootItemWarn,
 		},
+		{
+			name: "sshd-socket-generator port mismatch -> caution with exact message",
+			mutate: func(f *shared.HealthFacts, _ *healthEvalContext) {
+				f.Patches.Readiness.SSHSocketGenerated = true
+				f.Patches.Readiness.SSHDPorts = []int{2222}
+				f.Patches.Readiness.SSHPorts = []int{2222}
+				f.Patches.Readiness.SSHSocketPorts = []int{12580}
+				f.Patches.Readiness.SSHPortMismatch = true
+				f.Patches.Readiness.UFWAllowedSSHPorts = []int{2222}
+			},
+			wantVerdict:    shared.RebootVerdictCaution,
+			wantItemID:     "access.ssh_port_mismatch",
+			wantItemStatus: shared.RebootItemWarn,
+			wantRemSubstr:  "ss -ltnp | grep -E 'sshd|:2222'",
+		},
 	}
 
 	for _, tc := range cases {
@@ -439,21 +455,193 @@ func TestEvalPatchRebootMMCatHK6CompositeAndOverviewSummary(t *testing.T) {
 }
 
 func TestPanelHostServerDetectionAndSanitization(t *testing.T) {
-	app := &App{
-		PublicURL: "https://panel.example.org",
-		panelHostLookup: func(_ context.Context, host string) ([]netip.Addr, error) {
-			if host == "panel.example.org" {
-				return []netip.Addr{netip.MustParseAddr("216.236.63.249")}, nil
-			}
-			return nil, nil
-		},
+	const fullCID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const shortCID = "0123456789ab"
+	const otherCID = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+
+	t.Run("detectSelfContainerID parses cgroup v1, cgroup v2, hostname fallback, and mountinfo errors", func(t *testing.T) {
+		cgroupV1Mountinfo := strings.Join([]string{
+			"412 398 8:1 /docker/containers/" + fullCID + "/hosts /etc/hosts rw,relatime master:1 - ext4 /dev/vda1 rw",
+			"415 398 0:31 /docker/" + fullCID + " /sys/fs/cgroup/memory ro,nosuid,nodev,noexec,relatime - cgroup cgroup rw,memory",
+		}, "\n")
+		cgroupV2Mountinfo := strings.Join([]string{
+			"812 800 259:2 /var/lib/docker/containers/" + strings.ToUpper(fullCID) + "/resolv.conf /etc/resolv.conf rw,relatime - ext4 /dev/sda1 rw",
+			"813 800 0:27 / /sys/fs/cgroup ro,nosuid,nodev,noexec,relatime - cgroup2 cgroup2 rw",
+		}, "\n")
+		plainContainersMountinfo := "500 400 8:1 /containers/" + fullCID + "/hostname /etc/hostname rw,relatime - ext4 /dev/sda1 rw\n"
+
+		cases := []struct {
+			name      string
+			mountinfo string
+			mountErr  error
+			hostname  string
+			hostErr   error
+			want      string
+		}{
+			{
+				name:      "cgroup v1 mountinfo",
+				mountinfo: cgroupV1Mountinfo,
+				hostname:  "mui-service",
+				want:      fullCID,
+			},
+			{
+				name:      "cgroup v2 mountinfo uppercase normalized",
+				mountinfo: cgroupV2Mountinfo,
+				hostname:  "mui-service",
+				want:      fullCID,
+			},
+			{
+				name:      "containers path without docker prefix",
+				mountinfo: plainContainersMountinfo,
+				hostname:  "mui-service",
+				want:      fullCID,
+			},
+			{
+				name:     "mountinfo read error falls back to 12-hex hostname",
+				mountErr: errors.New("permission denied"),
+				hostname: strings.ToUpper(shortCID),
+				want:     shortCID,
+			},
+			{
+				name:      "mountinfo without match and non-hex hostname returns empty",
+				mountinfo: "22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+				hostname:  "prod-host-01",
+				want:      "",
+			},
+			{
+				name:     "both mountinfo and hostname error return empty without panicking",
+				mountErr: errors.New("not found"),
+				hostErr:  errors.New("hostname failed"),
+				want:     "",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := detectSelfContainerID(
+					func() (string, error) { return tc.mountinfo, tc.mountErr },
+					func() (string, error) { return tc.hostname, tc.hostErr },
+				)
+				if got != tc.want {
+					t.Fatalf("detectSelfContainerID()=%q, want %q", got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("isPanelHostServer table", func(t *testing.T) {
+		factsWithPanel := &shared.HealthFacts{
+			Docker: &shared.HealthDockerFacts{
+				DockerPresent: true,
+				Containers: []shared.HealthDockerContainer{
+					{ID: otherCID, Name: "postgres"},
+					{ID: fullCID, Name: "mui-service"},
+				},
+			},
+		}
+		factsOtherHost := &shared.HealthFacts{
+			Docker: &shared.HealthDockerFacts{
+				DockerPresent: true,
+				Containers: []shared.HealthDockerContainer{
+					{ID: otherCID, Name: "nginx"},
+				},
+			},
+		}
+
+		cases := []struct {
+			name        string
+			containerID string
+			overrideID  string
+			dnsIPs      []netip.Addr
+			server      shared.Server
+			facts       *shared.HealthFacts
+			want        bool
+		}{
+			{
+				name:        "full 64-hex container ID match behind Cloudflare DNS",
+				containerID: fullCID,
+				dnsIPs:      []netip.Addr{netip.MustParseAddr("104.21.90.137")},
+				server:      shared.Server{ID: "srv-hk6", IPv4: "216.236.63.249"},
+				facts:       factsWithPanel,
+				want:        true,
+			},
+			{
+				name:        "12-hex prefix match from hostname fallback",
+				containerID: shortCID,
+				dnsIPs:      []netip.Addr{netip.MustParseAddr("104.21.90.137")},
+				server:      shared.Server{ID: "srv-hk6", IPv4: "216.236.63.249"},
+				facts:       factsWithPanel,
+				want:        true,
+			},
+			{
+				name:   "DNS IP match when not in Docker",
+				dnsIPs: []netip.Addr{netip.MustParseAddr("216.236.63.249")},
+				server: shared.Server{ID: "srv-hk6", IPv4: "216.236.63.249"},
+				facts:  factsOtherHost,
+				want:   true,
+			},
+			{
+				name:        "neither container ID nor DNS matches",
+				containerID: fullCID,
+				dnsIPs:      []netip.Addr{netip.MustParseAddr("104.21.90.137")},
+				server:      shared.Server{ID: "srv-hk24", IPv4: "198.51.100.24"},
+				facts:       factsOtherHost,
+				want:        false,
+			},
+			{
+				name:       "PANEL_HOST_SERVER_ID override matches target",
+				overrideID: "srv-custom",
+				dnsIPs:     []netip.Addr{netip.MustParseAddr("104.21.90.137")},
+				server:     shared.Server{ID: "srv-custom", IPv4: "198.51.100.99"},
+				facts:      factsOtherHost,
+				want:       true,
+			},
+			{
+				name:        "PANEL_HOST_SERVER_ID override suppresses non-matching server even if container ID matches",
+				containerID: fullCID,
+				overrideID:  "srv-other",
+				dnsIPs:      []netip.Addr{netip.MustParseAddr("216.236.63.249")},
+				server:      shared.Server{ID: "srv-hk6", IPv4: "216.236.63.249"},
+				facts:       factsWithPanel,
+				want:        false,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				app := &App{
+					PublicURL:         "https://mui.misaka.nz",
+					panelContainerID:  tc.containerID,
+					panelHostServerID: tc.overrideID,
+					panelHostLookup: func(_ context.Context, _ string) ([]netip.Addr, error) {
+						return tc.dnsIPs, nil
+					},
+				}
+				app.refreshPanelHostIPsCache()
+				if got := app.isPanelHostServer(tc.server, tc.facts); got != tc.want {
+					t.Fatalf("isPanelHostServer()=%v, want %v", got, tc.want)
+				}
+			})
+		}
+	})
+
+	// Also verify exact warning detail text for sshd_config vs ssh.socket port mismatch.
+	now := time.Date(2026, 12, 13, 6, 0, 0, 0, time.UTC)
+	rMismatch := cleanRebootReadinessFacts(now)
+	rMismatch.SSHSocketGenerated = true
+	rMismatch.SSHDPorts = []int{2222}
+	rMismatch.SSHPorts = []int{2222}
+	rMismatch.SSHSocketPorts = []int{12580}
+	rMismatch.SSHPortMismatch = true
+	rMismatch.UFWAllowedSSHPorts = nil
+	rMismatch.UFWMissingSSHPorts = []int{2222}
+	mismatchRes := evalPatchReboot(makePendingRebootFacts(now, rMismatch), healthEvalContext{Now: now})
+	if mismatchRes.RebootReadiness.Verdict != shared.RebootVerdictBlocked {
+		t.Fatalf("expected blocked when UFW misses new sshd_config port 2222, got %+v", mismatchRes.RebootReadiness)
 	}
-	app.refreshPanelHostIPsCache()
-	if !app.isPanelHostServer(shared.Server{IPv4: "216.236.63.249"}) {
-		t.Fatalf("expected matching public IPv4 to be detected as panel host")
-	}
-	if app.isPanelHostServer(shared.Server{IPv4: "198.51.100.20"}) {
-		t.Fatalf("unexpected panel host match for different IP")
+	it, ok := findReadinessItem(mismatchRes.RebootReadiness, "access.ssh_port_mismatch")
+	wantMsg := "sshd_config 端口（2222）与当前 ssh.socket 监听端口（12580）不一致，重启后将改为监听 2222"
+	if !ok || it.Status != shared.RebootItemWarn || it.Detail != wantMsg {
+		t.Fatalf("unexpected mismatch item: ok=%v item=%+v", ok, it)
 	}
 
 	// Sanitize untrusted ANSI escapes and oversize slices.

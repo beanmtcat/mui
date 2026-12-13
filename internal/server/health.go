@@ -769,7 +769,7 @@ func (a *App) buildServerHealthReport(server shared.Server) (shared.ServerHealth
 	// reports never keep showing unsafe dist-upgrade commands before the next scan.
 	if rep != nil {
 		a.refreshPanelHostIPsCache()
-		isPanelHost := a.isPanelHostServer(server)
+		isPanelHost := a.isPanelHostServer(server, &rep.Facts)
 		for i := range checks {
 			switch checks[i].ID {
 			case "acct.new_login_user":
@@ -806,7 +806,7 @@ func (a *App) buildServerHealthReport(server shared.Server) (shared.ServerHealth
 				}
 			case "patch.reboot":
 				if checks[i].Status == shared.HealthStatusFail {
-					if checks[i].RebootReadiness == nil {
+					if checks[i].RebootReadiness == nil || (rep.Facts.Patches != nil && hasAnyReadinessSignal(rep.Facts.Patches.Readiness)) {
 						checks[i].RebootReadiness = evalRebootReadiness(rep.Facts, healthEvalContext{
 							Server:      server,
 							Now:         now,
@@ -1052,7 +1052,7 @@ func (a *App) evaluateAndSaveHealth(opts healthEvalSaveOpts) ([]shared.HealthChe
 		ImageScans:                imageScans,
 		ImageScanPendingOnExpired: opts.AllowInitBaselines,
 		MissingScanIsPending:      opts.MissingScanIsPending,
-		IsPanelHost:               a.isPanelHostServer(server),
+		IsPanelHost:               a.isPanelHostServer(server, &opts.Facts),
 	}
 	results, currentLoginUsers, currentSSHKeys := evaluateHealthChecks(opts.Facts, evalCtx)
 

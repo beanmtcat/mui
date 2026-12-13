@@ -35,6 +35,7 @@ services:
       MUI_STATUS_URL: ${MUI_STATUS_URL:-}
       MUI_TRIVY_URL: ${MUI_TRIVY_URL:-}
       MUI_TRIVY_TOKEN: ${MUI_TRIVY_TOKEN:-}
+      PANEL_HOST_SERVER_ID: ${PANEL_HOST_SERVER_ID:-}
     # Allow Linux containers to reach a PostgreSQL instance on the host.
     extra_hosts:
       - "host.docker.internal:host-gateway"
