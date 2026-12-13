@@ -189,6 +189,10 @@
   opacity: 0.88;
 }
 
+:root:not([data-theme="dark"]) .monitorPage .monTrafficRate small {
+  opacity: 1;
+}
+
 .monitorPage .monTrafficFoot {
   display: flex;
   align-items: baseline;

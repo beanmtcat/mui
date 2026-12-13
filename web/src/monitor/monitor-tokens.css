@@ -80,6 +80,7 @@
 }
 
 :root:not([data-theme="dark"]) .monitorPage {
+  --mon-text-tertiary: var(--noc-text-muted);
   --mon-speed-idle: var(--good-text);
   --mon-speed-low: var(--accent-text);
   --mon-speed-high: var(--warn-text);

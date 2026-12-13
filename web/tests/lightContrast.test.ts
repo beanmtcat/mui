@@ -10,6 +10,7 @@ const baseCssPath = path.join(repoRoot, "web/src/styles/base.css");
 const nocTokensPath = path.join(repoRoot, "web/src/styles/noc-tokens.css");
 
 type RGB = [number, number, number];
+type RGBA = [number, number, number, number];
 
 function stripComments(css: string): string {
   return css.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -32,11 +33,25 @@ function extractBlockVars(css: string, selector: string): Record<string, string>
   return vars;
 }
 
-function parseHex(hex: string): RGB {
-  const m = hex.trim().match(/^#([0-9a-f]{6})$/i);
-  assert.ok(m, `expected 6-digit hex color, got: ${hex}`);
-  const n = parseInt(m[1], 16);
-  return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+function parseColor(raw: string): RGBA {
+  const s = raw.trim();
+  const hex = s.match(/^#([0-9a-f]{6})$/i);
+  if (hex) {
+    const n = parseInt(hex[1], 16);
+    return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff, 1];
+  }
+  const rgba = s.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/i);
+  assert.ok(rgba, `expected hex or rgb(a) color, got: ${raw}`);
+  return [
+    parseFloat(rgba[1]),
+    parseFloat(rgba[2]),
+    parseFloat(rgba[3]),
+    rgba[4] !== undefined ? parseFloat(rgba[4]) : 1,
+  ];
+}
+
+function compositeOver(overlay: RGBA, base: RGB): RGB {
+  return mixSrgb([overlay[0], overlay[1], overlay[2]], overlay[3], base);
 }
 
 // Simulates CSS `color-mix(in srgb, overlay pct, transparent)` composited over `base`
@@ -76,8 +91,14 @@ test("light-theme text color tokens meet WCAG AA contrast (>= 4.5:1)", () => {
   assert.equal(darkVars["--warn-text"], "var(--warn)");
   assert.equal(darkVars["--bad-text"], "var(--bad)");
 
+  const parseHex = (v: string): RGB => {
+    const [r, g, b] = parseColor(v);
+    return [r, g, b];
+  };
   const pageBg = parseHex(nocLight["--noc-page-bg"]); // #dde3eb
   const surfaceBg = parseHex(nocLight["--noc-surface"]); // #f2f5f8
+  const surfaceSubtleOverSurface = compositeOver(parseColor(nocLight["--noc-surface-subtle"]), surfaceBg);
+  const nocTextMuted = parseHex(nocLight["--noc-text-muted"]); // #505c6e
   const nocAccent = parseHex(nocLight["--noc-accent"]); // #0284c7
   const nocOk = parseHex(nocLight["--noc-ok"]); // #059669
   const nocWarn = parseHex(nocLight["--noc-warn"]); // #d97706
@@ -113,6 +134,16 @@ test("light-theme text color tokens meet WCAG AA contrast (>= 4.5:1)", () => {
       name: "--bad-text on #f2f5f8 + 12% #dc2626 (bad badge)",
       fg: badText,
       bg: mixSrgb(nocError, 0.12, surfaceBg),
+    },
+    {
+      name: "--noc-text-muted on #f2f5f8 overlaid with --noc-surface-subtle (monitor recessed text)",
+      fg: nocTextMuted,
+      bg: surfaceSubtleOverSurface,
+    },
+    {
+      name: "--good-text on --surface #f2f5f8 (route latency label)",
+      fg: goodText,
+      bg: surfaceBg,
     },
   ];
 

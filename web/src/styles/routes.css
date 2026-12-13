@@ -62,9 +62,11 @@
 }
 .tone-good {
   --tone: var(--good);
+  --tone-text: var(--good-text);
 }
 .tone-bad {
   --tone: var(--bad);
+  --tone-text: var(--bad-text);
 }
 .tone-pending {
   --tone: var(--line-strong);
@@ -142,7 +144,7 @@
   border-radius: 4px;
   background: var(--surface);
   box-shadow: 0 0 0 1px var(--line);
-  color: var(--tone);
+  color: var(--tone-text, var(--tone));
   font-family: var(--mono);
   font-size: 11px;
   line-height: 16px;
@@ -436,7 +438,7 @@
   border-radius: 4px;
   background: var(--surface);
   box-shadow: 0 0 0 1px var(--line);
-  color: var(--tone);
+  color: var(--tone-text, var(--tone));
   font-family: var(--mono);
   font-size: 11px;
   line-height: 16px;
@@ -579,7 +581,7 @@
 
 button.relayEdgeButton {
   border: 0;
-  color: var(--tone);
+  color: var(--tone-text, var(--tone));
   text-align: left;
   max-width: 120px;
   overflow: hidden;
