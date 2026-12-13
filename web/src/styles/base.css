@@ -12,7 +12,7 @@
   --accent-hover: color-mix(in srgb, var(--noc-accent) 85%, var(--noc-text-primary));
   --accent-soft: color-mix(in srgb, var(--noc-accent) 12%, transparent);
   --accent-border: color-mix(in srgb, var(--noc-accent) 35%, transparent);
-  --primary-ink: var(--noc-accent);
+  --primary-ink: var(--accent-text);
   --panel-hover-border: color-mix(in srgb, var(--noc-accent) 24%, var(--noc-border));
   --good: var(--noc-ok);
   --good-bg: color-mix(in srgb, var(--noc-ok) 12%, transparent);
@@ -50,8 +50,18 @@
   background: var(--bg);
   font-synthesis: none;
 }
+:root:not([data-theme="dark"]) {
+  --accent-text: #075985;
+  --good-text: #065f46;
+  --warn-text: #92400e;
+  --bad-text: #b91c1c;
+}
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --accent-text: var(--accent);
+  --good-text: var(--good);
+  --warn-text: var(--warn);
+  --bad-text: var(--bad);
   --accent-hover: color-mix(in srgb, var(--noc-accent) 85%, #ffffff);
   --primary-ink: #7dd3fc;
   --panel-hover-border: color-mix(in srgb, var(--noc-accent) 24%, transparent);
@@ -177,7 +187,7 @@ pre {
   background: var(--surface-hover);
 }
 .sidebar nav button.active {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
   background: color-mix(in srgb, var(--noc-accent) 8%, transparent);
   box-shadow: inset 2px 0 0 var(--accent);
@@ -228,7 +238,7 @@ pre {
   line-height: 1.3;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--noc-text-dim);
+  color: var(--noc-text-muted);
 }
 :root[data-theme="dark"] .navTitle {
   color: #5f7d9e;
@@ -354,7 +364,7 @@ header.hudHeader h1 {
   white-space: nowrap;
 }
 .headerActions .iconButton[aria-pressed="true"] {
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--accent-soft);
   border-color: var(--accent-border);
 }
@@ -414,7 +424,7 @@ h2 {
 .ghost:hover:not(:disabled),
 .commandBox button:not(.primary):hover:not(:disabled) {
   border-color: var(--line-strong);
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--surface-hover);
 }
 .filters select:hover:not(:disabled) {
@@ -440,7 +450,7 @@ h2 {
 }
 .iconButton:hover:not(:disabled) {
   border-color: var(--line-strong);
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--surface-hover);
 }
 .menuButton {
@@ -465,7 +475,7 @@ td > button {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 500;
 }
 .textButton:hover,
@@ -513,7 +523,7 @@ td > button:hover {
 .dangerText,
 .actions button.dangerText,
 td > button.dangerText {
-  color: var(--bad);
+  color: var(--bad-text);
 }
 .closeButton {
   width: 28px;
@@ -566,7 +576,7 @@ td > button.dangerText {
   color: var(--muted);
 }
 .error {
-  color: var(--bad);
+  color: var(--bad-text);
 }
 .toasts {
   position: fixed;

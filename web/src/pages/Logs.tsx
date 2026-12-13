@@ -118,7 +118,7 @@ export function Operations() {
                       <td>
                         <Status value={o.status} />
                       </td>
-                      <td className="errorCell">{o.error || "—"}</td>
+                      <td className={o.error ? "errorCell" : "errorCell isEmpty"}>{o.error || "—"}</td>
                       <td>
                         {o.status === "failed" && (
                           <button

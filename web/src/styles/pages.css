@@ -38,10 +38,13 @@
   font-weight: 500;
   letter-spacing: 0.08em;
   line-height: 1.2;
-  color: var(--noc-text-dim);
+  color: var(--noc-text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+:root[data-theme="dark"] .dashKpiLabel {
+  color: var(--noc-text-dim);
 }
 .dashKpiValue {
   display: block;
@@ -96,6 +99,9 @@
   font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.08em;
+  color: var(--noc-text-muted);
+}
+:root[data-theme="dark"] .statCard span {
   color: var(--noc-text-dim);
 }
 .statCard strong {
@@ -212,7 +218,7 @@
   border: 1px solid var(--accent-border);
   border-radius: 4px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-family: var(--mono);
   font-size: 11.5px;
   font-weight: 500;
@@ -248,7 +254,7 @@ td.rank {
 .rankBadge.top {
   background: var(--accent-soft);
   border: 1px solid var(--accent-border);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .rankBar {
   height: 3px;
@@ -300,7 +306,7 @@ th.num {
 }
 .onboardingSteps li.done > div::before {
   content: "✓";
-  color: var(--good);
+  color: var(--good-text);
 }
 .onboardingSteps li.done strong {
   font-weight: 400;
@@ -359,7 +365,7 @@ th.num {
 }
 .dashSegTabs button.active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
   box-shadow: none;
 }
@@ -564,7 +570,7 @@ th.num {
   color: var(--text);
 }
 .settingsTabs button.active {
-  color: var(--accent);
+  color: var(--accent-text);
   border-bottom-color: var(--accent);
 }
 .panelTabBar {
@@ -600,7 +606,7 @@ th.num {
 }
 .panelTabs button.active .panelTabCount {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 @media (max-width: 640px) {
   .panelTabBar {
@@ -695,7 +701,7 @@ form.totpBox {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 12px;
   cursor: pointer;
 }
@@ -793,7 +799,7 @@ form.totpBox {
   gap: 8px;
 }
 .statusBgActions button.dangerText {
-  color: var(--bad);
+  color: var(--bad-text);
 }
 .statusBgHint {
   margin: 0;
@@ -880,7 +886,7 @@ form.totpBox {
   white-space: nowrap;
 }
 .serverOrderStatus.is-saved {
-  color: var(--good);
+  color: var(--good-text);
   font-weight: 500;
 }
 .serverOrderResetBtn {
@@ -909,7 +915,7 @@ form.totpBox {
 }
 .serverOrderScopeBar button.active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   box-shadow: none;
 }
 .serverOrderEmpty {
@@ -1152,7 +1158,7 @@ form.totpBox {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .helpCode pre {
   margin: 0;
@@ -1166,7 +1172,7 @@ form.totpBox {
   padding: 0 0 16px;
 }
 .helpItemActions button.dangerText {
-  color: var(--bad);
+  color: var(--bad-text);
 }
 .helpPreview {
   border: 1px solid var(--line);

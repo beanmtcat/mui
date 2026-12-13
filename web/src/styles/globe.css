@@ -61,7 +61,7 @@
 }
 .globeMode button.active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 .globeZoom {
@@ -305,7 +305,7 @@
   padding: 0;
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--accent-text);
   text-align: left;
 }
 .globeSelectionPeers {
@@ -410,7 +410,7 @@
 }
 .globeUnplaced {
   margin-left: auto;
-  color: var(--warn);
+  color: var(--warn-text);
   font-size: 11px;
   white-space: nowrap;
 }

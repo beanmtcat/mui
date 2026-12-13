@@ -42,10 +42,10 @@
   --mon-status-online: var(--noc-ok);
   --mon-status-offline: var(--noc-offline);
 
-  --mon-ink-success: var(--noc-ok);
-  --mon-ink-warning: var(--noc-warn);
-  --mon-ink-error: var(--noc-error);
-  --mon-ink-info: var(--noc-accent);
+  --mon-ink-success: var(--good-text);
+  --mon-ink-warning: var(--warn-text);
+  --mon-ink-error: var(--bad-text);
+  --mon-ink-info: var(--accent-text);
 
   --mon-latency-excellent: var(--noc-accent);
   --mon-latency-good: var(--noc-accent);
@@ -54,7 +54,7 @@
   --mon-latency-critical: var(--noc-error);
 
   --mon-accent-500: var(--noc-accent);
-  --mon-accent-strong: var(--noc-accent);
+  --mon-accent-strong: var(--accent-text);
 
   --mon-speed-idle: var(--noc-down);
   --mon-speed-low: var(--noc-accent);
@@ -65,18 +65,25 @@
   --mon-traffic-down: var(--noc-down);
 
   --mon-tag-red-bg: color-mix(in srgb, var(--noc-error) 12%, transparent);
-  --mon-tag-red-fg: var(--noc-error);
+  --mon-tag-red-fg: var(--bad-text);
   --mon-tag-amber-bg: color-mix(in srgb, var(--noc-warn) 12%, transparent);
-  --mon-tag-amber-fg: var(--noc-warn);
+  --mon-tag-amber-fg: var(--warn-text);
   --mon-tag-green-bg: color-mix(in srgb, var(--noc-ok) 12%, transparent);
-  --mon-tag-green-fg: var(--noc-ok);
+  --mon-tag-green-fg: var(--good-text);
   --mon-tag-blue-bg: color-mix(in srgb, var(--noc-accent) 12%, transparent);
-  --mon-tag-blue-fg: var(--noc-accent);
+  --mon-tag-blue-fg: var(--accent-text);
   --mon-tag-gray-bg: var(--noc-surface-subtle);
   --mon-tag-gray-fg: var(--noc-text-secondary);
 
   --mon-ring: color-mix(in srgb, var(--noc-accent) 32%, transparent);
   --mon-font-numeric: var(--noc-font-mono);
+}
+
+:root:not([data-theme="dark"]) .monitorPage {
+  --mon-speed-idle: var(--good-text);
+  --mon-speed-low: var(--accent-text);
+  --mon-speed-high: var(--warn-text);
+  --mon-speed-max: var(--bad-text);
 }
 
 .monitorPage .monTabular {

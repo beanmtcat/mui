@@ -52,13 +52,13 @@
   gap: 2px 12px;
 }
 .routeTally .good {
-  color: var(--good);
+  color: var(--good-text);
 }
 .routeTally .bad {
-  color: var(--bad);
+  color: var(--bad-text);
 }
 .routeTally .warn {
-  color: var(--warn);
+  color: var(--warn-text);
 }
 .tone-good {
   --tone: var(--good);
@@ -297,7 +297,7 @@
 .routeRowError {
   grid-column: 1 / -1;
   margin-top: 8px;
-  color: var(--bad);
+  color: var(--bad-text);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -401,7 +401,7 @@
   text-align: center;
 }
 .routeStopMissing {
-  color: var(--bad);
+  color: var(--bad-text);
   font-size: 12px;
   text-align: center;
 }
@@ -607,5 +607,5 @@ button.relayEdgePending {
   color: var(--muted);
 }
 .relayEdgeFlapping {
-  color: var(--warn);
+  color: var(--warn-text);
 }

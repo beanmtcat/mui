@@ -247,6 +247,10 @@
   background: var(--mon-status-online);
 }
 
+.monitorPage .monStatusPill[data-online="false"] .monStatusDot {
+  background: var(--mon-status-error);
+}
+
 /* Host Info, Public Note & Empty/Upgrade Notices */
 .monitorPage .monitorHostMeta {
   padding: 5px 8px;
