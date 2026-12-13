@@ -105,11 +105,12 @@
 .serverTraffic {
   white-space: nowrap;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums slashed-zero;
 }
 .serverListTable td.serverTraffic small {
   max-width: none;
+  font-size: 11px;
 }
 .serverNameLine .pill {
   padding: 0 6px;
