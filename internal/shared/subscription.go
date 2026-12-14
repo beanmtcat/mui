@@ -140,8 +140,9 @@ func RenderSubscription(format string, items []SubscriptionItem) ([]byte, []stri
 					excluded = append(excluded, n.Name+": Surge 不支持该 SS 加密方式")
 					continue
 				}
-				lines = append(lines, fmt.Sprintf("%s = ss, %s, %d, encrypt-method=%s, password=%s", n.Name, address, n.Port, n.Method, item.Password))
+				lines = append(lines, fmt.Sprintf("%s = ss, %s, %d, encrypt-method=%s, password=%s, udp-relay=true", n.Name, address, n.Port, n.Method, item.Password))
 			case "socks5":
+				// 节点监听与链路转发都只开了 TCP（未放行或转发 SOCKS5 UDP ASSOCIATE 端口），不加 udp-relay=true。
 				lines = append(lines, fmt.Sprintf("%s = socks5, %s, %d, username=%s, password=%s", n.Name, address, n.Port, item.Username, item.Password))
 			case "anytls":
 				if n.TLSName == "" || strings.ContainsAny(n.TLSName, ",\r\n \t") {
@@ -150,6 +151,7 @@ func RenderSubscription(format string, items []SubscriptionItem) ([]byte, []stri
 				}
 				// A chain connects to its entry address but verifies the landing
 				// node's TLS identity. Keep SNI explicit and certificate checks on.
+				// Surge supports AnyTLS UDP over TCP automatically without udp-relay.
 				lines = append(lines, fmt.Sprintf("%s = anytls, %s, %d, password=%s, sni=%s", n.Name, address, n.Port, item.Password, n.TLSName))
 			case "snell":
 				// A per-user Snell key is a sing-box extension Surge cannot send.
@@ -157,6 +159,7 @@ func RenderSubscription(format string, items []SubscriptionItem) ([]byte, []stri
 					excluded = append(excluded, n.Name+": Surge 订阅中的 Snell 节点需启用 ShadowTLS，且服务器 Agent 需为新版")
 					continue
 				}
+				// Surge enables Snell v3–v6 UDP relay over TCP automatically without udp-relay.
 				line := fmt.Sprintf("%s = snell, %s, %d, psk=%s, version=%d", n.Name, address, n.Port, item.Password, SnellVersion(n))
 				if SnellVersion(n) == 5 && n.Obfs == "http" {
 					line += ", obfs=http"

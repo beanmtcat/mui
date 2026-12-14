@@ -21,6 +21,9 @@ func TestSurgeAnyTLSAddressAndSNI(t *testing.T) {
 			if strings.Contains(string(raw), "skip-cert-verify") {
 				t.Fatal("certificate verification must remain enabled")
 			}
+			if strings.Contains(string(raw), "udp-relay") {
+				t.Fatal("AnyTLS handles UDP over TCP automatically in Surge and must not emit udp-relay")
+			}
 		})
 	}
 	for _, sni := range []string{"", "example.com,skip-cert-verify=true", "example.com\n[Rule]"} {

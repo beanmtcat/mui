@@ -106,3 +106,80 @@ func TestSnellShadowTLSSubscriptions(t *testing.T) {
 		t.Fatalf("invalid outbound chain: %s", raw)
 	}
 }
+
+func TestSurgeUDPRelayByProtocol(t *testing.T) {
+	cases := []struct {
+		name string
+		item SubscriptionItem
+		want string
+	}{
+		{
+			name: "ss_direct_aead",
+			item: SubscriptionItem{
+				Node:     Node{ID: "ss1", Name: "香港 SS", Protocol: "ss", Method: "aes-256-gcm", Port: 50001, Enabled: true, Status: "active"},
+				Server:   Server{IPv4: "203.0.113.10"},
+				Password: "ss-password",
+			},
+			want: "香港 SS = ss, 203.0.113.10, 50001, encrypt-method=aes-256-gcm, password=ss-password, udp-relay=true",
+		},
+		{
+			name: "ss_route_2022",
+			item: SubscriptionItem{
+				Node:     Node{ID: "ss2", Name: "日本 SS 链路", Protocol: "ss", Method: "2022-blake3-aes-128-gcm", Port: 50002, PublishAddress: "entry.example.net", Enabled: true, Status: "active"},
+				Server:   Server{IPv4: "203.0.113.11"},
+				Password: "serverKey==:userKey==",
+			},
+			want: "日本 SS 链路 = ss, entry.example.net, 50002, encrypt-method=2022-blake3-aes-128-gcm, password=serverKey==:userKey==, udp-relay=true",
+		},
+		{
+			name: "socks5_no_udp_relay",
+			item: SubscriptionItem{
+				Node:     Node{ID: "s5", Name: "SOCKS5", Protocol: "socks5", Port: 50003, Username: "alice", Enabled: true, Status: "active"},
+				Server:   Server{IPv4: "203.0.113.12"},
+				Password: "socks-password",
+			},
+			want: "SOCKS5 = socks5, 203.0.113.12, 50003, username=alice, password=socks-password",
+		},
+		{
+			name: "anytls_automatic_uot",
+			item: SubscriptionItem{
+				Node:     Node{ID: "at1", Name: "AnyTLS", Protocol: "anytls", Port: 50004, TLSName: "tls.example.com", Enabled: true, Status: "active"},
+				Server:   Server{IPv4: "203.0.113.13"},
+				Password: "anytls-password",
+			},
+			want: "AnyTLS = anytls, 203.0.113.13, 50004, password=anytls-password, sni=tls.example.com",
+		},
+		{
+			name: "snell_v5_shadowtls_automatic_udp",
+			item: SubscriptionItem{
+				Node:              Node{ID: "sn5", Name: "Snell v5 TLS", Protocol: "snell", SnellVersion: 5, Port: 50005, Obfs: "http", ShadowTLSHost: "www.apple.com", Enabled: true, Status: "active"},
+				Server:            Server{IPv4: "203.0.113.14"},
+				Password:          "snell-psk-1234",
+				ShadowTLSPassword: "stls-password-1",
+			},
+			want: "Snell v5 TLS = snell, 203.0.113.14, 50005, psk=snell-psk-1234, version=5, obfs=http, shadow-tls-password=stls-password-1, shadow-tls-sni=www.apple.com, shadow-tls-version=3",
+		},
+		{
+			name: "snell_v6_shadowtls_automatic_udp",
+			item: SubscriptionItem{
+				Node:              Node{ID: "sn6", Name: "Snell v6 TLS", Protocol: "snell", SnellVersion: 6, Port: 50006, ShadowTLSHost: "www.apple.com", Enabled: true, Status: "active"},
+				Server:            Server{IPv4: "203.0.113.15"},
+				Password:          "snell-v6-psk-1234",
+				ShadowTLSPassword: "stls-password-2",
+			},
+			want: "Snell v6 TLS = snell, 203.0.113.15, 50006, psk=snell-v6-psk-1234, version=6, shadow-tls-password=stls-password-2, shadow-tls-sni=www.apple.com, shadow-tls-version=3",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, excluded, err := RenderSubscription("surge", []SubscriptionItem{tc.item})
+			if err != nil || len(excluded) != 0 {
+				t.Fatalf("render surge: err=%v excluded=%v", err, excluded)
+			}
+			want := "[Proxy]\n" + tc.want + "\n"
+			if string(raw) != want {
+				t.Fatalf("got:\n%s\nwant:\n%s", string(raw), want)
+			}
+		})
+	}
+}
