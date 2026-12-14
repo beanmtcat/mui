@@ -15,24 +15,93 @@ import (
 
 // ---- UDP
 
+var ipv4LimitedBroadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
+
+// Wildcard listeners isolate sessions by local destination as well as client.
+// A zero local address keeps client-only sessions separate from pinned ones.
+type udpSessionKey struct {
+	client netip.AddrPort
+	local  netip.Addr
+}
+
+func makeUDPSessionKey(client netip.AddrPort, local netip.Addr) udpSessionKey {
+	if client.IsValid() {
+		client = netip.AddrPortFrom(client.Addr().Unmap(), client.Port())
+	}
+	if local.IsValid() {
+		local = local.Unmap()
+	}
+	return udpSessionKey{client: client, local: local}
+}
+
+func isWildcardListen(listen string) bool {
+	if listen == "" {
+		return true
+	}
+	addr, err := netip.ParseAddr(listen)
+	return err == nil && addr.Unmap().IsUnspecified()
+}
+
+func validLocalUnicast(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
+	if addr.IsUnspecified() || addr.IsMulticast() || addr == ipv4LimitedBroadcast {
+		return false
+	}
+	return true
+}
+
+func validUDPReplySource(client netip.AddrPort, local netip.Addr) bool {
+	if !client.IsValid() || !validLocalUnicast(local) {
+		return false
+	}
+	clientAddr := client.Addr().Unmap()
+	localAddr := local.Unmap()
+	if clientAddr.Is4() != localAddr.Is4() {
+		return false
+	}
+	if localAddr.Is6() && localAddr.IsLinkLocalUnicast() && localAddr.Zone() == "" {
+		return false
+	}
+	return true
+}
+
 type udpSession struct {
-	conn   *net.UDPConn
-	target *target
-	remote netip.Addr
-	last   atomic.Int64
+	conn     *net.UDPConn
+	target   *target
+	remote   netip.Addr
+	replyOOB []byte // Immutable per-session ancillary control data; nil unless pinning reply source IP.
+	last     atomic.Int64
 	// Per-session byte counters for the reply/request ratio alert in
 	// udpReplies: serveUDP counts uplink, udpReplies counts downlink.
 	up, down atomic.Int64
 	warned   atomic.Bool
 }
 
-func (r *rule) serveUDP(listener *net.UDPConn) {
+func (r *rule) serveUDP(listener *net.UDPConn, pktInfo bool) {
 	defer r.svc.wg.Done()
 	buffer := make([]byte, maxDatagram)
+	var oob []byte
+	if pktInfo && udpOOBInitSize > 0 {
+		oob = make([]byte, udpOOBInitSize)
+	}
 	failures := 0
 	backoff := 50 * time.Millisecond
 	for {
-		n, client, err := listener.ReadFromUDPAddrPort(buffer)
+		var (
+			n      int
+			oobn   int
+			flags  int
+			client netip.AddrPort
+			err    error
+		)
+		if pktInfo {
+			n, oobn, flags, client, err = listener.ReadMsgUDPAddrPort(buffer, oob)
+		} else {
+			n, client, err = listener.ReadFromUDPAddrPort(buffer)
+		}
 		if err != nil {
 			if r.stopped() {
 				return
@@ -58,6 +127,25 @@ func (r *rule) serveUDP(listener *net.UDPConn) {
 		}
 		failures = 0
 		backoff = 50 * time.Millisecond
+		var local netip.Addr
+		if pktInfo {
+			var truncated bool
+			local, truncated = parseUDPLocalAddr(oob[:oobn], flags)
+			clear(oob[:oobn])
+			if truncated && len(oob) < udpOOBMaxSize {
+				nextSize := len(oob) * 2
+				if nextSize > udpOOBMaxSize {
+					nextSize = udpOOBMaxSize
+				}
+				oob = make([]byte, nextSize)
+			}
+			if truncated || flags&udpMsgTruncFlag != 0 {
+				continue
+			}
+			if !validUDPReplySource(client, local) {
+				local = netip.Addr{}
+			}
+		}
 		if r.trafficBlocked() {
 			continue
 		}
@@ -66,11 +154,12 @@ func (r *rule) serveUDP(listener *net.UDPConn) {
 				continue
 			}
 		}
+		key := makeUDPSessionKey(client, local)
 		r.mu.Lock()
-		session := r.sessions[client]
+		session := r.sessions[key]
 		r.mu.Unlock()
 		if session == nil {
-			if session = r.openSession(listener, client); session == nil {
+			if session = r.openSession(listener, key, pktInfo); session == nil {
 				continue
 			}
 		}
@@ -88,7 +177,7 @@ func (r *rule) serveUDP(listener *net.UDPConn) {
 // openSession never waits on the network: the destination address comes from
 // the resolver's last answer and connecting a UDP socket sends nothing, so one
 // new client cannot hold up the datagrams of all the others.
-func (r *rule) openSession(listener *net.UDPConn, client netip.AddrPort) *udpSession {
+func (r *rule) openSession(listener *net.UDPConn, key udpSessionKey, pktInfo bool) *udpSession {
 	var target *target
 	var remote netip.Addr
 	for _, t := range r.candidates() {
@@ -100,7 +189,7 @@ func (r *rule) openSession(listener *net.UDPConn, client netip.AddrPort) *udpSes
 	if target == nil {
 		return nil // No name has resolved yet; the client will retry.
 	}
-	src := client.Addr().Unmap()
+	src := key.client.Addr().Unmap()
 	if !r.allowedSource(src) {
 		return nil
 	}
@@ -114,6 +203,9 @@ func (r *rule) openSession(listener *net.UDPConn, client netip.AddrPort) *udpSes
 	}
 	r.svc.clients.record(r.spec, src, time.Now())
 	session := &udpSession{conn: conn, target: target, remote: remote}
+	if pktInfo {
+		session.replyOOB = buildUDPReplyOOB(key.client, key.local)
+	}
 	session.last.Store(time.Now().UnixNano())
 	r.relayMu.RLock()
 	if state, manual := target.relayStatus(time.Now()); manual && state == shared.RelayDown {
@@ -123,19 +215,22 @@ func (r *rule) openSession(listener *net.UDPConn, client netip.AddrPort) *udpSes
 		return nil
 	}
 	r.mu.Lock()
-	r.sessions[client] = session
+	r.sessions[key] = session
 	r.mu.Unlock()
 	r.relayMu.RUnlock()
+	if pktInfo && len(session.replyOOB) == 0 && r.udpFallbackLogged.CompareAndSwap(false, true) {
+		log.Printf("转发 %q 未取得 UDP 目标地址，回包源地址交由系统选择", r.spec.Name)
+	}
 	if r.stopped() {
 		_ = conn.Close()
 	}
 	r.svc.wg.Add(1)
 	go func() {
 		defer r.svc.wg.Done()
-		r.udpReplies(listener, client, session)
+		r.udpReplies(listener, key.client, session)
 		r.mu.Lock()
-		if r.sessions[client] == session {
-			delete(r.sessions, client)
+		if r.sessions[key] == session {
+			delete(r.sessions, key)
 		}
 		r.mu.Unlock()
 		_ = conn.Close()
@@ -177,7 +272,16 @@ func (r *rule) udpReplies(listener *net.UDPConn, client netip.AddrPort, session 
 			}
 		}
 		session.last.Store(time.Now().UnixNano())
-		if sent, err := listener.WriteToUDPAddrPort(buffer[:n], client); err == nil {
+		var (
+			sent int
+			werr error
+		)
+		if len(session.replyOOB) > 0 {
+			sent, _, werr = listener.WriteMsgUDPAddrPort(buffer[:n], session.replyOOB, client)
+		} else {
+			sent, werr = listener.WriteToUDPAddrPort(buffer[:n], client)
+		}
+		if werr == nil {
 			r.stats.down.Add(int64(sent))
 			down := session.down.Add(int64(sent))
 			r.recordTraffic(0, int64(sent))

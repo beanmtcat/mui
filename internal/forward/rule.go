@@ -30,9 +30,11 @@ type rule struct {
 	stopOnce     sync.Once
 	cancelLookup context.CancelFunc
 
+	udpFallbackLogged atomic.Bool
+
 	mu        sync.Mutex
 	pairs     map[*tcpPair]struct{}
-	sessions  map[netip.AddrPort]*udpSession
+	sessions  map[udpSessionKey]*udpSession
 	perSource map[netip.Addr]int
 	count     int
 }

@@ -60,8 +60,8 @@ func (s *Service) ConnectionSnapshot() []shared.ForwardConnectionPoint {
 				s.clients.record(r.spec, sourceOf(p.client.RemoteAddr()), now)
 			}
 		}
-		for addr, session := range r.sessions {
-			s.clients.record(r.spec, addr.Addr(), time.Unix(0, session.last.Load()))
+		for key, session := range r.sessions {
+			s.clients.record(r.spec, key.client.Addr(), time.Unix(0, session.last.Load()))
 		}
 		r.mu.Unlock()
 	}

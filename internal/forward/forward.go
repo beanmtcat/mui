@@ -363,7 +363,7 @@ func tryBind(spec shared.ForwardRule) error {
 		}
 		return listener.Close()
 	}
-	conn, err := net.ListenPacket("udp", address)
+	conn, _, err := listenUDP(spec)
 	if err != nil {
 		return err
 	}
@@ -460,7 +460,7 @@ func (s *Service) sweep() {
 }
 
 func (s *Service) startRule(spec shared.ForwardRule, stats *counter) (*rule, error) {
-	r := &rule{svc: s, spec: spec, stats: stats, done: make(chan struct{}), pairs: map[*tcpPair]struct{}{}, sessions: map[netip.AddrPort]*udpSession{}, perSource: map[netip.Addr]int{}}
+	r := &rule{svc: s, spec: spec, stats: stats, done: make(chan struct{}), pairs: map[*tcpPair]struct{}{}, sessions: map[udpSessionKey]*udpSession{}, perSource: map[netip.Addr]int{}}
 	dynamic := false
 	for _, t := range spec.Targets {
 		target := newTarget(t.Host, t.Port)
@@ -514,13 +514,13 @@ func (s *Service) startRule(spec shared.ForwardRule, stats *counter) (*rule, err
 		s.wg.Add(1)
 		go r.serveTCP(listener)
 	} else {
-		listener, err := net.ListenPacket("udp", address)
+		listener, pktInfo, err := listenUDP(spec)
 		if err != nil {
 			return nil, fmt.Errorf("转发 %q 无法监听 %s: %w", spec.Name, address, err)
 		}
 		r.listener = listener
 		s.wg.Add(1)
-		go r.serveUDP(listener.(*net.UDPConn))
+		go r.serveUDP(listener, pktInfo)
 	}
 	if dynamic || len(r.targets) > 1 || spec.RouteID != "" && tcpHealth(spec) {
 		ctx, cancel := context.WithCancel(context.Background())
