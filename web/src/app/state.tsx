@@ -46,7 +46,9 @@ export function useAppState() {
   // save just changed is never left waiting for the next poll.
   const refreshInFlight = useRef(false);
   const refreshAgain = useRef(false);
+  const refreshNoticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshNotice, setRefreshNotice] = useState("");
   const [screenshotMode, setScreenshotMode] = useState(() => localStorage.getItem("mui-screenshot-mode") === "true");
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     const stored = localStorage.getItem("mui-theme");
@@ -88,6 +90,9 @@ export function useAppState() {
   const [modal, setModal] = useState<ModalSpec | null>(null),
     [confirmation, setConfirmation] = useState<Confirmation | null>(null),
     [batch, setBatch] = useState<BatchRun | null>(null);
+  const modalRef = useRef<ModalSpec | null>(null);
+  modalRef.current = modal;
+  useEffect(() => () => clearTimeout(refreshNoticeTimer.current), []);
   const [installInfo, setInstallInfo] = useState<(InstallGuide & { serverName: string; isReenroll?: boolean }) | null>(null),
     [installMethod, setInstallMethod] = useState<"online" | "offline" | "standalone">("online"),
     [installArch, setInstallArch] = useState("amd64"),
@@ -202,7 +207,11 @@ export function useAppState() {
     refreshInFlight.current = true;
     setRefreshing(true);
     setSurgeTemplatesStatus("loading");
-    if (manual) { setError(""); setNotice("正在刷新…"); }
+    if (manual) {
+      setError("");
+      clearTimeout(refreshNoticeTimer.current);
+      setRefreshNotice("");
+    }
     try {
       // Each list loads on its own: one failing endpoint must not leave every
       // other part of the page showing stale data.
@@ -242,8 +251,17 @@ export function useAppState() {
       setRefreshTick((tick) => tick + 1);
       if (failures.length) {
         setError(failures[0] + (failures.length > 1 ? `（另有 ${failures.length - 1} 项加载失败）` : ""));
-        if (manual) setNotice("");
-      } else if (manual) setNotice(`刷新完成 · ${new Date().toLocaleTimeString()}`);
+        if (manual && modalRef.current) setNotice("");
+      } else if (manual) {
+        const at = new Date().toLocaleTimeString();
+        if (modalRef.current) {
+          setNotice(`刷新完成 · ${at}`);
+        } else {
+          clearTimeout(refreshNoticeTimer.current);
+          setRefreshNotice(`已刷新 ${at}`);
+          refreshNoticeTimer.current = setTimeout(() => setRefreshNotice(""), 3000);
+        }
+      }
     } finally {
       refreshInFlight.current = false;
       setRefreshing(false);
@@ -712,7 +730,7 @@ export function useAppState() {
   }, []);
 
   return useMemo(() => ({
-    refreshing, screenshotMode, setScreenshotMode, theme, setTheme, authed, setAuthed, totpEnabled, setTotpEnabled, tab, currentServerId,
+    refreshing, refreshNotice, screenshotMode, setScreenshotMode, theme, setTheme, authed, setAuthed, totpEnabled, setTotpEnabled, tab, currentServerId,
     servers, applyServerWeights, healthSummaries, healthBatch, reloadHealth, nodes, templates, certificates, rules, forwards, routes, subs, surgeTemplates, surgeTemplatesStatus, customers, operations, agentReleases, coreReleases, trafficLimitThreshold, ensureTrafficLimitThreshold, syncTrafficLimitThreshold,
     refreshTick, pollTick, modal, confirmation, setConfirmation, batch, setBatch,
     installInfo, setInstallInfo, installMethod, setInstallMethod, installArch, setInstallArch, issued, setIssued, preview, setPreview,
@@ -723,7 +741,7 @@ export function useAppState() {
     forwardServerIDs, serverWarnings, nodeAccessText, serverName, pendingNodes, pendingSummary, subNodeIds, subMemberNodes, sharedSubNodes,
     onlySharedSubNodes, routePath, restartNotice, surgeImportHelp, protect, redactScreenshot, expiring,
   }), [
-    refreshing, screenshotMode, theme, authed, totpEnabled, tab, currentServerId,
+    refreshing, refreshNotice, screenshotMode, theme, authed, totpEnabled, tab, currentServerId,
     servers, applyServerWeights, healthSummaries, healthBatch, reloadHealth, nodes, templates, certificates, rules, forwards, routes, subs, surgeTemplates, surgeTemplatesStatus, customers, operations, agentReleases, coreReleases, trafficLimitThreshold, ensureTrafficLimitThreshold, syncTrafficLimitThreshold,
     refreshTick, pollTick, modal, confirmation, batch,
     installInfo, installMethod, installArch, issued, preview,

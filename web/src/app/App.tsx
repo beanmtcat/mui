@@ -266,7 +266,7 @@ function Login({ app }: { app: AppState }) {
 
 export default function App() {
   const app = useAppState();
-  const { tab, goTo, refresh, refreshing, screenshotMode, setScreenshotMode, theme, setTheme, expiring, unreadAttention, servers, confirmation, setConfirmation, offlineServer, setOfflineServer, agentDownloads, setAgentDownloads, agentReleases, copy, redactScreenshot, protect } = app;
+  const { tab, goTo, refresh, refreshing, refreshNotice, screenshotMode, setScreenshotMode, theme, setTheme, expiring, unreadAttention, servers, confirmation, setConfirmation, offlineServer, setOfflineServer, agentDownloads, setAgentDownloads, agentReleases, copy, redactScreenshot, protect } = app;
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuTop, setMenuTop] = useState(52);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
@@ -412,7 +412,7 @@ export default function App() {
           </div>
           <div className="headerActions">
             <HeaderClock />
-            <span className="headerRefreshStatus" role="status" aria-live="polite">{refreshing ? "刷新中…" : ""}</span>
+            <span className="headerRefreshStatus" role="status" aria-live="polite">{refreshing ? "刷新中…" : refreshNotice}</span>
             <button className={"iconButton" + (refreshing ? " refreshing" : "")} type="button" disabled={refreshing} aria-busy={refreshing} onClick={() => void refresh(true)} aria-label={refreshing ? "刷新中" : "刷新"} title={refreshing ? "刷新中…" : "刷新"}><Icon name="refresh" /></button>
             <button className="iconButton" type="button" aria-pressed={screenshotMode} onClick={() => { const enabled = !screenshotMode; setScreenshotMode(enabled); localStorage.setItem("mui-screenshot-mode", String(enabled)); }} title={screenshotMode ? "关闭截图脱敏" : "开启截图脱敏"} aria-label={screenshotMode ? "关闭截图脱敏" : "开启截图脱敏"}><Icon name="privacy" /></button>
             <button className="iconButton" type="button" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label={theme === "dark" ? "切换浅色模式" : "切换深色模式"} title={theme === "dark" ? "切换浅色模式" : "切换深色模式"}><Icon name={theme === "dark" ? "sun" : "moon"} /></button>
