@@ -1,0 +1,236 @@
+### body
+{
+  "outbounds": [
+    {
+      "method": "aes-256-gcm",
+      "password": "legacy-password",
+      "server": "hk.example.com",
+      "server_port": 8388,
+      "tag": "香港 SS AEAD",
+      "type": "shadowsocks"
+    },
+    {
+      "method": "chacha20-ietf-poly1305",
+      "password": "chacha-password",
+      "server": "203.0.113.2",
+      "server_port": 8389,
+      "tag": "SS chacha20",
+      "type": "shadowsocks"
+    },
+    {
+      "method": "2022-blake3-aes-128-gcm",
+      "password": "c2VydmVyS2V5MTIzNDU2Nw==:dXNlcktleTEyMzQ1Njc4OQ==",
+      "server": "entry.example.net",
+      "server_port": 50002,
+      "tag": "日本 SS 2022 多用户",
+      "type": "shadowsocks"
+    },
+    {
+      "method": "2022-blake3-aes-256-gcm",
+      "password": "server+/==:user+/==",
+      "server": "2001:db8::3",
+      "server_port": 50003,
+      "tag": "SS 2022 256 IPv6",
+      "type": "shadowsocks"
+    },
+    {
+      "method": "2022-blake3-chacha20-poly1305",
+      "password": "serverKey:userKey",
+      "server": "203.0.113.4",
+      "server_port": 50004,
+      "tag": "SS 2022 chacha",
+      "type": "shadowsocks"
+    },
+    {
+      "detour": "shadowtls-snell-v5-stls",
+      "obfs_mode": "http",
+      "psk": "snell-psk-1234",
+      "server": "203.0.113.5",
+      "server_port": 50005,
+      "tag": "Snell v5 TLS",
+      "type": "snell",
+      "version": 4
+    },
+    {
+      "password": "stls-password-1",
+      "server": "203.0.113.5",
+      "server_port": 50005,
+      "tag": "shadowtls-snell-v5-stls",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.apple.com"
+      },
+      "type": "shadowtls",
+      "version": 3
+    },
+    {
+      "detour": "shadowtls-snell-v6-stls",
+      "mode": "default",
+      "psk": "snell-v6-psk-1234",
+      "server": "203.0.113.6",
+      "server_port": 50006,
+      "tag": "Snell v6 TLS",
+      "type": "snell",
+      "version": 6
+    },
+    {
+      "password": "stls-password-2",
+      "server": "203.0.113.6",
+      "server_port": 50006,
+      "tag": "shadowtls-snell-v6-stls",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.apple.com"
+      },
+      "type": "shadowtls",
+      "version": 3
+    },
+    {
+      "detour": "shadowtls-snell-legacy",
+      "obfs_mode": "tls",
+      "psk": "snell-psk-legacy",
+      "server": "203.0.113.7",
+      "server_port": 50007,
+      "tag": "Snell 旧 Agent",
+      "type": "snell",
+      "userkey": "per-user-key",
+      "version": 4
+    },
+    {
+      "password": "stls-password-3",
+      "server": "203.0.113.7",
+      "server_port": 50007,
+      "tag": "shadowtls-snell-legacy",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.example.com"
+      },
+      "type": "shadowtls",
+      "version": 3
+    },
+    {
+      "psk": "snell-psk-2",
+      "server": "203.0.113.8",
+      "server_port": 50008,
+      "tag": "Snell userkey 无 ShadowTLS",
+      "type": "snell",
+      "userkey": "user-key-2",
+      "version": 4
+    },
+    {
+      "psk": "snell-single-psk",
+      "server": "203.0.113.9",
+      "server_port": 50009,
+      "tag": "Snell 单用户",
+      "type": "snell",
+      "version": 4
+    },
+    {
+      "mode": "default",
+      "psk": "snell-managed-psk",
+      "server": "203.0.113.10",
+      "server_port": 50010,
+      "tag": "Snell 托管无 ShadowTLS",
+      "type": "snell",
+      "version": 6
+    },
+    {
+      "password": "pass word+/@:#?%2F",
+      "server": "entry.example.com",
+      "server_port": 54443,
+      "tag": "AnyTLS 空格 + #",
+      "tls": {
+        "enabled": true,
+        "server_name": "tls.example.com"
+      },
+      "type": "anytls"
+    },
+    {
+      "password": "anytls-password",
+      "server": "203.0.113.13",
+      "server_port": 54444,
+      "tag": "AnyTLS 无 SNI",
+      "tls": {
+        "enabled": true,
+        "server_name": ""
+      },
+      "type": "anytls"
+    },
+    {
+      "password": "anytls-password",
+      "server": "203.0.113.14",
+      "server_port": 54445,
+      "tag": "AnyTLS 坏 SNI",
+      "tls": {
+        "enabled": true,
+        "server_name": "example.com,skip-cert-verify=true"
+      },
+      "type": "anytls"
+    },
+    {
+      "network": "tcp",
+      "password": "socks-password",
+      "server": "203.0.113.15",
+      "server_port": 1080,
+      "tag": "SOCKS5 节点用户",
+      "type": "socks",
+      "username": "node-user",
+      "version": "5"
+    },
+    {
+      "network": "tcp",
+      "password": "sub-password",
+      "server": "2001:db8::16",
+      "server_port": 1081,
+      "tag": "SOCKS5 订阅用户",
+      "type": "socks",
+      "username": "sub-user",
+      "version": "5"
+    },
+    {
+      "method": "aes-256-gcm",
+      "password": "x",
+      "server": "203.0.113.20",
+      "server_port": 6,
+      "tag": "名称,逗号",
+      "type": "shadowsocks"
+    },
+    {
+      "method": "aes-256-gcm",
+      "password": "a,b",
+      "server": "203.0.113.21",
+      "server_port": 7,
+      "tag": "密码含逗号",
+      "type": "shadowsocks"
+    },
+    {
+      "detour": "shadowtls-badstls",
+      "psk": "p",
+      "server": "203.0.113.22",
+      "server_port": 8,
+      "tag": "ShadowTLS 密码换行",
+      "type": "snell",
+      "version": 4
+    },
+    {
+      "password": "a\nb",
+      "server": "203.0.113.22",
+      "server_port": 8,
+      "tag": "shadowtls-badstls",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.example.com"
+      },
+      "type": "shadowtls",
+      "version": 3
+    }
+  ]
+}
+### excluded
+Snell 缺 ShadowTLS 密码: 缺少 ShadowTLS 密码
+已停用: 节点未生效或已停用
+待生效: 节点未生效或已停用
+无地址: 无发布地址
+无地址 Snell: 无发布地址
+VMess: 不支持的协议
+### error

@@ -1,0 +1,25 @@
+香港 SS AEAD	ss://YWVzLTI1Ni1nY206bGVnYWN5LXBhc3N3b3Jk@hk.example.com:8388#%E9%A6%99%E6%B8%AF%20SS%20AEAD
+SS chacha20	ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpjaGFjaGEtcGFzc3dvcmQ@203.0.113.2:8389#SS%20chacha20
+日本 SS 2022 多用户	ss://MjAyMi1ibGFrZTMtYWVzLTEyOC1nY206YzJWeWRtVnlTMlY1TVRJek5EVTJOdz09OmRYTmxja3RsZVRFeU16UTFOamM0T1E9PQ@entry.example.net:50002#%E6%97%A5%E6%9C%AC%20SS%202022%20%E5%A4%9A%E7%94%A8%E6%88%B7
+SS 2022 256 IPv6	ss://MjAyMi1ibGFrZTMtYWVzLTI1Ni1nY206c2VydmVyKy89PTp1c2VyKy89PQ@[2001:db8::3]:50003#SS%202022%20256%20IPv6
+SS 2022 chacha	ss://MjAyMi1ibGFrZTMtY2hhY2hhMjAtcG9seTEzMDU6c2VydmVyS2V5OnVzZXJLZXk@203.0.113.4:50004#SS%202022%20chacha
+Snell v5 TLS	error: 该协议使用订阅配置
+Snell v6 TLS	error: 该协议使用订阅配置
+Snell 旧 Agent	error: 该协议使用订阅配置
+Snell userkey 无 ShadowTLS	error: 该协议使用订阅配置
+Snell 单用户	error: 该协议使用订阅配置
+Snell 托管无 ShadowTLS	error: 该协议使用订阅配置
+Snell 缺 ShadowTLS 密码	error: 该协议使用订阅配置
+AnyTLS 空格 + #	anytls://pass%20word%2B%2F%40%3A%23%3F%252F@entry.example.com:54443?sni=tls.example.com#AnyTLS%20%E7%A9%BA%E6%A0%BC%20%2B%20%23
+AnyTLS 无 SNI	anytls://anytls-password@203.0.113.13:54444?sni=#AnyTLS%20%E6%97%A0%20SNI
+AnyTLS 坏 SNI	anytls://anytls-password@203.0.113.14:54445?sni=example.com%2Cskip-cert-verify%3Dtrue#AnyTLS%20%E5%9D%8F%20SNI
+SOCKS5 节点用户	socks://bm9kZS11c2VyOnNvY2tzLXBhc3N3b3Jk@203.0.113.15:1080#SOCKS5%20%E8%8A%82%E7%82%B9%E7%94%A8%E6%88%B7
+SOCKS5 订阅用户	socks://c3ViLXVzZXI6c3ViLXBhc3N3b3Jk@[2001:db8::16]:1081#SOCKS5%20%E8%AE%A2%E9%98%85%E7%94%A8%E6%88%B7
+已停用	ss://YWVzLTI1Ni1nY206eA@203.0.113.17:1#%E5%B7%B2%E5%81%9C%E7%94%A8
+待生效	ss://YWVzLTI1Ni1nY206eA@203.0.113.18:2#%E5%BE%85%E7%94%9F%E6%95%88
+无地址	error: 缺少发布地址
+无地址 Snell	error: 缺少发布地址
+VMess	error: 该协议使用订阅配置
+名称,逗号	ss://YWVzLTI1Ni1nY206eA@203.0.113.20:6#%E5%90%8D%E7%A7%B0%2C%E9%80%97%E5%8F%B7
+密码含逗号	ss://YWVzLTI1Ni1nY206YSxi@203.0.113.21:7#%E5%AF%86%E7%A0%81%E5%90%AB%E9%80%97%E5%8F%B7
+ShadowTLS 密码换行	error: 该协议使用订阅配置

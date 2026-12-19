@@ -1,0 +1,74 @@
+### body
+#!MANAGED-CONFIG https://mui.example.test/s/TOKEN?profile=1 interval=43200 strict=false
+
+[General]
+loglevel = notify
+dns-server = system, 223.5.5.5, 119.29.29.29
+skip-proxy = 127.0.0.1, 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, 17.0.0.0/8, localhost, *.local, captive.apple.com
+exclude-simple-hostnames = true
+show-error-page-for-reject = true
+internet-test-url = http://www.apple.com/library/test/success.html
+proxy-test-url = http://cp.cloudflare.com/generate_204
+test-timeout = 5
+
+[Proxy]
+香港 SS AEAD = ss, hk.example.com, 8388, encrypt-method=aes-256-gcm, password=legacy-password, udp-relay=true
+SS chacha20 = ss, 203.0.113.2, 8389, encrypt-method=chacha20-ietf-poly1305, password=chacha-password, udp-relay=true
+日本 SS 2022 多用户 = ss, entry.example.net, 50002, encrypt-method=2022-blake3-aes-128-gcm, password=c2VydmVyS2V5MTIzNDU2Nw==:dXNlcktleTEyMzQ1Njc4OQ==, udp-relay=true
+SS 2022 256 IPv6 = ss, 2001:db8::3, 50003, encrypt-method=2022-blake3-aes-256-gcm, password=server+/==:user+/==, udp-relay=true
+Snell v5 TLS = snell, 203.0.113.5, 50005, psk=snell-psk-1234, version=5, obfs=http, shadow-tls-password=stls-password-1, shadow-tls-sni=www.apple.com, shadow-tls-version=3
+Snell v6 TLS = snell, 203.0.113.6, 50006, psk=snell-v6-psk-1234, version=6, shadow-tls-password=stls-password-2, shadow-tls-sni=www.apple.com, shadow-tls-version=3
+Snell 单用户 = snell, 203.0.113.9, 50009, psk=snell-single-psk, version=5
+SOCKS5 节点用户 = socks5, 203.0.113.15, 1080, username=node-user, password=socks-password
+SOCKS5 订阅用户 = socks5, 2001:db8::16, 1081, username=sub-user, password=sub-password
+
+[Proxy Group]
+节点选择 = select, 自动选择, 故障转移, 香港 SS AEAD, SS chacha20, 日本 SS 2022 多用户, SS 2022 256 IPv6, Snell v5 TLS, Snell v6 TLS, Snell 单用户, SOCKS5 节点用户, SOCKS5 订阅用户, DIRECT
+自动选择 = url-test, 香港 SS AEAD, SS chacha20, 日本 SS 2022 多用户, SS 2022 256 IPv6, Snell v5 TLS, Snell v6 TLS, Snell 单用户, SOCKS5 节点用户, SOCKS5 订阅用户, interval=600, tolerance=50
+故障转移 = fallback, 香港 SS AEAD, SS chacha20, 日本 SS 2022 多用户, SS 2022 256 IPv6, Snell v5 TLS, Snell v6 TLS, Snell 单用户, SOCKS5 节点用户, SOCKS5 订阅用户, interval=300
+AI = select, 节点选择, 自动选择, 香港 SS AEAD, SS chacha20, 日本 SS 2022 多用户, SS 2022 256 IPv6, Snell v5 TLS, Snell v6 TLS, Snell 单用户, SOCKS5 节点用户, SOCKS5 订阅用户
+Telegram = select, 节点选择, 自动选择, 香港 SS AEAD, SS chacha20, 日本 SS 2022 多用户, SS 2022 256 IPv6, Snell v5 TLS, Snell v6 TLS, Snell 单用户, SOCKS5 节点用户, SOCKS5 订阅用户
+流媒体 = select, 节点选择, 自动选择, 香港 SS AEAD, SS chacha20, 日本 SS 2022 多用户, SS 2022 256 IPv6, Snell v5 TLS, Snell v6 TLS, Snell 单用户, SOCKS5 节点用户, SOCKS5 订阅用户
+Google = select, 节点选择, 自动选择, 香港 SS AEAD, SS chacha20, 日本 SS 2022 多用户, SS 2022 256 IPv6, Snell v5 TLS, Snell v6 TLS, Snell 单用户, SOCKS5 节点用户, SOCKS5 订阅用户
+Microsoft = select, DIRECT, 节点选择
+Apple = select, DIRECT, 节点选择
+广告拦截 = select, REJECT, DIRECT
+国内 = select, DIRECT, 节点选择
+漏网之鱼 = select, 节点选择, DIRECT
+
+[Rule]
+RULE-SET,LAN,DIRECT
+RULE-SET,https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/AdvertisingLite/AdvertisingLite.list,广告拦截,update-interval=86400
+RULE-SET,https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/OpenAI/OpenAI.list,AI,update-interval=86400
+RULE-SET,https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/Claude/Claude.list,AI,update-interval=86400
+RULE-SET,https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/Gemini/Gemini.list,AI,update-interval=86400
+RULE-SET,https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/Telegram/Telegram.list,Telegram,update-interval=86400
+RULE-SET,https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/YouTube/YouTube.list,流媒体,update-interval=86400
+RULE-SET,https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/Netflix/Netflix.list,流媒体,update-interval=86400
+RULE-SET,https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/Disney/Disney.list,流媒体,update-interval=86400
+RULE-SET,https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/GlobalMedia/GlobalMedia.list,流媒体,update-interval=86400
+RULE-SET,https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/Google/Google.list,Google,update-interval=86400
+RULE-SET,https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/Microsoft/Microsoft.list,Microsoft,update-interval=86400
+RULE-SET,https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/Apple/Apple.list,Apple,update-interval=86400
+RULE-SET,https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/China/China.list,国内,update-interval=86400
+GEOIP,CN,国内
+FINAL,漏网之鱼,dns-failed
+
+### excluded
+SS 2022 chacha: Surge 不支持该 SS 加密方式
+Snell 旧 Agent: Surge 订阅中的 Snell 节点需启用 ShadowTLS，且服务器 Agent 需为新版
+Snell userkey 无 ShadowTLS: Surge 订阅中的 Snell 节点需启用 ShadowTLS，且服务器 Agent 需为新版
+Snell 托管无 ShadowTLS: Surge 订阅中的 Snell 节点需启用 ShadowTLS，且服务器 Agent 需为新版
+Snell 缺 ShadowTLS 密码: Surge 订阅中的 Snell 节点需启用 ShadowTLS，且服务器 Agent 需为新版
+AnyTLS 空格 + #: 名称包含 Surge 保留字符
+AnyTLS 无 SNI: AnyTLS 需要有效的 TLS 域名
+AnyTLS 坏 SNI: AnyTLS 需要有效的 TLS 域名
+已停用: 节点未生效或已停用
+待生效: 节点未生效或已停用
+无地址: 无发布地址
+无地址 Snell: 无发布地址
+VMess: Surge 订阅不支持该协议
+名称,逗号: 名称包含 Surge 保留字符
+密码含逗号: 密码包含 Surge 保留字符
+ShadowTLS 密码换行: 密码包含 Surge 保留字符
+### error
