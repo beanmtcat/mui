@@ -721,6 +721,16 @@ export type Subscription = {
 export type SurgeTemplate = { id: string; name: string; template: string; custom?: boolean };
 // Mihomo complete-configuration templates have the same shape.
 export type ProfileTemplate = SurgeTemplate;
+// Paste import of seller share links (POST /api/nodes/import/parse). The
+// preview never carries passwords.
+export type NodeImportStatus = "create" | "duplicate" | "unsupported" | "invalid";
+export type NodeImportLine = {
+  line: number; status: NodeImportStatus; reason?: string; scheme?: string; protocol?: Node["protocol"]; method?: string;
+  name?: string; address?: string; port?: number; serverKey?: string;
+};
+export type NodeImportServer = { key: string; id?: string; new: boolean; name: string; country: string; address: string };
+export type NodeImportPlan = { lines: NodeImportLine[]; servers: NodeImportServer[] };
+export type NodeImportResult = { servers: Server[]; nodes: Node[]; skipped: NodeImportLine[] };
 export type RouteSourceMode = "auto" | "public" | "internal";
 export type RouteSourceFamily = "ipv4" | "ipv6" | "both";
 export type RouteHop = { serverIds: string[]; balance: "failover" | "round-robin"; internal: boolean; addressModes?: Record<string, "public" | "internal">; sourceMode?: RouteSourceMode; sourceFamily?: RouteSourceFamily };

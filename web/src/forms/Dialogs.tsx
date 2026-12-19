@@ -3,6 +3,7 @@ import CertificateDialog from "./CertificateDialog";
 import CustomerDialog from "./CustomerDialog";
 import ForwardDialog from "./ForwardDialog";
 import NodeDialog from "./NodeDialog";
+import NodeImportDialog from "./NodeImportDialog";
 import NodeMigrateDialog from "./NodeMigrateDialog";
 import { BatchDialog, InstallDialog, NodeTraffic, SubscriptionTraffic } from "./Overlays";
 import RelayOverrideDialog from "./RelayOverrideDialog";
@@ -28,6 +29,7 @@ function EditDialog() {
     case "serverMigrate": return <ServerMigrateDialog key={modal.serverId} serverId={modal.serverId} />;
     case "node": return <NodeDialog key={modal.form.id || "new"} initial={modal.form} templateId={modal.templateId} />;
     case "nodeMigrate": return <NodeMigrateDialog key={modal.nodeId} nodeId={modal.nodeId} />;
+    case "nodeImport": return <NodeImportDialog />;
     case "template": return <TemplateDialog initial={modal.form} />;
     case "certificate": return <CertificateDialog initial={modal.form} />;
     case "rule": return <RuleDialog initial={modal.form} />;

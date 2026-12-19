@@ -84,9 +84,12 @@ export default function Nodes() {
                 <h2>节点列表</h2>
                 <p>SS、Snell、AnyTLS 与 SOCKS5 节点配置及流量</p>
               </div>
-              <button className="primary" onClick={() => openNode()}>
-                新建节点
-              </button>
+              <div className="headerActions">
+                <button type="button" onClick={() => openModal({ kind: "nodeImport" })}>导入外部节点</button>
+                <button className="primary" onClick={() => openNode()}>
+                  新建节点
+                </button>
+              </div>
             </div>
             <div className="filters serverFilters">
               <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索节点名称、服务器、端口或域名" aria-label="搜索节点" />

@@ -28,6 +28,7 @@ export type ModalSpec =
   | { kind: "serverMigrate"; serverId: string }
   | { kind: "node"; form: NodeForm; templateId: string }
   | { kind: "nodeMigrate"; nodeId: string }
+  | { kind: "nodeImport" }
   | { kind: "template"; form: TemplateForm }
   | { kind: "certificate"; form: CertificateForm }
   | { kind: "rule"; form: RuleForm }

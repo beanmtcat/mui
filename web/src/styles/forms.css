@@ -990,3 +990,7 @@ p.migrateDualNote {
   }
 }
 
+/* Chips in the import preview rows must scroll under the sticky header. */
+.nodeImportTable th {
+  z-index: 2;
+}
