@@ -1,0 +1,31 @@
+### body
+shadowsocks=hk.example.com:8388, method=aes-256-gcm, password=legacy-password, udp-relay=true, tag=香港 SS AEAD
+shadowsocks=203.0.113.2:8389, method=chacha20-ietf-poly1305, password=chacha-password, udp-relay=true, tag=SS chacha20
+socks5=203.0.113.15:1080, username=node-user, password=socks-password, tag=SOCKS5 节点用户
+socks5=[2001:db8::16]:1081, username=sub-user, password=sub-password, tag=SOCKS5 订阅用户
+
+### excluded
+日本 SS 2022 多用户: SS 2022 在 Quantumult X 中待实测，暂不输出
+SS 2022 256 IPv6: SS 2022 在 Quantumult X 中待实测，暂不输出
+SS 2022 chacha: Quantumult X 不支持 SS 2022 chacha20
+Snell v5 TLS: Quantumult X 不支持 Snell v5
+Snell v6 TLS: Quantumult X 不支持 Snell v6
+Snell 旧 Agent: Quantumult X 不支持旧版 Agent 的 Snell userkey
+Snell userkey 无 ShadowTLS: Quantumult X 不支持旧版 Agent 的 Snell userkey
+Snell 单用户: Quantumult X 不支持 Snell v5
+Snell 托管无 ShadowTLS: Quantumult X 不支持 Snell v6
+Snell 缺 ShadowTLS 密码: Quantumult X 不支持 Snell v5
+AnyTLS 空格 + #: Quantumult X 不支持 AnyTLS
+AnyTLS 无 SNI: Quantumult X 不支持 AnyTLS
+AnyTLS 坏 SNI: Quantumult X 不支持 AnyTLS
+已停用: 节点未生效或已停用
+待生效: 节点未生效或已停用
+无地址: 无发布地址
+无地址 Snell: 无发布地址
+VMess: Quantumult X 订阅不支持该协议
+名称,逗号: 名称包含 Quantumult X 保留字符
+密码含逗号: 用户名或密码包含 Quantumult X 保留字符
+ShadowTLS 密码换行: Quantumult X 不支持 Snell v5
+SS 2022 单用户: SS 2022 在 Quantumult X 中待实测，暂不输出
+SS 2022 单用户 IPv6: SS 2022 在 Quantumult X 中待实测，暂不输出
+### error

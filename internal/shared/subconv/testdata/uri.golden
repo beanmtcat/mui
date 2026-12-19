@@ -1,0 +1,32 @@
+### body
+c3M6Ly9ZV1Z6TFRJMU5pMW5ZMjA2YkdWbllXTjVMWEJoYzNOM2IzSmtAaGsuZXhhbXBsZS5jb206ODM4OCMlRTklQTYlOTklRTYlQjglQUYlMjBTUyUyMEFFQUQKc3M6Ly9ZMmhoWTJoaE1qQXRhV1YwWmkxd2IyeDVNVE13TlRwamFHRmphR0V0Y0dGemMzZHZjbVFAMjAzLjAuMTEzLjI6ODM4OSNTUyUyMGNoYWNoYTIwCnNvY2tzOi8vYm05a1pTMTFjMlZ5T25OdlkydHpMWEJoYzNOM2IzSmtAMjAzLjAuMTEzLjE1OjEwODAjU09DS1M1JTIwJUU4JThBJTgyJUU3JTgyJUI5JUU3JTk0JUE4JUU2JTg4JUI3CnNvY2tzOi8vYzNWaUxYVnpaWEk2YzNWaUxYQmhjM04zYjNKa0BbMjAwMTpkYjg6OjE2XToxMDgxI1NPQ0tTNSUyMCVFOCVBRSVBMiVFOSU5OCU4NSVFNyU5NCVBOCVFNiU4OCVCNwpzczovL1lXVnpMVEkxTmkxblkyMDZlQUAyMDMuMC4xMTMuMjA6NiMlRTUlOTAlOEQlRTclQTclQjAlMkMlRTklODAlOTclRTUlOEYlQjcKc3M6Ly9ZV1Z6TFRJMU5pMW5ZMjA2WVN4aUAyMDMuMC4xMTMuMjE6NyMlRTUlQUYlODYlRTclQTAlODElRTUlOTAlQUIlRTklODAlOTclRTUlOEYlQjcKc3M6Ly9NakF5TWkxaWJHRnJaVE10WVdWekxUSTFOaTFuWTIwNll6SnNkVm95ZUd4V1dFNXNZMnhDVkZONlJYbE5lbEV4VG1wak5FOVVRWGhOYWswd1RsUlpNMDlCUFQwQDIwMy4wLjExMy4zMDo1MDAyMCNTUyUyMDIwMjIlMjAlRTUlOEQlOTUlRTclOTQlQTglRTYlODglQjcKc3M6Ly9NakF5TWkxaWJHRnJaVE10WVdWekxURXlPQzFuWTIwNll6SnNkVm95ZUd4TlZFbDZUa1JWTWs1Nlp6Vk5RVDA5QFsyMDAxOmRiODo6MzFdOjUwMDIxI1NTJTIwMjAyMiUyMCVFNSU4RCU5NSVFNyU5NCVBOCVFNiU4OCVCNyUyMElQdjY=
+### excluded
+日本 SS 2022 多用户: SS 2022 多用户密码在 Shadowrocket 中待实测，暂不输出
+SS 2022 256 IPv6: SS 2022 多用户密码在 Shadowrocket 中待实测，暂不输出
+SS 2022 chacha: SS 2022 chacha20 在 Shadowrocket 中待实测，暂不输出
+Snell v5 TLS: Snell v5 在 Shadowrocket 中待实测，暂不输出
+Snell v6 TLS: Snell v6 在 Shadowrocket 中待实测，暂不输出
+Snell 旧 Agent: Shadowrocket 不支持旧版 Agent 的 Snell userkey
+Snell userkey 无 ShadowTLS: Shadowrocket 不支持旧版 Agent 的 Snell userkey
+Snell 单用户: Snell v5 在 Shadowrocket 中待实测，暂不输出
+Snell 托管无 ShadowTLS: Snell v6 在 Shadowrocket 中待实测，暂不输出
+Snell 缺 ShadowTLS 密码: Snell v5 在 Shadowrocket 中待实测，暂不输出
+AnyTLS 空格 + #: AnyTLS 在 Shadowrocket 中待实测，暂不输出
+AnyTLS 无 SNI: AnyTLS 在 Shadowrocket 中待实测，暂不输出
+AnyTLS 坏 SNI: AnyTLS 在 Shadowrocket 中待实测，暂不输出
+已停用: 节点未生效或已停用
+待生效: 节点未生效或已停用
+无地址: 无发布地址
+无地址 Snell: 无发布地址
+VMess: Shadowrocket 订阅不支持该协议
+ShadowTLS 密码换行: Snell v5 在 Shadowrocket 中待实测，暂不输出
+### error
+### decoded
+ss://YWVzLTI1Ni1nY206bGVnYWN5LXBhc3N3b3Jk@hk.example.com:8388#%E9%A6%99%E6%B8%AF%20SS%20AEAD
+ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpjaGFjaGEtcGFzc3dvcmQ@203.0.113.2:8389#SS%20chacha20
+socks://bm9kZS11c2VyOnNvY2tzLXBhc3N3b3Jk@203.0.113.15:1080#SOCKS5%20%E8%8A%82%E7%82%B9%E7%94%A8%E6%88%B7
+socks://c3ViLXVzZXI6c3ViLXBhc3N3b3Jk@[2001:db8::16]:1081#SOCKS5%20%E8%AE%A2%E9%98%85%E7%94%A8%E6%88%B7
+ss://YWVzLTI1Ni1nY206eA@203.0.113.20:6#%E5%90%8D%E7%A7%B0%2C%E9%80%97%E5%8F%B7
+ss://YWVzLTI1Ni1nY206YSxi@203.0.113.21:7#%E5%AF%86%E7%A0%81%E5%90%AB%E9%80%97%E5%8F%B7
+ss://MjAyMi1ibGFrZTMtYWVzLTI1Ni1nY206YzJsdVoyeGxWWE5sY2xCVFN6RXlNelExTmpjNE9UQXhNak0wTlRZM09BPT0@203.0.113.30:50020#SS%202022%20%E5%8D%95%E7%94%A8%E6%88%B7
+ss://MjAyMi1ibGFrZTMtYWVzLTEyOC1nY206YzJsdVoyeGxNVEl6TkRVMk56ZzVNQT09@[2001:db8::31]:50021#SS%202022%20%E5%8D%95%E7%94%A8%E6%88%B7%20IPv6

@@ -4,7 +4,11 @@
 // records.
 package subconv
 
-import "mui/internal/shared"
+import (
+	"strings"
+
+	"mui/internal/shared"
+)
 
 // ProxyNode holds only what a client configuration needs.
 type ProxyNode struct {
@@ -29,6 +33,8 @@ type ProxyNode struct {
 
 type SSOptions struct {
 	Method string
+	// MultiUser is set for SS 2022 passwords of the form "server:user".
+	MultiUser bool
 }
 
 type SnellOptions struct {
@@ -68,7 +74,8 @@ func Normalize(item shared.SubscriptionItem) ProxyNode {
 		Port:     n.Port,
 		Username: username,
 		Password: item.Password,
-		SS:       SSOptions{Method: n.Method},
+		// Base64 PSKs contain no colon, so one marks an SS 2022 multi-user key.
+		SS: SSOptions{Method: n.Method, MultiUser: strings.HasPrefix(n.Method, "2022-blake3-") && strings.Contains(item.Password, ":")},
 		Snell: SnellOptions{
 			Version:    shared.SnellVersion(n),
 			Obfs:       n.Obfs,

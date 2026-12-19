@@ -105,8 +105,28 @@ func TestSubscriptionGolden(t *testing.T) {
 			checkGolden(t, format, got)
 		})
 	}
+	// Formats added for ?target=; uri is Base64 like v2rayN. The extra
+	// single-user SS 2022 nodes are left out of the original formats' files.
+	items = append(items,
+		shared.SubscriptionItem{Node: shared.Node{ID: "ss-2022-single", Name: "SS 2022 单用户", Protocol: "ss", Method: "2022-blake3-aes-256-gcm", Port: 50020, SingleUser: true, Enabled: true, Status: "active"}, Server: shared.Server{IPv4: "203.0.113.30"}, Password: "c2luZ2xlVXNlclBTSzEyMzQ1Njc4OTAxMjM0NTY3OA=="},
+		shared.SubscriptionItem{Node: shared.Node{ID: "ss-2022-single-v6", Name: "SS 2022 单用户 IPv6", Protocol: "ss", Method: "2022-blake3-aes-128-gcm", Port: 50021, SingleUser: true, Enabled: true, Status: "active"}, Server: shared.Server{IPv6: "2001:db8::31"}, Password: "c2luZ2xlMTIzNDU2Nzg5MA=="},
+	)
+	for _, format := range []string{"uri", "mihomo", "stash", "quanx", "loon"} {
+		t.Run(format, func(t *testing.T) {
+			body, excluded, err := subconv.Render(format, items)
+			got := goldenRecord(body, excluded, err)
+			if format == "uri" {
+				decoded, derr := base64.StdEncoding.DecodeString(string(body))
+				if derr != nil {
+					t.Fatal(derr)
+				}
+				got += "### decoded\n" + string(decoded) + "\n"
+			}
+			checkGolden(t, format, got)
+		})
+	}
 	t.Run("unknown", func(t *testing.T) {
-		body, excluded, err := subconv.Render("clash", items)
+		body, excluded, err := subconv.Render("trojan", items)
 		if body != nil || excluded != nil {
 			t.Fatal("an unknown format must return nothing but the error")
 		}

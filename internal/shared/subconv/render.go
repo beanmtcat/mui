@@ -20,16 +20,41 @@ var renderers = map[string]Renderer{}
 
 func register(r Renderer) { renderers[r.Format()] = r }
 
+// aliases maps other accepted ?target= spellings to a format name.
+var aliases = map[string]string{
+	"singbox":      "sing-box",
+	"clash":        "mihomo",
+	"clash-meta":   "mihomo",
+	"shadowrocket": "uri",
+	"base64":       "uri",
+	"quantumultx":  "quanx",
+	"qx":           "quanx",
+}
+
 func init() {
 	register(singBoxRenderer{})
 	register(surgeRenderer{})
 	register(v2rayNRenderer{})
+	register(clashRenderer{format: "mihomo", client: "Mihomo", caps: mihomoCaps})
+	register(clashRenderer{format: "stash", client: "Stash", caps: stashCaps})
+	register(uriRenderer{caps: shadowrocketCaps})
+	register(quanXRenderer{caps: quanXCaps})
+	register(loonRenderer{caps: loonCaps})
 }
 
-// Lookup returns the renderer for a format.
+// Lookup returns the renderer for a format name or one of its aliases.
 func Lookup(format string) (Renderer, bool) {
+	if name, ok := aliases[format]; ok {
+		format = name
+	}
 	r, ok := renderers[format]
 	return r, ok
+}
+
+// Formats lists the format names in a stable order, for error messages and
+// the admin interface.
+func Formats() []string {
+	return []string{"surge", "sing-box", "v2rayn", "uri", "mihomo", "stash", "quanx", "loon"}
 }
 
 // Render renders items in a format. excluded lists each left-out node as
