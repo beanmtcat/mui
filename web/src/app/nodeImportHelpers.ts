@@ -6,7 +6,7 @@ export function importSummary(plan: NodeImportPlan) {
   const count = (s: NodeImportStatus) => plan.lines.filter((l) => l.status === s).length;
   return {
     create: count("create"), duplicate: count("duplicate"), unsupported: count("unsupported"), invalid: count("invalid"),
-    newServers: plan.servers.filter((s) => s.new).length, reused: plan.servers.filter((s) => !s.new).length,
+    newServers: plan.servers.filter((s) => s.new).length, reused: new Set(plan.servers.filter((s) => !s.new).map((s) => s.id)).size,
   };
 }
 
@@ -23,4 +23,3 @@ export function importRequest(text: string, plan: NodeImportPlan, selected: Set<
   }
   return { text, lines, servers };
 }
-

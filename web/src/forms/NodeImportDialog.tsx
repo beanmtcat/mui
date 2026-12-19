@@ -103,6 +103,7 @@ export default function NodeImportDialog() {
       <textarea
         aria-label="分享链接"
         rows={plan ? 4 : 10}
+        readOnly={busy}
         spellCheck={false}
         className="mono"
         value={text}

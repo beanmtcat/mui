@@ -1,8 +1,8 @@
-# 订阅协议转换方案（设计稿）
+# 订阅协议转换方案
 
-> 状态：方案讨论稿，尚未实现。文中“待实测”的兼容性结论需在对应客户端上验证后再写进渲染器。
+> P1–P4 已实现。第 1 节记录改造前的行为，第 5 节保留初始设计。已定范围见第 10–12 节。“待实测”的组合继续跳过，待对应客户端验证后再启用。
 
-## 1. 现状
+## 1. 改造前的行为
 
 ### 1.1 代码位置
 
@@ -105,7 +105,7 @@ P2 一次加入表中全部 target（2026-12-19 已定）。
 1. 矩阵写成代码里的能力表：每个渲染器实现 `Check(p ProxyNode) error`，返回中文原因（例如“Mihomo 不支持 Snell v5，请改用 Surge / sing-box 链接”）。表格中的结论以这张能力表为准，并有测试覆盖。
 2. ⚠️ 项**默认按不支持处理**，实测通过后再打开，避免下发客户端解析失败的配置。部分客户端遇到一个不认识的节点就会让整份配置导入失败。
 3. 跳过的节点：公开下载只是不输出该节点；后台“预览”（带 target）列出跳过原因；后台“查看链接”弹窗按客户端提示“该订阅有 N 个节点不会出现在 X 中”。
-4. 名称和字段转义按格式处理：Surge/Loon/QX 继续拒绝含保留字符的名称；YAML 和 JSON 一律通过序列化库生成，**禁止字符串拼接**。
+4. sing-box 为重名节点追加数字后缀，跳过已有名称。ShadowTLS 出站使用同一套规则，确保每个 `detour` 都指向对应的出站。名称和字段转义按格式处理：Surge/Loon/QX 继续拒绝含保留字符的名称；YAML 和 JSON 一律通过序列化库生成，**禁止字符串拼接**。
 
 ### 3.3 成员校验的变化
 
@@ -154,6 +154,7 @@ UA 映射（P3 实现，规则与访问日志的客户端识别共用一张表�
 ### 4.1 Mihomo 完整配置模板（P3）
 
 - 模式与 Surge 模板一致：内置默认模板（`internal/shared/subconv/mihomo_profile.yaml`）+ 后台可新建、编辑的自定义模板，订阅可选模板；默认模板未自定义时随版本升级。
+- 保存和渲染时只接受一份 YAML 文档，各层映射中的键不得重复。重复键错误会标明两处行号。
 - 模板是一份 Mihomo YAML 配置：顶层 `proxies` 由面板生成（模板中不能自带非空 `proxies`）；`proxy-groups` 的 `proxies` 列表里写字符串 `"{{PROXY_NAMES}}"`（必须加引号）会被替换为全部节点名，至少一个代理组要引用它；`rules` 必须以 `MATCH,` 规则结尾。渲染通过 yaml 库解析和重新编码，保留模板中的注释和键顺序。
 - 节点与模板中的代理组或内置策略（`DIRECT`、`REJECT`、`REJECT-DROP`、`PASS`、`COMPATIBLE`）重名、或与前面的节点重名时，不放入配置并给出原因；没有可用节点、模板不合法时返回 503 并说明原因。
 - 存储：新表 `mui_mihomo_templates`，结构与 `mui_surge_templates` 相同，订阅新增 `mihomoTemplateId` 字段；Surge 模板表和数据不动。
@@ -223,7 +224,8 @@ type Renderer interface {
    - 一键导入链接（`surge:///install-config?url=`、`clash://install-config?url=`、`sing-box://import-remote-profile?url=`、`shadowrocket://add/sub://…`、`quantumult-x:///add-resource?remote-resource=…`；各 scheme 以客户端文档为准，实测后再加）；
    - 该客户端会跳过的节点及原因（调用预览接口，带 `?target=`）；
    - 已有的 Surge 导入帮助移到 Surge 页签。
-3. **预览**：`GET /api/subscriptions/{id}/preview?target=&profile=` 加一个格式下拉框。
+3. **预览**：用格式下拉框选择节点列表、Surge 或 Mihomo 完整配置。`GET /api/subscriptions/{id}/preview?target=mihomo&profile=1` 和下载共用模板与筛选逻辑。无可用节点时，下载返回 503，后台预览返回 200、`count=0`、空正文、`problem` 和 `excluded`。链接页用 `summary=1` 只取检查结果。预览不记下载日志。旧版订阅只保存令牌哈希时，Surge 完整配置预览省略 `#!MANAGED-CONFIG` 行，并通过 `notice` 提示。原链接下载仍包含自动更新地址。Surge 模板只展开一次，节点名或密码里的占位符按原文保留。
+   - 自动识别表单用 `POST /api/subscriptions/compatibility` 传入 `nodeIds` 和 `routeIds`，按客户端显示协议和名称兼容性提示。检查不读取密码，实际生效状态、凭据和完整配置重名以保存后的预览为准。
 4. **访问记录**：显示 target 列。
 5. 第 3 阶段：“Surge 模板”页泛化为“配置模板”，按类型（Surge / Mihomo / sing-box）管理。
 
@@ -257,7 +259,7 @@ type Renderer interface {
 
 ## 9. 测试
 
-1. **重构等价测试（第 1 阶段的关键）**：重构前先为现有 `sing-box`、`surge`、`surge profile`、`v2rayn` 输出生成 golden 文件（`internal/shared/subconv/testdata/*.golden`），重构后必须逐字节一致。现有 `subscription_test.go`、`surge_profile_test.go` 保留。
+1. **重构等价测试（第 1 阶段的关键）**：重构前先为现有 `sing-box`、`surge`、`surge profile`、`v2rayn` 输出生成 golden 文件（`internal/shared/subconv/testdata/*.golden`），重构后必须逐字节一致。现有 `subscription_test.go`、`surge_profile_test.go` 保留。后续修复将 sing-box 内部 ShadowTLS 标签改为 `shadowtls-节点名`，冲突时追加数字，并同步修改 `detour`。手工引用旧内部标签的配置需要更新。
 2. **能力矩阵表驱动测试**：协议（含 SS 各加密方式、Snell v5/v6 ± obfs、旧 `userkey`、AnyTLS、SOCKS5）× target，断言输出或跳过及原因文案。矩阵改动必须同时改测试。
 3. **语法回读**：Mihomo 输出用 YAML 库解析回来，校验字段；sing-box 输出 `json.Unmarshal`，CI 中有 sing-box 可执行文件时再跑 `sing-box check`；URI 解析回来与原值比较（含中文名、`+`、`@`、`:` 等特殊字符）。
 4. **泄露测试**：输出中不出现节点 ID、服务器 ID、内层端口、未发布的 IP。
@@ -317,12 +319,12 @@ type Renderer interface {
 
 ### 12.3 重复与校验
 
-- 地址、端口、协议都相同视为重复：与面板中已有节点（按其发布地址比较）重复时标“已存在，将跳过”；同一次粘贴内重复时，后出现的行标“与第 N 行重复，将跳过”。不会覆盖已有节点。
+- 地址、端口、协议都相同视为重复：与面板中已有节点（按其发布地址比较）重复时标“已存在，将跳过”；同一次粘贴内重复时，后出现的行标“与第 N 行重复，将跳过”。不会覆盖已有节点。导入的发布地址固定为分享链接中的规范化地址。若多条地址复用同一服务器，按服务器 ID 统一检查端口冲突。
 - 外部节点固定单用户、允许直连，与手工录入外部节点的规则一致；预览和确认都复用节点创建的同一套校验（协议与加密方式、端口、名称长度、密码 / PSK 规则、同服务器端口冲突、AnyTLS 域名等），不通过的行标“无法导入”和原因。
 
 ### 12.4 接口与事务
 
 - `POST /api/nodes/import/parse`：请求 `{"text": "..."}`，只解析、不写库。逐行返回行号、状态（`create` 将导入 / `duplicate` / `unsupported` / `invalid`）、协议、名称、地址、端口、原因，以及服务器归属（复用的服务器 ID 和名称，或新建服务器的临时键、默认名称和国家代码）。响应不回传密码。
-- `POST /api/nodes/import`：请求 `{"text": "...", "lines": [行号...], "servers": {"临时键": {"name": "...", "country": "XX"}}}`。服务端重新解析同一段文本（不信任前端预览结果），只导入勾选且状态为“将导入”的行；任一勾选行在确认时校验失败（例如预览后有人占用了端口），**整体回滚、不写入任何服务器或节点**，返回 409 和逐行原因；全部通过时在一个事务里建服务器和节点，返回新建的服务器和节点，写一条 `node.import` 审计日志。
-- 选择整体回滚而不是部分成功：导入是一次性的批量动作，部分成功会留下只有一部分节点的新服务器，管理员很难判断哪些要重导；整体回滚后改正预览里的问题再导一次即可，重复项会被自动跳过。
+- `POST /api/nodes/import`：请求 `{"text": "...", "lines": [行号...], "servers": {"临时键": {"name": "...", "country": "XX"}}}`。服务端重新解析同一段文本（不信任前端预览结果），只导入勾选且状态为“将导入”的行；任一勾选行在确认时校验失败（包括行号不存在、已重复、不支持或预览后端口被占用），**整体回滚、不写入任何服务器或节点**，返回 409 和逐行原因；全部通过时在一个事务里建服务器和节点，返回新建的服务器和节点，写一条 `node.import` 审计日志。
+- 选择整体回滚而不是部分成功：导入是一次性的批量动作，部分成功会留下只有一部分节点的新服务器，管理员很难判断哪些要重导；整体回滚后改正预览里的问题再导一次即可，预览中的重复项默认不勾选。
 - 导入的节点立即可以在订阅里选择；外部节点不排队下发任务。

@@ -1503,3 +1503,11 @@ form.totpBox {
   color: var(--muted);
   font-size: 13px;
 }
+.subscriptionSkipped details {
+  margin-block: 6px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.subscriptionSkipped summary {
+  cursor: pointer;
+}

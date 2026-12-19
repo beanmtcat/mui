@@ -42,7 +42,7 @@
       "type": "shadowsocks"
     },
     {
-      "detour": "shadowtls-snell-v5-stls",
+      "detour": "shadowtls-Snell v5 TLS",
       "obfs_mode": "http",
       "psk": "snell-psk-1234",
       "server": "203.0.113.5",
@@ -55,7 +55,7 @@
       "password": "stls-password-1",
       "server": "203.0.113.5",
       "server_port": 50005,
-      "tag": "shadowtls-snell-v5-stls",
+      "tag": "shadowtls-Snell v5 TLS",
       "tls": {
         "enabled": true,
         "server_name": "www.apple.com"
@@ -64,7 +64,7 @@
       "version": 3
     },
     {
-      "detour": "shadowtls-snell-v6-stls",
+      "detour": "shadowtls-Snell v6 TLS",
       "mode": "default",
       "psk": "snell-v6-psk-1234",
       "server": "203.0.113.6",
@@ -77,7 +77,7 @@
       "password": "stls-password-2",
       "server": "203.0.113.6",
       "server_port": 50006,
-      "tag": "shadowtls-snell-v6-stls",
+      "tag": "shadowtls-Snell v6 TLS",
       "tls": {
         "enabled": true,
         "server_name": "www.apple.com"
@@ -86,7 +86,7 @@
       "version": 3
     },
     {
-      "detour": "shadowtls-snell-legacy",
+      "detour": "shadowtls-Snell 旧 Agent",
       "obfs_mode": "tls",
       "psk": "snell-psk-legacy",
       "server": "203.0.113.7",
@@ -100,7 +100,7 @@
       "password": "stls-password-3",
       "server": "203.0.113.7",
       "server_port": 50007,
-      "tag": "shadowtls-snell-legacy",
+      "tag": "shadowtls-Snell 旧 Agent",
       "tls": {
         "enabled": true,
         "server_name": "www.example.com"
@@ -204,7 +204,7 @@
       "type": "shadowsocks"
     },
     {
-      "detour": "shadowtls-badstls",
+      "detour": "shadowtls-ShadowTLS 密码换行",
       "psk": "p",
       "server": "203.0.113.22",
       "server_port": 8,
@@ -216,7 +216,7 @@
       "password": "a\nb",
       "server": "203.0.113.22",
       "server_port": 8,
-      "tag": "shadowtls-badstls",
+      "tag": "shadowtls-ShadowTLS 密码换行",
       "tls": {
         "enabled": true,
         "server_name": "www.example.com"

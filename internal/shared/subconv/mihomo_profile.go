@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -41,13 +42,50 @@ func mapValue(m *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
+func checkMihomoKeys(node *yaml.Node) error {
+	if node.Kind == yaml.MappingNode {
+		lines := make(map[string]int, len(node.Content)/2)
+		for i := 0; i < len(node.Content); i += 2 {
+			key := node.Content[i]
+			if key.Kind != yaml.ScalarNode {
+				return fmt.Errorf("Mihomo 配置模板第 %d 行需要简单的键名，{{PROXY_NAMES}} 必须加引号", key.Line)
+			}
+			if first, ok := lines[key.Value]; ok {
+				return fmt.Errorf("Mihomo 配置模板第 %d 行的键 %q 与第 %d 行重复", key.Line, key.Value, first)
+			}
+			lines[key.Value] = key.Line
+		}
+	}
+	for _, child := range node.Content {
+		if err := checkMihomoKeys(child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func parseMihomoTemplate(template string) (mihomoTemplate, error) {
+	if len(template) > maxMihomoProfileTemplate {
+		return mihomoTemplate{}, errors.New("Mihomo 配置模板不能超过 64 KiB")
+	}
+	if strings.ContainsAny(template, "\x00\r") {
+		return mihomoTemplate{}, errors.New("Mihomo 配置模板包含无效字符")
+	}
 	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(template), &doc); err != nil {
+	decoder := yaml.NewDecoder(strings.NewReader(template))
+	if err := decoder.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
 		return mihomoTemplate{}, fmt.Errorf("Mihomo 配置模板不是有效的 YAML：%v", err)
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return mihomoTemplate{}, errors.New("Mihomo 配置模板必须是 YAML 键值对配置")
+	}
+	if err := decoder.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return mihomoTemplate{}, errors.New("Mihomo 配置模板只能包含一份 YAML 文档")
+	}
+	// Decoding into yaml.Node preserves comments and key order but skips
+	// duplicate-key checks. Validate keys before looking up any field.
+	if err := checkMihomoKeys(&doc); err != nil {
+		return mihomoTemplate{}, err
 	}
 	t := mihomoTemplate{doc: &doc, root: doc.Content[0]}
 	if proxies := mapValue(t.root, "proxies"); proxies != nil && !(proxies.Kind == yaml.SequenceNode && len(proxies.Content) == 0) && !(proxies.Kind == yaml.ScalarNode && proxies.Tag == "!!null") {
@@ -87,12 +125,6 @@ func parseMihomoTemplate(template string) (mihomoTemplate, error) {
 // could not receive the subscription's nodes. CRLF is normalised first.
 func ValidateMihomoProfileTemplate(template string) (string, error) {
 	template = strings.ReplaceAll(template, "\r\n", "\n")
-	if len(template) > maxMihomoProfileTemplate {
-		return "", errors.New("Mihomo 配置模板不能超过 64 KiB")
-	}
-	if strings.ContainsAny(template, "\x00\r") {
-		return "", errors.New("Mihomo 配置模板包含无效字符")
-	}
 	if _, err := parseMihomoTemplate(template); err != nil {
 		return "", err
 	}
@@ -107,11 +139,7 @@ func RenderMihomoProfile(items []shared.SubscriptionItem, template string) ([]by
 	if template == "" {
 		template = DefaultMihomoProfileTemplate
 	}
-	template, err := ValidateMihomoProfileTemplate(template)
-	if err != nil {
-		return nil, nil, err
-	}
-	t, err := parseMihomoTemplate(template)
+	t, err := parseMihomoTemplate(strings.ReplaceAll(template, "\r\n", "\n"))
 	if err != nil {
 		return nil, nil, err
 	}

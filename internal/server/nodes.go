@@ -82,7 +82,15 @@ func (a *App) nodes(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 404, "服务器不存在")
 		return
 	}
-	others, _ := a.serverPortConflictNodes(n.ServerID)
+	if shared.ExternalManaged(server) {
+		a.externalNodeMu.Lock()
+		defer a.externalNodeMu.Unlock()
+	}
+	others, err := a.serverPortConflictNodes(n.ServerID)
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
 	if code, err := a.validateNodeCreate(server, &n, others); err != nil {
 		errorJSON(w, code, err.Error())
 		return
@@ -482,7 +490,15 @@ func (a *App) nodeByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	others, _ := a.serverPortConflictNodes(n.ServerID)
+	if shared.ExternalManaged(server) {
+		a.externalNodeMu.Lock()
+		defer a.externalNodeMu.Unlock()
+	}
+	others, err := a.serverPortConflictNodes(n.ServerID)
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
 	for _, other := range others {
 		if shared.PortConflict(n, other) {
 			errorJSON(w, 409, "端口已被其他节点占用")

@@ -98,7 +98,14 @@ func (a *App) planNodeImport(text string, overrides map[string]importServerOverr
 		}
 	}
 	existing := map[string]bool{}
+	// Multiple addresses can resolve to one existing server. All of its
+	// listeners share a port namespace, including new ones in this batch.
+	occupied := map[string][]shared.Node{}
 	for _, n := range nodes {
+		occupied[n.ServerID] = append(occupied[n.ServerID], n)
+		if src := n.MigratingFromServerID; src != "" && src != n.ServerID && !n.Deleting {
+			occupied[src] = append(occupied[src], restoreMigratingNodeForSource(n, src))
+		}
 		host, ok := subconv.NormalizeImportHost(shared.PublishedAddress(shared.SubscriptionItem{Node: n, Server: serverByID[n.ServerID]}))
 		if ok {
 			existing[importKey(host, n.Port, n.Protocol)] = true
@@ -106,8 +113,7 @@ func (a *App) planNodeImport(text string, overrides map[string]importServerOverr
 	}
 
 	plan := &importPlan{Lines: []importLineView{}, Servers: []importServerView{}, servers: map[string]*importServerView{}, nodes: map[int]shared.Node{}, passwords: map[int]string{}}
-	seen := map[string]int{}            // import key -> first line
-	batch := map[string][]shared.Node{} // server key -> nodes this import adds
+	seen := map[string]int{} // import key -> first line
 	for _, l := range links {
 		view := importLineView{Line: l.Line, Scheme: l.Scheme, Protocol: l.Protocol, Method: l.Method, Name: l.Name, Port: l.Port, Reason: l.Reason}
 		if l.Host != "" {
@@ -146,12 +152,7 @@ func (a *App) planNodeImport(text string, overrides map[string]importServerOverr
 			target = serverByID[sv.ID]
 		}
 		n := importNode(l, target.ID)
-		others := batch[sv.Key]
-		if sv.ID != "" {
-			owned, _ := a.serverPortConflictNodes(sv.ID)
-			others = append(owned, others...)
-		}
-		if _, err := a.validateNodeCreate(target, &n, others); err != nil {
+		if _, err := a.validateNodeCreate(target, &n, occupied[target.ID]); err != nil {
 			view.Status, view.Reason = importInvalid, err.Error()
 		} else if err := validateExternalNodeCredentials(n, l.Password, ""); err != nil {
 			view.Status, view.Reason = importInvalid, err.Error()
@@ -160,7 +161,7 @@ func (a *App) planNodeImport(text string, overrides map[string]importServerOverr
 		} else {
 			view.Status = importCreate
 			if inBatch {
-				batch[sv.Key] = append(batch[sv.Key], n)
+				occupied[target.ID] = append(occupied[target.ID], n)
 			}
 			plan.nodes[l.Line], plan.passwords[l.Line] = n, l.Password
 		}
@@ -235,7 +236,7 @@ func importNode(l subconv.ImportedLink, serverID string) shared.Node {
 	// one batch must not share the empty ID. The real ID is set on import.
 	n := shared.Node{
 		ID: "import-" + strconv.Itoa(l.Line), ServerID: serverID, Name: l.Name, Protocol: l.Protocol, Port: l.Port, Listen: "0.0.0.0",
-		Direct: true, Enabled: true, SingleUser: true, Status: "pending",
+		PublishAddress: l.Host, Direct: true, Enabled: true, SingleUser: true, Status: "pending",
 	}
 	switch l.Protocol {
 	case "ss":
@@ -307,27 +308,29 @@ func (a *App) nodeImport(w http.ResponseWriter, r *http.Request) {
 	for _, line := range in.Lines {
 		selected[line] = true
 	}
-	a.nodeImportMu.Lock()
-	defer a.nodeImportMu.Unlock()
+	a.externalNodeMu.Lock()
+	defer a.externalNodeMu.Unlock()
 	plan, err := a.planNodeImport(in.Text, in.Servers, selected)
 	if err != nil {
 		importError(w, err)
 		return
 	}
-	failed, skipped, create := []importLineView{}, []importLineView{}, []importLineView{}
+	failed, create := []importLineView{}, []importLineView{}
 	for _, l := range plan.Lines {
 		if !selected[l.Line] {
 			continue
 		}
-		switch l.Status {
-		case importCreate:
+		delete(selected, l.Line)
+		if l.Status == importCreate {
 			create = append(create, l)
-		case importInvalid:
+		} else {
 			failed = append(failed, l)
-		default:
-			skipped = append(skipped, l)
 		}
 	}
+	for line := range selected {
+		failed = append(failed, importLineView{Line: line, Status: importInvalid, Reason: "未找到该行，请重新解析"})
+	}
+	sort.Slice(failed, func(i, j int) bool { return failed[i].Line < failed[j].Line })
 	newServers := map[string]shared.Server{}
 	checked := map[string]bool{}
 	serverErrors := []string{}
@@ -353,10 +356,6 @@ func (a *App) nodeImport(w http.ResponseWriter, r *http.Request) {
 			details = append(details, fmt.Sprintf("第 %d 行：%s", l.Line, l.Reason))
 		}
 		writeJSON(w, 409, map[string]any{"error": "导入未执行，未写入任何服务器或节点。" + strings.Join(details, "；"), "failed": failed, "serverErrors": serverErrors})
-		return
-	}
-	if len(create) == 0 {
-		writeJSON(w, 409, map[string]any{"error": "勾选的条目都已存在或不支持，没有可导入的节点", "failed": failed, "skipped": skipped})
 		return
 	}
 	tx, err := a.Store.DB.Begin()
@@ -400,6 +399,6 @@ func (a *App) nodeImport(w http.ResponseWriter, r *http.Request) {
 	if len(createdServers) > 0 {
 		a.invalidatePublicStatusSnapshot()
 	}
-	a.auditRequest(r, "node.import", "", fmt.Sprintf("导入 %d 个外部节点，新建 %d 台服务器，跳过 %d 条", len(createdNodes), len(createdServers), len(skipped)))
-	writeJSON(w, 201, map[string]any{"servers": createdServers, "nodes": createdNodes, "skipped": skipped})
+	a.auditRequest(r, "node.import", "", fmt.Sprintf("导入 %d 个外部节点，新建 %d 台服务器", len(createdNodes), len(createdServers)))
+	writeJSON(w, 201, map[string]any{"servers": createdServers, "nodes": createdNodes, "skipped": []importLineView{}})
 }

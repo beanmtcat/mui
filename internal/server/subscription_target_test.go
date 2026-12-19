@@ -101,8 +101,14 @@ func TestSubscriptionTargets(t *testing.T) {
 	if rec := subscriptionGet(p, "/s/"+token+"?target=stash&profile=1"); rec.Code != 400 {
 		t.Fatalf("profile for stash: %d %s", rec.Code, rec.Body)
 	}
-	if rec := subscriptionGet(p, "/s/"+token+"?target=surge&profile=1"); rec.Code != 200 || !strings.Contains(rec.Body.String(), "?target=surge&profile=1 interval=") {
-		t.Fatalf("surge profile via target: %d %s", rec.Code, rec.Body)
+	profile := subscriptionGet(p, "/s/"+token+"?target=surge&profile=1")
+	header, body, ok := strings.Cut(profile.Body.String(), "\n\n")
+	if profile.Code != 200 || !ok || !strings.Contains(header, token+"?target=surge&profile=1 interval=") {
+		t.Fatalf("surge profile via target: %d %s", profile.Code, profile.Body)
+	}
+	code, preview, _ := p.do("GET", "/api/subscriptions/"+sub.ID+"/preview?target=surge&profile=1", nil, nil)
+	if code != 200 || preview["content"] != body || !strings.Contains(fmt.Sprint(preview["notice"]), "自动更新地址") {
+		t.Fatalf("legacy preview must omit only the managed URL: %d %v", code, preview)
 	}
 	// SS 2022 multi-user is untested in Quantumult X: nothing to serve.
 	if rec := subscriptionGet(p, "/s/"+token2022+"?target=quanx"); rec.Code != 503 || !strings.Contains(rec.Body.String(), "待实测") {
@@ -132,7 +138,7 @@ func TestSubscriptionTargets(t *testing.T) {
 		t.Fatalf("access log API: %d %s", rec.Code, rec.Body)
 	}
 
-	code, preview, _ := p.do("GET", "/api/subscriptions/"+sub.ID+"/preview?target=quanx", nil, nil)
+	code, preview, _ = p.do("GET", "/api/subscriptions/"+sub.ID+"/preview?target=quanx", nil, nil)
 	if code != 200 || preview["target"] != "quanx" || preview["count"] != float64(1) || !strings.Contains(fmt.Sprint(preview["excluded"]), "SS2022: SS 2022 在 Quantumult X 中待实测") {
 		t.Fatalf("preview: %d %v", code, preview)
 	}
@@ -245,6 +251,9 @@ func TestAutoSubscriptionAndMihomoProfile(t *testing.T) {
 		t.Fatalf("invalid Mihomo template: %d %v", code, out)
 	}
 	custom := "mode: rule\nproxy-groups:\n  - name: 我的组\n    type: select\n    proxies: [\"{{PROXY_NAMES}}\"]\nrules:\n  - MATCH,我的组\n"
+	if code, out, _ := p.do("POST", "/api/mihomo-templates", map[string]any{"name": "重复键", "template": custom + "rules: []\n"}, nil); code != 400 || !strings.Contains(fmt.Sprint(out), "重复") {
+		t.Fatalf("duplicate rules key: %d %v", code, out)
+	}
 	code, tpl, _ := p.do("POST", "/api/mihomo-templates", map[string]any{"name": "自定义", "template": custom}, nil)
 	if code != 201 {
 		t.Fatalf("create Mihomo template: %d %v", code, tpl)
@@ -263,6 +272,9 @@ func TestAutoSubscriptionAndMihomoProfile(t *testing.T) {
 	}
 	if rec := subscriptionGetUA(p, path+"?target=mihomo&profile=1", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), "name: 我的组") || strings.Contains(rec.Body.String(), "漏网之鱼") {
 		t.Fatalf("custom Mihomo template not used: %d %s", rec.Code, rec.Body)
+	}
+	if code, preview, _ := p.do("GET", "/api/subscriptions/"+created["id"].(string)+"/preview?target=clash&profile=1", nil, nil); code != 200 || !strings.Contains(fmt.Sprint(preview["content"]), "name: 我的组") {
+		t.Fatalf("custom template missing from preview: %d %v", code, preview)
 	}
 	if code, out, _ := p.do("DELETE", "/api/mihomo-templates/"+tpl["id"].(string), nil, nil); code != 409 {
 		t.Fatalf("delete a template in use: %d %v", code, out)
@@ -285,5 +297,73 @@ func TestAutoSubscriptionAndMihomoProfile(t *testing.T) {
 		if !logged[want] {
 			t.Fatalf("access log lacks %q: %v", want, logged)
 		}
+	}
+}
+
+func TestAutoEmptyAndProfilePreviews(t *testing.T) {
+	p := newTestMui(t)
+	text := "anytls://example-pass@node.example.test:443#日本\n" +
+		ssLink("aes-256-gcm", "test-password", "edge.example.test:443", "DIRECT") + "\n" +
+		ssLink("aes-256-gcm", "test-password", "edge.example.test:8443", "regular")
+	code, out, _ := p.do("POST", "/api/nodes/import", map[string]any{"text": text, "lines": []int{1, 2, 3}, "servers": map[string]any{"addr:edge.example.test": map[string]string{"name": "edge", "country": "JP"}}}, nil)
+	if code != 201 {
+		t.Fatalf("import: %d %v", code, out)
+	}
+	var ids []string
+	for _, n := range out["nodes"].([]any) {
+		ids = append(ids, n.(map[string]any)["id"].(string))
+	}
+	newSub := func(nodes []string) (string, string) {
+		code, sub, _ := p.do("POST", "/api/subscriptions", map[string]any{"name": "auto", "format": "auto", "nodeIds": nodes}, nil)
+		if code != 201 {
+			t.Fatalf("create: %d %v", code, sub)
+		}
+		return strings.TrimPrefix(sub["url"].(string), p.app.PublicURL), "/api/subscriptions/" + sub["id"].(string) + "/preview"
+	}
+	path, preview := newSub(ids[:1])
+	for _, ua := range []string{"Stash/2.4", "Shadowrocket/2070", "Unknown/1.0"} {
+		for _, suffix := range []string{"", "?target=auto"} {
+			r := subscriptionGetUA(p, path+suffix, ua)
+			if r.Code != 503 || !strings.Contains(r.Body.String(), "待实测") || r.Header().Get("Vary") != "User-Agent" {
+				t.Errorf("%s %s: %d %s", ua, suffix, r.Code, r.Body)
+			}
+		}
+	}
+	code, out, _ = p.do("POST", "/api/subscriptions/compatibility", map[string]any{"nodeIds": ids[:1]}, nil)
+	if code != 200 || out["mihomo"] != nil || !strings.Contains(mustJSON(out["stash"]), "日本") || strings.Contains(mustJSON(out), "example-pass") {
+		t.Fatalf("draft warnings: %d %v", code, out)
+	}
+	if rec := subscriptionGet(p, preview+"?target=stash&profile=1"); rec.Code != 400 {
+		t.Fatalf("invalid preview %d", rec.Code)
+	}
+	onlyReserved, reservedPreview := newSub(ids[1:2])
+	mixed, mixedPreview := newSub(ids[1:])
+	for _, target := range []string{"mihomo", "surge"} {
+		q := "?target=" + target
+		code, list, _ := p.do("GET", reservedPreview+q, nil, nil)
+		if code != 200 || list["count"] != float64(1) {
+			t.Fatalf("list: %v", list)
+		}
+		q += "&profile=1"
+		code, blocked, _ := p.do("GET", reservedPreview+q, nil, nil)
+		if code != 200 || blocked["count"] != float64(0) || blocked["content"] != "" || blocked["problem"] == "" || !strings.Contains(mustJSON(blocked["excluded"]), "DIRECT") {
+			t.Fatalf("blocked: %d %v", code, blocked)
+		}
+		if rec := subscriptionGet(p, onlyReserved+q); rec.Code != 503 {
+			t.Fatalf("blocked download: %d", rec.Code)
+		}
+		code, prev, _ := p.do("GET", mixedPreview+q, nil, nil)
+		_, summary, _ := p.do("GET", mixedPreview+q+"&summary=1", nil, nil)
+		if summary["content"] != "" || summary["count"] != prev["count"] || mustJSON(summary["excluded"]) != mustJSON(prev["excluded"]) {
+			t.Fatalf("expected preview diagnostics without configuration: %v", summary)
+		}
+		rec := subscriptionGet(p, mixed+q)
+		if code != 200 || rec.Code != 200 || prev["count"] != float64(1) || prev["content"] != rec.Body.String() || !strings.Contains(mustJSON(prev["excluded"]), "DIRECT") {
+			t.Fatalf("preview mismatch: %d %v", code, prev)
+		}
+	}
+	var count int
+	if err := p.store.DB.QueryRow("SELECT COUNT(*) FROM mui_subscription_access").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("previews/failed downloads logged: %d %v", count, err)
 	}
 }

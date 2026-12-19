@@ -169,6 +169,7 @@ func TestParseShareLinksLimitsAndComments(t *testing.T) {
 
 func TestDetectRegion(t *testing.T) {
 	cases := map[string]string{
+		"印度尼西亚 01": "ID", "印度尼西亞": "ID", "印度 02": "IN",
 		"🇯🇵 东京 01": "JP", "🇬🇧 London": "GB", "香港 IPLC": "HK", "Hong Kong 02": "HK", "US-LA-01": "US", "HK01": "HK",
 		"UK 01": "GB", "日本 Osaka": "JP", "in the cloud": "", "hk lower": "", "HKBN": "", "Germany": "DE", "": "",
 	}

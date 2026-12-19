@@ -13,9 +13,6 @@ import (
 // ProxyNode holds only what a client configuration needs.
 type ProxyNode struct {
 	Name string
-	// Tag is a stable identifier for references inside one document, such as
-	// the sing-box ShadowTLS detour tag.
-	Tag  string
 	Type string // ss | snell | anytls | socks5, or an unsupported protocol name
 	// Active is false for a node that is disabled or not yet live.
 	Active bool
@@ -67,7 +64,6 @@ func Normalize(item shared.SubscriptionItem) ProxyNode {
 	}
 	return ProxyNode{
 		Name:     n.Name,
-		Tag:      n.ID,
 		Type:     n.Protocol,
 		Active:   n.Enabled && n.Status == "active",
 		Server:   shared.PublishedAddress(item),

@@ -124,9 +124,8 @@ type App struct {
 	// server, so two overlapping drags could otherwise interleave per-server
 	// writes and leave a mix of both orders.
 	serverReorderMu sync.Mutex
-	// nodeImportMu serializes paste imports so two confirms of the same text
-	// cannot both pass the duplicate check.
-	nodeImportMu          sync.Mutex
+	// Hold across external node validation and writes, including bulk imports.
+	externalNodeMu        sync.Mutex
 	idsMu                 sync.Mutex
 	idsFailWindows        map[string][]idsFailSample
 	idsBruteBursts        map[string]idsBruteBurst
@@ -421,6 +420,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /api/clients/accesses", a.require(a.clientAccesses))
 	mux.HandleFunc("GET /api/clients/connections", a.require(a.clientConnections))
 	mux.HandleFunc("POST /api/subscriptions", a.require(a.subscriptions))
+	mux.HandleFunc("POST /api/subscriptions/compatibility", a.require(a.subscriptionCompatibility))
 	mux.HandleFunc("PATCH /api/subscriptions/{id}", a.require(a.subscriptionByID))
 	mux.HandleFunc("DELETE /api/subscriptions/{id}", a.require(a.subscriptionByID))
 	mux.HandleFunc("GET /api/subscriptions/{id}/preview", a.require(a.previewSubscription))

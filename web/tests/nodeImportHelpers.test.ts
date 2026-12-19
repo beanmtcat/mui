@@ -34,3 +34,8 @@ test("importRequest falls back to the preview's default server name", () => {
   const req = importRequest("t", plan, new Set([2]), {});
   assert.deepEqual(req.servers, { "addr:5.6.7.8": { name: "5.6.7.8", country: "" } });
 });
+
+test("importSummary counts multiple addresses of a reused server only once", () => {
+  const alias = { ...plan.servers[2], key: "addr:edge.example.test", address: "edge.example.test" };
+  assert.equal(importSummary({ ...plan, servers: [...plan.servers, alias] }).reused, 1);
+});

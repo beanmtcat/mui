@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useEffect, useState } from "react";
-import { api, apiErrorDetail } from "../api";
+import { PreviewSummary, useSubscriptionPreview } from "./SubscriptionPreview";
 import { useApp } from "../app/context";
 import { MemoMaskedValue as MaskedValue } from "./secrets";
 
@@ -38,8 +38,6 @@ export const SUBSCRIPTION_CLIENTS: Client[] = [
   { id: "v2rayn", label: "v2rayN", target: "v2rayn", hint: "Base64 分享链接列表，添加到 v2rayN 的订阅分组；AnyTLS 节点需选择 sing-box 内核。" },
 ];
 
-type Compat = { count: number; excluded: string[] } | { error: string } | null;
-
 function withQuery(url: string, query: string) {
   return url + (url.includes("?") ? "&" : "?") + query;
 }
@@ -58,7 +56,6 @@ function SubscriptionLinks({ value, subscriptionId, format }: { value: string; s
   const clients = format === "auto" ? [AUTO_CLIENT, ...SUBSCRIPTION_CLIENTS] : SUBSCRIPTION_CLIENTS;
   const [active, setActive] = useState(() => format === "auto" ? "auto" : SUBSCRIPTION_CLIENTS.find((c) => c.target === format)?.id || "surge");
   const [showQR, setShowQR] = useState(false);
-  const [compat, setCompat] = useState<Compat>(null);
   const client = clients.find((c) => c.id === active) || clients[0];
   // Keep the subscription's own format on the original link, so what was
   // handed out before stays recognisable.
@@ -69,16 +66,10 @@ function SubscriptionLinks({ value, subscriptionId, format }: { value: string; s
   // link installs one (Mihomo), otherwise the subscription link.
   const qrText = client.id === "mihomo" ? profile : link;
 
-  useEffect(() => {
-    let current = true;
-    setCompat(null);
-    setShowQR(false);
-    if (client.target === "auto") return;
-    api<{ count: number; excluded: string[] }>(`/api/subscriptions/${subscriptionId}/preview?target=${enc(client.target)}`)
-      .then((result) => { if (current) setCompat({ count: result.count, excluded: result.excluded || [] }); })
-      .catch((err) => { if (current) setCompat({ error: apiErrorDetail(err) }); });
-    return () => { current = false; };
-  }, [subscriptionId, client.target]);
+  useEffect(() => setShowQR(false), [subscriptionId, client.target, value]);
+  const check = client.target !== "auto" && value.includes("/s/");
+  const listPreview = useSubscriptionPreview(check ? subscriptionId : "", client.target, false, true);
+  const profilePreview = useSubscriptionPreview(check && profile ? subscriptionId : "", client.target, true, true);
 
   if (!value.includes("/s/")) return <code>{value}</code>;
   return (
@@ -103,16 +94,8 @@ function SubscriptionLinks({ value, subscriptionId, format }: { value: string; s
           <p className="hint">完整配置链接：</p>
           <MaskedValue value={profile}><button type="button" onClick={() => void copy(profile)}>复制完整配置链接</button></MaskedValue>
         </>}
-        {client.target === "auto" ? null : compat === null
-          ? <p className="hint">正在检查该客户端可用的节点…</p>
-          : "error" in compat
-            ? <p className="hint">无法检查兼容性：{compat.error}</p>
-            : compat.excluded.length === 0
-              ? <p className="hint">全部 {compat.count} 个节点都会出现在 {client.label} 中。</p>
-              : <div className="subscriptionSkipped">
-                  <p className="hint">{compat.count} 个节点可用；以下 {compat.excluded.length} 个节点不会出现在 {client.label} 中：</p>
-                  <ul>{compat.excluded.map((line) => <li key={line}>{line}</li>)}</ul>
-                </div>}
+        {check && <PreviewSummary title="节点列表" result={listPreview} />}
+        {check && profile && <PreviewSummary title="完整配置" result={profilePreview} />}
         {client.id === "surge" && surgeImportHelp(link, profile)}
       </div>
     </div>

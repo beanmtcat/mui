@@ -126,11 +126,15 @@ func TestNodeImportParseAndConfirm(t *testing.T) {
 	_ = p.store.DB.QueryRow(`SELECT COUNT(*) FROM mui_operations`).Scan(&jobsBefore)
 	confirm["lines"] = []int{2, 3, 4, 5, 6, 7}
 	confirm["servers"] = map[string]any{agentKey: map[string]any{"name": " seller-2 ", "country": "us"}, plainKey: map[string]any{"name": "plain", "country": "DE"}}
+	if code, out, _ = p.do("POST", "/api/nodes/import", confirm, nil); code != 409 || len(out["failed"].([]any)) != 2 {
+		t.Fatalf("selected duplicate and unsupported lines must abort: %d %v", code, out)
+	}
+	confirm["lines"] = []int{3, 4, 5, 6}
 	code, out, _ = p.do("POST", "/api/nodes/import", confirm, nil)
 	if code != 201 {
 		t.Fatalf("import: %d %v", code, out)
 	}
-	if len(out["nodes"].([]any)) != 4 || len(out["servers"].([]any)) != 3 || len(out["skipped"].([]any)) != 2 {
+	if len(out["nodes"].([]any)) != 4 || len(out["servers"].([]any)) != 3 || len(out["skipped"].([]any)) != 0 {
 		t.Fatalf("import result: %v", out)
 	}
 	byName := map[string]map[string]any{}
@@ -240,5 +244,76 @@ func TestNodeImportRejectsBadRequests(t *testing.T) {
 	p.handler.ServeHTTP(rec, httptest.NewRequest("POST", "/api/nodes/import/parse", strings.NewReader(`{"text":"x"}`)))
 	if rec.Code < 400 {
 		t.Errorf("unauthenticated parse: %d", rec.Code)
+	}
+}
+
+func TestNodeImportServerAliases(t *testing.T) {
+	p := newTestMui(t)
+	code, out, _ := p.do("POST", "/api/servers", map[string]any{
+		"name": "seller", "country": "SG", "domain": "edge.example.test", "ipv4": "203.0.113.20",
+		"roles": []string{"exit"}, "managementMode": "external", "firewallMode": "manual",
+	}, nil)
+	if code != 201 {
+		t.Fatalf("server: %d %v", code, out)
+	}
+	text := ssLink("aes-256-gcm", "test-password", "203.0.113.20:443", "via-ip") + "\n" +
+		ssLink("aes-256-gcm", "test-password", "edge.example.test:443", "via-domain")
+	_, out, _ = p.do("POST", "/api/nodes/import/parse", map[string]any{"text": text}, nil)
+	lines := importLines(t, out)
+	if lines[1]["status"] != importCreate || lines[2]["status"] != importInvalid || !strings.Contains(lines[2]["reason"].(string), "端口") {
+		t.Fatalf("alias port conflict missed: %v", lines)
+	}
+	req := map[string]any{"text": text, "lines": []int{1, 2}}
+	if code, _, _ := p.do("POST", "/api/nodes/import", req, nil); code != 409 {
+		t.Fatalf("alias conflict accepted: %d", code)
+	}
+	req["lines"] = []int{1}
+	code, out, _ = p.do("POST", "/api/nodes/import", req, nil)
+	if code != 201 {
+		t.Fatalf("import: %d %v", code, out)
+	}
+	id := out["nodes"].([]any)[0].(map[string]any)["id"].(string)
+	code, sub, _ := p.do("POST", "/api/subscriptions", map[string]any{"name": "ip", "format": "auto", "nodeIds": []string{id}}, nil)
+	if code != 201 {
+		t.Fatalf("subscription: %d %v", code, sub)
+	}
+	code, body := p.fetch(strings.TrimPrefix(sub["url"].(string), p.app.PublicURL) + "?target=mihomo")
+	if code != 200 || !strings.Contains(body, "server: 203.0.113.20") || strings.Contains(body, "edge.example.test") {
+		t.Fatalf("import address changed: %d %s", code, body)
+	}
+	_, out, _ = p.do("POST", "/api/nodes/import/parse", map[string]any{"text": text}, nil)
+	if importLines(t, out)[1]["status"] != importDuplicate {
+		t.Fatal("original IP no longer deduplicated")
+	}
+}
+
+func TestNodeImportStaleSelectionRollsBack(t *testing.T) {
+	p := newTestMui(t)
+	text := ssLink("aes-256-gcm", "test-password", "203.0.113.21:443", "日本") + "\n" +
+		ssLink("aes-256-gcm", "test-password", "203.0.113.22:443", "香港")
+	req := map[string]any{"text": text}
+	_, out, _ := p.do("POST", "/api/nodes/import/parse", req, nil)
+	lines := importLines(t, out)
+	if lines[1]["status"] != importCreate || lines[2]["status"] != importCreate {
+		t.Fatalf("preview: %v", out)
+	}
+	req["lines"] = []int{1}
+	if code, out, _ := p.do("POST", "/api/nodes/import", req, nil); code != 201 {
+		t.Fatalf("first import: %d %v", code, out)
+	}
+	for _, line := range []int{1, 99} {
+		req["lines"] = []int{line, 2}
+		code, out, _ := p.do("POST", "/api/nodes/import", req, nil)
+		if code != 409 || len(out["failed"].([]any)) != 1 || out["failed"].([]any)[0].(map[string]any)["line"] != float64(line) {
+			t.Fatalf("stale selection: %d %v", code, out)
+		}
+		nodes, err := p.store.Nodes("")
+		if err != nil || len(nodes) != 1 {
+			t.Fatalf("partial node import: %v %v", nodes, err)
+		}
+		servers, err := p.store.Servers()
+		if err != nil || len(servers) != 1 {
+			t.Fatalf("partial server import: %v %v", servers, err)
+		}
 	}
 }

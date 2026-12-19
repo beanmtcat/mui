@@ -443,8 +443,7 @@ func (a *App) rotateSubscription(w http.ResponseWriter, r *http.Request) {
 // subscriptionLink shows an existing link again. Links created before tokens
 // were kept (encrypted) cannot be recovered and have to be rotated once.
 func (a *App) subscriptionLink(w http.ResponseWriter, r *http.Request) {
-	var sealed string
-	err := a.Store.DB.QueryRow(`SELECT token_enc FROM mui_subscriptions WHERE id=$1`, r.PathValue("id")).Scan(&sealed)
+	token, err := a.subscriptionToken(r.PathValue("id"))
 	if errors.Is(err, sql.ErrNoRows) {
 		errorJSON(w, 404, "订阅不存在")
 		return
@@ -453,17 +452,21 @@ func (a *App) subscriptionLink(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 500, err.Error())
 		return
 	}
-	if sealed == "" {
+	if token == "" {
 		errorJSON(w, 409, "该订阅创建于旧版本，链接未保存；轮换一次后即可随时查看")
-		return
-	}
-	token, err := a.Store.Decrypt(sealed)
-	if err != nil {
-		errorJSON(w, 500, err.Error())
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]string{"url": a.publicURLForRequest(r) + "/s/" + token})
+}
+
+func (a *App) subscriptionToken(id string) (string, error) {
+	var sealed string
+	err := a.Store.DB.QueryRow(`SELECT token_enc FROM mui_subscriptions WHERE id=$1`, id).Scan(&sealed)
+	if err != nil || sealed == "" {
+		return "", err
+	}
+	return a.Store.Decrypt(sealed)
 }
 
 // validSubscriptionFormat lists the default formats a subscription may have.
@@ -477,7 +480,7 @@ func validSubscriptionFormat(format string) bool {
 }
 
 // subscriptionTarget reads ?target=. Without it the subscription's own format
-// is used, so existing links keep their output byte for byte. An automatic
+// is used, so existing links keep their chosen format. An automatic
 // subscription, or ?target=auto, picks the format from the User-Agent;
 // detected reports that, so the response can say it varies by client.
 func subscriptionTarget(r *http.Request, sub shared.Subscription) (target string, explicit, detected bool, err error) {
@@ -521,6 +524,26 @@ func (a *App) subscriptionDownload(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 404, "订阅无效")
 		return
 	}
+	a.serveSubscription(w, r, sub, false)
+}
+
+func (a *App) previewSubscription(w http.ResponseWriter, r *http.Request) {
+	list, err := queryJSON[shared.Subscription](a.Store.DB, `SELECT data FROM mui_subscriptions WHERE id=$1`, r.PathValue("id"))
+	if err != nil {
+		errorJSON(w, 500, err.Error())
+		return
+	}
+	if len(list) == 0 {
+		errorJSON(w, 404, "订阅不存在")
+		return
+	}
+	a.serveSubscription(w, r, list[0], true)
+}
+
+// Previews use the download's filtering and templates, but return diagnostics
+// even for an empty result and never record a client visit.
+func (a *App) serveSubscription(w http.ResponseWriter, r *http.Request, sub shared.Subscription, preview bool) {
+	w.Header().Set("Cache-Control", "no-store")
 	target, explicit, detected, err := subscriptionTarget(r, sub)
 	if err != nil {
 		errorJSON(w, 400, err.Error())
@@ -551,81 +574,88 @@ func (a *App) subscriptionDownload(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 500, err.Error())
 		return
 	}
-	// Some nodes waiting is fine: the rest are served. All of them waiting is
-	// usually a few seconds after a change, and an empty answer would make the
-	// client drop nodes that are about to work.
-	if len(items) == 0 && len(pending) > 0 {
-		w.Header().Set("Retry-After", "30")
-		errorJSON(w, 503, "订阅中的节点配置正在生效，请稍后重试")
-		return
-	}
-	// Every node skipped for a permanent reason (disabled, incompatible)
-	// must not become a silent empty configuration: the client would drop
-	// nodes without knowing why.
-	if len(items) == 0 && len(pending) == 0 {
-		errorJSON(w, 503, "订阅中没有可用节点："+strings.Join(skipped, "; "))
-		return
-	}
 	var body []byte
-	if profile && target == "mihomo" {
-		var template string
-		template, err = a.Store.ProfileTemplateContent(mihomoTemplateKind, sub.MihomoTemplateID)
-		if errors.Is(err, sql.ErrNoRows) && sub.MihomoTemplateID != "" {
-			template, err = a.Store.ProfileTemplateContent(mihomoTemplateKind, "")
-		}
-		if errors.Is(err, sql.ErrNoRows) {
-			template, err = "", nil
-		}
+	var excluded []string
+	var problem, notice string
+	waiting := len(items) == 0 && len(pending) > 0
+	switch {
+	case waiting:
+		problem = "订阅中的节点配置正在生效，请稍后重试"
+		w.Header().Set("Retry-After", "30")
+	case len(items) == 0:
+		problem = "订阅中没有可用节点"
+	case !profile:
+		body, excluded, err = subconv.Render(target, items)
 		if err != nil {
-			errorJSON(w, 500, "无法读取 Mihomo 模板")
-			return
-		}
-		var excluded []string
-		body, excluded, err = subconv.RenderMihomoProfile(items, template)
-		if err != nil {
-			if reasons := append(skipped, excluded...); len(reasons) > 0 {
-				err = fmt.Errorf("%w：%s", err, strings.Join(reasons, "; "))
-			}
-			errorJSON(w, 503, err.Error())
-			return
-		}
-	} else if profile {
-		var template string
-		template, err = a.Store.SurgeTemplateContent(sub.SurgeTemplateID)
-		if errors.Is(err, sql.ErrNoRows) && sub.SurgeTemplateID != "" {
-			template, err = a.Store.SurgeTemplateContent("")
-		}
-		if errors.Is(err, sql.ErrNoRows) {
-			template, err = "", nil
-		}
-		if err != nil {
-			errorJSON(w, 500, "无法读取 Surge 模板")
-			return
-		}
-		managed := a.publicURLForRequest(r) + "/s/" + r.PathValue("token") + "?profile=1"
-		if explicit {
-			managed = a.publicURLForRequest(r) + "/s/" + r.PathValue("token") + "?target=surge&profile=1"
-		}
-		body, skipped, err = subconv.RenderSurgeProfile(items, managed, template)
-		if err != nil {
-			if len(skipped) > 0 {
-				err = fmt.Errorf("%w：%s", err, strings.Join(skipped, "; "))
-			}
-			errorJSON(w, 503, err.Error())
-			return
-		}
-	} else {
-		var excluded []string
-		if body, excluded, err = subconv.Render(target, items); err != nil {
 			errorJSON(w, 500, err.Error())
 			return
 		}
-		// A format chosen with ?target= may accept none of the nodes the
-		// subscription's own format would serve; say so instead of an empty list.
-		if explicit && len(excluded) == len(items) {
-			errorJSON(w, 503, "订阅中没有可用于该格式的节点："+strings.Join(append(skipped, excluded...), "; "))
+		if len(excluded) == len(items) {
+			problem = "订阅中没有可用于该格式的节点"
+		}
+	default:
+		kind := surgeTemplateKind
+		if target == "mihomo" {
+			kind = mihomoTemplateKind
+		}
+		id := kind.selected(sub)
+		template, readErr := a.Store.ProfileTemplateContent(kind, id)
+		if errors.Is(readErr, sql.ErrNoRows) && id != "" {
+			template, readErr = a.Store.ProfileTemplateContent(kind, "")
+		}
+		if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
+			errorJSON(w, 500, "无法读取 "+kind.label+" 模板")
 			return
 		}
+		if target == "mihomo" {
+			body, excluded, err = subconv.RenderMihomoProfile(items, template)
+		} else {
+			token := r.PathValue("token")
+			if preview {
+				token, err = a.subscriptionToken(sub.ID)
+				if err != nil {
+					errorJSON(w, 500, "无法读取订阅链接")
+					return
+				}
+				if token == "" {
+					notice = "旧版订阅未保存链接，预览省略自动更新地址。原链接仍可下载完整配置。"
+				}
+			}
+			query := "?profile=1"
+			if explicit {
+				query = "?target=surge&profile=1"
+			}
+			managed := ""
+			if token != "" {
+				managed = a.publicURLForRequest(r) + "/s/" + token + query
+			}
+			body, excluded, err = subconv.RenderSurgeProfile(items, managed, template)
+		}
+		if err != nil {
+			problem = err.Error()
+		}
+	}
+	count := len(items) - len(excluded)
+	excluded = append(skipped, excluded...)
+	if problem != "" {
+		count, body = 0, nil
+	}
+	if preview {
+		if r.URL.Query().Get("summary") == "1" {
+			body = nil
+		}
+		writeJSON(w, 200, map[string]any{
+			"content": string(body), "excluded": excluded, "target": target,
+			"profile": profile, "count": count, "problem": problem, "notice": notice,
+		})
+		return
+	}
+	if problem != "" {
+		if len(excluded) > 0 && !waiting {
+			problem += "：" + strings.Join(excluded, "; ")
+		}
+		errorJSON(w, 503, problem)
+		return
 	}
 	logged := target
 	if profile {
@@ -635,7 +665,6 @@ func (a *App) subscriptionDownload(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 500, "无法记录订阅访问")
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// Hours between automatic updates, read by Clash-family clients.
 	w.Header().Set("Profile-Update-Interval", "12")
@@ -657,45 +686,6 @@ func (a *App) subscriptionDownload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	}
 	_, _ = w.Write(body)
-}
-
-func (a *App) previewSubscription(w http.ResponseWriter, r *http.Request) {
-	list, err := a.Store.Subscriptions()
-	if err != nil {
-		errorJSON(w, 500, err.Error())
-		return
-	}
-	var selected *shared.Subscription
-	for i := range list {
-		if list[i].ID == r.PathValue("id") {
-			selected = &list[i]
-			break
-		}
-	}
-	if selected == nil {
-		errorJSON(w, 404, "订阅不存在")
-		return
-	}
-	target, _, _, err := subscriptionTarget(r, *selected)
-	if err != nil {
-		errorJSON(w, 400, err.Error())
-		return
-	}
-	rendered := *selected
-	rendered.Format = target
-	items, skipped, _, err := a.subscriptionItems(rendered, nil)
-	if err != nil {
-		errorJSON(w, 500, err.Error())
-		return
-	}
-	body, excluded, err := subconv.Render(target, items)
-	if err != nil {
-		errorJSON(w, 500, err.Error())
-		return
-	}
-	excluded = append(skipped, excluded...)
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, map[string]any{"content": string(body), "excluded": excluded, "target": target, "count": len(items) - (len(excluded) - len(skipped))})
 }
 
 func (a *App) subscriptionItem(sub shared.Subscription, n shared.Node, server shared.Server) (shared.SubscriptionItem, error) {

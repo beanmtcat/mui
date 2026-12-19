@@ -3,6 +3,7 @@ package subconv
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 )
 
 // singBoxRenderer emits a {"outbounds": [...]} fragment.
@@ -28,9 +29,36 @@ func (singBoxRenderer) Check(p ProxyNode) error {
 }
 
 func (singBoxRenderer) Encode(nodes []ProxyNode) ([]byte, error) {
+	// Reserve every original tag before allocating suffixes or detours. A
+	// generated "Tokyo-2" must not displace an actual node named "Tokyo-2".
+	reserved := make(map[string]bool, len(nodes))
+	for _, p := range nodes {
+		reserved[p.Name] = true
+	}
+	next := make(map[string]int)
+	allocate := func(base string) string {
+		if !reserved[base] {
+			reserved[base] = true
+			return base
+		}
+		for i := max(next[base], 2); ; i++ {
+			tag := base + "-" + strconv.Itoa(i)
+			if !reserved[tag] {
+				reserved[tag] = true
+				next[base] = i + 1
+				return tag
+			}
+		}
+	}
+	seen := make(map[string]bool, len(nodes))
 	outbounds := []map[string]any{}
 	for _, p := range nodes {
-		out := map[string]any{"tag": p.Name, "server": p.Server, "server_port": p.Port}
+		tag := p.Name
+		if seen[tag] {
+			tag = allocate(tag)
+		}
+		seen[p.Name] = true
+		out := map[string]any{"tag": tag, "server": p.Server, "server_port": p.Port}
 		var shadowOutbound map[string]any
 		switch p.Type {
 		case "ss":
@@ -57,7 +85,7 @@ func (singBoxRenderer) Encode(nodes []ProxyNode) ([]byte, error) {
 				out["obfs_mode"] = p.Snell.Obfs
 			}
 			if p.ShadowTLS.SNI != "" {
-				shadowTag := "shadowtls-" + p.Tag
+				shadowTag := allocate("shadowtls-" + tag)
 				out["detour"] = shadowTag
 				shadowOutbound = map[string]any{
 					"type": "shadowtls", "tag": shadowTag,

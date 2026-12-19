@@ -29,3 +29,15 @@ func TestDefaultSurgeProfileTemplateIsValid(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSurgeProfileLiteralPlaceholders(t *testing.T) {
+	item := shared.SubscriptionItem{
+		Node:     shared.Node{Name: "test{{PROXIES}}", Protocol: "ss", Method: "aes-256-gcm", Port: 8388, Enabled: true, Status: "active"},
+		Server:   shared.Server{IPv4: "198.51.100.9"},
+		Password: "pass{{PROXY_NAMES}}{{PROXIES}}word",
+	}
+	body, _, err := RenderSurgeProfile([]shared.SubscriptionItem{item}, "https://example.test/s/test", "")
+	if err != nil || !strings.Contains(string(body), "password="+item.Password+",") || !strings.Contains(string(body), "url-test, "+item.Node.Name+",") {
+		t.Fatal(err, string(body))
+	}
+}

@@ -184,3 +184,66 @@ func TestSurgeUDPRelayByProtocol(t *testing.T) {
 		})
 	}
 }
+
+func TestShadowTLSTagsAreLocalAndUnique(t *testing.T) {
+	snell := shared.SubscriptionItem{Node: shared.Node{ID: "internal-node-id", Name: "A", Protocol: "snell", Port: 443, PublishAddress: "edge.example.test", ShadowTLSHost: "tls.example.test", Enabled: true, Status: "active"}, Server: shared.Server{ID: "internal-server-id", IPv4: "192.0.2.44"}, Password: "test-password", ShadowTLSPassword: "test-outer"}
+	other := snell
+	other.Node.Name = "shadowtls-A"
+	other.Node.Protocol = "ss"
+	other.Node.Method = "aes-256-gcm"
+	items := []shared.SubscriptionItem{snell, other}
+	for _, format := range Formats() {
+		raw, _, err := Render(format, items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if format == "uri" || format == "v2rayn" {
+			raw, err = base64.StdEncoding.DecodeString(string(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, private := range []string{snell.Node.ID, snell.Server.ID, snell.Server.IPv4} {
+			if strings.Contains(string(raw), private) {
+				t.Fatalf("%s contains %s", format, private)
+			}
+		}
+		if format == "sing-box" {
+			var doc struct {
+				Outbounds []struct{ Tag, Detour string }
+			}
+			if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Outbounds) != 3 || doc.Outbounds[0].Detour != doc.Outbounds[1].Tag || doc.Outbounds[1].Tag == doc.Outbounds[2].Tag {
+				t.Fatalf("bad detour: %s", raw)
+			}
+		}
+	}
+}
+
+func TestSingBoxUniqueTagsAndDetours(t *testing.T) {
+	var nodes []ProxyNode
+	for _, name := range []string{"A", "A", "A-2", "shadowtls-A"} {
+		p := ProxyNode{Name: name, Type: "snell", Server: "example.test", Port: 1234}
+		p.ShadowTLS.SNI, p.ShadowTLS.Password = "example.test", "secret"
+		nodes = append(nodes, p)
+	}
+	raw, err := (singBoxRenderer{}).Encode(nodes)
+	var config struct {
+		Outbounds []struct{ Tag, Type, Detour string }
+	}
+	if err != nil || json.Unmarshal(raw, &config) != nil || len(config.Outbounds) != 8 {
+		t.Fatal(err, string(raw))
+	}
+	seen := map[string]bool{}
+	for _, out := range config.Outbounds {
+		if seen[out.Tag] || out.Tag == "" {
+			t.Fatal("invalid tag", out.Tag)
+		}
+		seen[out.Tag] = true
+	}
+	for i, tag := range []string{"A", "A-3", "A-2", "shadowtls-A"} {
+		main, shadow := config.Outbounds[2*i], config.Outbounds[2*i+1]
+		if main.Tag != tag || main.Detour != shadow.Tag || shadow.Type != "shadowtls" {
+			t.Fatal(main, shadow)
+		}
+	}
+}

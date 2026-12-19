@@ -82,17 +82,23 @@ func TestMihomoProfileReferencesResolve(t *testing.T) {
 func TestMihomoTemplateValidation(t *testing.T) {
 	group := "proxy-groups:\n  - name: P\n    type: select\n    proxies: [\"{{PROXY_NAMES}}\"]\n"
 	for template, want := range map[string]string{
+		group + "rules: [\"MATCH,P\"]\n\"rules\": []\n":                      "重复",
+		group + "dns: {enable: true, enable: false}\nrules: [\"MATCH,P\"]\n": "重复",
+		group + "rules: [\"MATCH,P\"]\n---\nmode: global\n":                  "一份 YAML 文档",
 		"a: [":                       "不是有效的 YAML",
 		"- a\n- b\n":                 "必须是 YAML 键值对配置",
 		"":                           "必须是 YAML 键值对配置",
 		"rules:\n  - MATCH,DIRECT\n": "{{PROXY_NAMES}}",
 		"proxy-groups:\n  - name: P\n    type: select\n    proxies: [{{PROXY_NAMES}}]\nrules:\n  - MATCH,P\n": "{{PROXY_NAMES}}",
-		"proxies:\n  - {name: x, type: ss}\n" + group + "rules:\n  - MATCH,P\n": "proxies 由订阅生成",
-		group + "rules:\n  - GEOIP,CN,DIRECT\n":                            "MATCH",
-		group:                                                               "MATCH",
-		group + "rules:\n  - MATCH,P\n" + strings.Repeat("#", 64<<10):       "64 KiB",
-		group + "rules:\n  - MATCH,P\n\x00":                                 "无效字符",
+		"proxies:\n  - {name: x, type: ss}\n" + group + "rules:\n  - MATCH,P\n":                               "proxies 由订阅生成",
+		group + "rules:\n  - GEOIP,CN,DIRECT\n":                                                               "MATCH",
+		group:                                                                                                 "MATCH",
+		group + "rules:\n  - MATCH,P\n" + strings.Repeat("#", 64<<10):                                         "64 KiB",
+		group + "rules:\n  - MATCH,P\n\x00":                                                                   "无效字符",
 	} {
+		if _, _, err := RenderMihomoProfile(nil, template); template != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("render %.40q: got %v, want %q", template, err, want)
+		}
 		if _, err := ValidateMihomoProfileTemplate(template); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("template %.40q: got %v, want %q", template, err, want)
 		}

@@ -1,15 +1,24 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, bytes, mutation } from "../api";
 import { useApp } from "../app/context";
 import { ActionMenu, Empty, parseSort, SortHeader, sortRows, Status, TableWrap } from "../app/ui";
 import { useUrlParam } from "../app/url";
 import { MemoMaskedValue as MaskedValue } from "../components/secrets";
-import SubscriptionLinks from "../components/SubscriptionLinks";
+import { PreviewSummary, useSubscriptionPreview } from "../components/SubscriptionPreview";
+import SubscriptionLinks, { SUBSCRIPTION_CLIENTS } from "../components/SubscriptionLinks";
 
 export default function Subscriptions() {
-  const { subs, surgeTemplates, surgeTemplatesStatus, customers, issued, setIssued, preview, setPreview, act, goTo, setConfirmation, setTrafficSub, openSubscription, pendingNodes, pendingSummary, sharedSubNodes, onlySharedSubNodes, restartNotice, subNodeIds, matches, protect } = useApp();
+  const { subs, surgeTemplates, surgeTemplatesStatus, customers, issued, setIssued, act, goTo, setConfirmation, setTrafficSub, openSubscription, pendingNodes, pendingSummary, sharedSubNodes, onlySharedSubNodes, restartNotice, subNodeIds, matches, protect } = useApp();
   const [subQuery, setSubQuery] = useUrlParam("q"), [sortValue, setSort] = useUrlParam("sort");
   const sort = parseSort(sortValue, setSort);
+  const [selection, setSelection] = useState<{ id: string; format: string; revision: number } | null>(null);
+  const selected = subs.find((s) => s.id === selection?.id);
+  const [target, mode] = (selection?.format || "").split("/");
+  const previewBox = useRef<HTMLDivElement>(null);
+  const preview = useSubscriptionPreview(selected?.id || "", selected?.format === target ? "" : target, mode === "profile", false, selection?.revision);
+  useEffect(() => {
+    if (selection) previewBox.current?.scrollIntoView({ block: "nearest" });
+  }, [selection]);
   const customerName = (id?: string) => customers.find((c) => c.id === id)?.name || "";
   const visibleSubs = useMemo(() => sortRows(subs.filter((sub) => matches(subQuery, sub.name, customerName(sub.customerId))), sort, {
     name: (x) => x.name, customer: (x) => customerName(x.customerId), format: (x) => x.format,
@@ -76,21 +85,9 @@ export default function Subscriptions() {
                       </td>
                       <td>
                         <div className="actions">
+                          <button onClick={() => setSelection((prev) => ({ id: s.id, format: prev?.id === s.id ? prev.format : s.format, revision: (prev?.revision || 0) + 1 }))}>预览</button>
                           <button
-                            onClick={() =>
-                              act(async () => {
-                                setPreview(
-                                  await api(
-                                    "/api/subscriptions/" + s.id + "/preview",
-                                  ),
-                                );
-                              }, "预览已生成")
-                            }
-                          >
-                            预览
-                          </button>
-                          <button
-                            onClick={() => openSubscription(s)}
+                            onClick={() => { setSelection(null); openSubscription(s); }}
                           >
                             编辑
                           </button>
@@ -133,6 +130,7 @@ export default function Subscriptions() {
                                 onConfirm: () => {
                                   void act(async () => {
                                     const result = await mutation<{ url: string }>("/api/subscriptions/" + s.id + "/rotate", "POST");
+                                    setSelection(null);
                                     setIssued({ url: result.url, format: s.format, id: s.id });
                                   }, "订阅链接已轮换");
                                 },
@@ -163,17 +161,19 @@ export default function Subscriptions() {
               </table>
               {!visibleSubs.length && <Empty text={subQuery ? "没有匹配的订阅" : "暂无订阅，点击右上角新建"} />}
             </TableWrap>
-            {preview && (
-              <div className="commandBox">
-                <div>
-                  <strong>订阅预览</strong>
-                  <span>
-                    {preview.excluded.length
-                      ? preview.excluded.join("；")
-                      : "所有所选节点均已输出"}
-                  </span>
+            {selection && selected && (
+              <div className="commandBox" ref={previewBox}>
+                <div className="actions">
+                  <strong>订阅预览 · {selected.name}</strong>
+                  <select aria-label="预览格式" value={selection.format} onChange={(e) => setSelection({ ...selection, format: e.target.value })}>
+                    {selected.format === "auto" && <option value="auto">自动识别（当前浏览器）</option>}
+                    {SUBSCRIPTION_CLIENTS.map((c) => <option key={c.id} value={c.target}>{c.label} · 节点列表</option>)}
+                    {SUBSCRIPTION_CLIENTS.filter((c) => c.profile).map((c) => <option key={c.id} value={c.target + "/profile"}>{c.label} · 完整配置</option>)}
+                  </select>
+                  <button type="button" onClick={() => setSelection(null)}>关闭预览</button>
                 </div>
-                <MaskedValue value={preview.content} pre />
+                <PreviewSummary title={SUBSCRIPTION_CLIENTS.find((c) => c.target === preview?.target)?.label || "订阅"} result={preview} />
+                {preview?.content && <MaskedValue key={selection.revision + selection.format} value={preview.content} pre />}
               </div>
             )}
             {issued && (
@@ -182,7 +182,7 @@ export default function Subscriptions() {
                   <strong>订阅链接</strong>
                   <span>可随时在订阅列表中再次查看</span>
                 </div>
-                <SubscriptionLinks value={issued.url} subscriptionId={issued.id} format={issued.format} />
+                <SubscriptionLinks key={issued.id} value={issued.url} subscriptionId={issued.id} format={issued.format} />
               </div>
             )}
           </section>,

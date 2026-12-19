@@ -59,9 +59,9 @@ func surgeSection(profile, name string) []string {
 
 // RenderSurgeProfile fills a profile template with the Surge node list, for
 // "Install Config from URL". {{PROXIES}} receives the node lines and
-// {{PROXY_NAMES}} their comma-separated names. MANAGED-CONFIG is always the
-// first line, so Surge refreshes from the same link; strict=false keeps the
-// last copy when an update fails. An empty template means the default.
+// {{PROXY_NAMES}} their comma-separated names. Downloads start with MANAGED-CONFIG
+// so Surge can refresh from the same link. A preview without a saved URL
+// omits that line. An empty template means the default.
 func RenderSurgeProfile(items []shared.SubscriptionItem, managedURL, template string) ([]byte, []string, error) {
 	if template == "" {
 		template = DefaultSurgeProfileTemplate
@@ -104,7 +104,14 @@ func RenderSurgeProfile(items []shared.SubscriptionItem, managedURL, template st
 		}
 	}
 	body := strings.TrimSpace(strings.Join(lines, "\n"))
-	body = strings.ReplaceAll(body, "{{PROXIES}}", strings.Join(proxies, "\n"))
-	body = strings.ReplaceAll(body, "{{PROXY_NAMES}}", strings.Join(names, ", "))
+	// Expand the template once. Inserted names and passwords are literal
+	// data, even when they contain the spelling of another placeholder.
+	body = strings.NewReplacer(
+		"{{PROXIES}}", strings.Join(proxies, "\n"),
+		"{{PROXY_NAMES}}", strings.Join(names, ", "),
+	).Replace(body)
+	if managedURL == "" {
+		return []byte(body + "\n"), excluded, nil
+	}
 	return []byte(fmt.Sprintf("#!MANAGED-CONFIG %s interval=43200 strict=false\n\n%s\n", managedURL, body)), excluded, nil
 }
