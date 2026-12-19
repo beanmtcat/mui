@@ -30,6 +30,19 @@ type clashProxy struct {
 }
 
 func (r clashRenderer) Encode(nodes []ProxyNode) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(map[string]any{"proxies": clashProxies(nodes)}); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func clashProxies(nodes []ProxyNode) []clashProxy {
 	proxies := make([]clashProxy, 0, len(nodes))
 	for _, p := range nodes {
 		out := clashProxy{Name: p.Name, Server: p.Server, Port: p.Port, Password: p.Password}
@@ -47,14 +60,5 @@ func (r clashRenderer) Encode(nodes []ProxyNode) ([]byte, error) {
 		}
 		proxies = append(proxies, out)
 	}
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(map[string]any{"proxies": proxies}); err != nil {
-		return nil, err
-	}
-	if err := enc.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return proxies
 }

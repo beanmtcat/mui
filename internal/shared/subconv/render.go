@@ -64,6 +64,13 @@ func Render(format string, items []shared.SubscriptionItem) ([]byte, []string, e
 	if !ok {
 		return nil, nil, fmt.Errorf("不支持的订阅格式 %q", format)
 	}
+	nodes, excluded := selectNodes(r, items)
+	body, err := r.Encode(nodes)
+	return body, excluded, err
+}
+
+// selectNodes normalises items and keeps the live nodes a renderer accepts.
+func selectNodes(r Renderer, items []shared.SubscriptionItem) ([]ProxyNode, []string) {
 	excluded := []string{}
 	nodes := make([]ProxyNode, 0, len(items))
 	for _, item := range items {
@@ -78,6 +85,5 @@ func Render(format string, items []shared.SubscriptionItem) ([]byte, []string, e
 		}
 		nodes = append(nodes, p)
 	}
-	body, err := r.Encode(nodes)
-	return body, excluded, err
+	return nodes, excluded
 }

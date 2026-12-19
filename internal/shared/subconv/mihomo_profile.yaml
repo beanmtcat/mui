@@ -1,0 +1,186 @@
+# MUI 生成的 Mihomo 配置。proxies 由订阅生成；"{{PROXY_NAMES}}" 会替换为全部节点名。
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+ipv6: true
+unified-delay: true
+tcp-concurrent: true
+
+dns:
+  enable: true
+  ipv6: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter:
+    - "*.lan"
+    - "*.local"
+    - localhost
+    - captive.apple.com
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  nameserver:
+    - https://223.5.5.5/dns-query
+    - https://doh.pub/dns-query
+
+proxy-groups:
+  - name: 节点选择
+    type: select
+    proxies: [自动选择, 故障转移, "{{PROXY_NAMES}}", DIRECT]
+  - name: 自动选择
+    type: url-test
+    proxies: ["{{PROXY_NAMES}}"]
+    url: http://cp.cloudflare.com/generate_204
+    interval: 600
+    tolerance: 50
+  - name: 故障转移
+    type: fallback
+    proxies: ["{{PROXY_NAMES}}"]
+    url: http://cp.cloudflare.com/generate_204
+    interval: 300
+  - name: AI
+    type: select
+    proxies: [节点选择, 自动选择, "{{PROXY_NAMES}}"]
+  - name: Telegram
+    type: select
+    proxies: [节点选择, 自动选择, "{{PROXY_NAMES}}"]
+  - name: 流媒体
+    type: select
+    proxies: [节点选择, 自动选择, "{{PROXY_NAMES}}"]
+  - name: Google
+    type: select
+    proxies: [节点选择, 自动选择, "{{PROXY_NAMES}}"]
+  - name: Microsoft
+    type: select
+    proxies: [DIRECT, 节点选择]
+  - name: Apple
+    type: select
+    proxies: [DIRECT, 节点选择]
+  - name: 广告拦截
+    type: select
+    proxies: [REJECT, DIRECT]
+  - name: 国内
+    type: select
+    proxies: [DIRECT, 节点选择]
+  - name: 漏网之鱼
+    type: select
+    proxies: [节点选择, DIRECT]
+
+rule-providers:
+  lan:
+    type: http
+    behavior: classical
+    format: yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Lan/Lan.yaml
+    path: ./ruleset/lan.yaml
+    interval: 86400
+  advertisinglite:
+    type: http
+    behavior: classical
+    format: yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/AdvertisingLite/AdvertisingLite.yaml
+    path: ./ruleset/advertisinglite.yaml
+    interval: 86400
+  openai:
+    type: http
+    behavior: classical
+    format: yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/OpenAI/OpenAI.yaml
+    path: ./ruleset/openai.yaml
+    interval: 86400
+  claude:
+    type: http
+    behavior: classical
+    format: yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Claude/Claude.yaml
+    path: ./ruleset/claude.yaml
+    interval: 86400
+  gemini:
+    type: http
+    behavior: classical
+    format: yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Gemini/Gemini.yaml
+    path: ./ruleset/gemini.yaml
+    interval: 86400
+  telegram:
+    type: http
+    behavior: classical
+    format: yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Telegram/Telegram.yaml
+    path: ./ruleset/telegram.yaml
+    interval: 86400
+  youtube:
+    type: http
+    behavior: classical
+    format: yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/YouTube/YouTube.yaml
+    path: ./ruleset/youtube.yaml
+    interval: 86400
+  netflix:
+    type: http
+    behavior: classical
+    format: yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Netflix/Netflix.yaml
+    path: ./ruleset/netflix.yaml
+    interval: 86400
+  disney:
+    type: http
+    behavior: classical
+    format: yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Disney/Disney.yaml
+    path: ./ruleset/disney.yaml
+    interval: 86400
+  globalmedia:
+    type: http
+    behavior: classical
+    format: yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/GlobalMedia/GlobalMedia.yaml
+    path: ./ruleset/globalmedia.yaml
+    interval: 86400
+  google:
+    type: http
+    behavior: classical
+    format: yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Google/Google.yaml
+    path: ./ruleset/google.yaml
+    interval: 86400
+  microsoft:
+    type: http
+    behavior: classical
+    format: yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Microsoft/Microsoft.yaml
+    path: ./ruleset/microsoft.yaml
+    interval: 86400
+  apple:
+    type: http
+    behavior: classical
+    format: yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Apple/Apple.yaml
+    path: ./ruleset/apple.yaml
+    interval: 86400
+  china:
+    type: http
+    behavior: classical
+    format: yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/China/China.yaml
+    path: ./ruleset/china.yaml
+    interval: 86400
+
+rules:
+  - RULE-SET,lan,DIRECT
+  - RULE-SET,advertisinglite,广告拦截
+  - RULE-SET,openai,AI
+  - RULE-SET,claude,AI
+  - RULE-SET,gemini,AI
+  - RULE-SET,telegram,Telegram
+  - RULE-SET,youtube,流媒体
+  - RULE-SET,netflix,流媒体
+  - RULE-SET,disney,流媒体
+  - RULE-SET,globalmedia,流媒体
+  - RULE-SET,google,Google
+  - RULE-SET,microsoft,Microsoft
+  - RULE-SET,apple,Apple
+  - RULE-SET,china,国内
+  - GEOIP,CN,国内
+  - MATCH,漏网之鱼

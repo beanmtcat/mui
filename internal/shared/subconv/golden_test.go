@@ -158,6 +158,30 @@ func TestSurgeProfileGolden(t *testing.T) {
 	}
 }
 
+func TestMihomoProfileGolden(t *testing.T) {
+	items := goldenItems()
+	custom := "# 自定义模板\r\nmode: rule\r\nproxies: []\r\nproxy-groups:\r\n  - name: Proxy # 主组\r\n    type: select\r\n    proxies: [\"{{PROXY_NAMES}}\", DIRECT]\r\n  - name: 香港 SS AEAD\r\n    type: select\r\n    proxies:\r\n      - DIRECT\r\nrules:\r\n  - DOMAIN-SUFFIX,example.com,Proxy\r\n  - MATCH,Proxy\r\n"
+	dup := append([]shared.SubscriptionItem{}, items[0], items[0], items[1])
+	dup[1].Node.Name = "DIRECT"
+	dup[2].Node.Name = items[0].Node.Name
+	cases := []struct {
+		name, template string
+		items          []shared.SubscriptionItem
+	}{
+		{"mihomo-profile-default", "", items},
+		{"mihomo-profile-custom", custom, items},
+		{"mihomo-profile-duplicate-names", "", dup},
+		{"mihomo-profile-no-nodes", "", items[17:20]},
+		{"mihomo-profile-bad-template", "proxy-groups:\n  - name: P\n    type: select\n    proxies: [\"{{PROXY_NAMES}}\"]\nrules:\n  - DOMAIN,a.com,DIRECT\n", items},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body, excluded, err := subconv.RenderMihomoProfile(tc.items, tc.template)
+			checkGolden(t, tc.name, goldenRecord(body, excluded, err))
+		})
+	}
+}
+
 func TestShareURIGolden(t *testing.T) {
 	var b strings.Builder
 	for _, item := range goldenItems() {

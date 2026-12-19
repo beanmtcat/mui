@@ -1,0 +1,79 @@
+### body
+# 自定义模板
+mode: rule
+proxies:
+  - name: SS chacha20
+    type: ss
+    server: 203.0.113.2
+    port: 8389
+    cipher: chacha20-ietf-poly1305
+    password: chacha-password
+    udp: true
+  - name: 'AnyTLS 空格 + #'
+    type: anytls
+    server: entry.example.com
+    port: 54443
+    password: pass word+/@:#?%2F
+    sni: tls.example.com
+    udp: true
+  - name: SOCKS5 节点用户
+    type: socks5
+    server: 203.0.113.15
+    port: 1080
+    username: node-user
+    password: socks-password
+    udp: false
+  - name: SOCKS5 订阅用户
+    type: socks5
+    server: 2001:db8::16
+    port: 1081
+    username: sub-user
+    password: sub-password
+    udp: false
+  - name: 名称,逗号
+    type: ss
+    server: 203.0.113.20
+    port: 6
+    cipher: aes-256-gcm
+    password: x
+    udp: true
+  - name: 密码含逗号
+    type: ss
+    server: 203.0.113.21
+    port: 7
+    cipher: aes-256-gcm
+    password: a,b
+    udp: true
+proxy-groups:
+  - name: Proxy # 主组
+    type: select
+    proxies: [SS chacha20, 'AnyTLS 空格 + #', SOCKS5 节点用户, SOCKS5 订阅用户, '名称,逗号', 密码含逗号, DIRECT]
+  - name: 香港 SS AEAD
+    type: select
+    proxies:
+      - DIRECT
+rules:
+  - DOMAIN-SUFFIX,example.com,Proxy
+  - MATCH,Proxy
+
+### excluded
+日本 SS 2022 多用户: SS 2022 多用户密码在 Mihomo 中待实测，暂不输出
+SS 2022 256 IPv6: SS 2022 多用户密码在 Mihomo 中待实测，暂不输出
+SS 2022 chacha: SS 2022 chacha20 在 Mihomo 中待实测，暂不输出
+Snell v5 TLS: Mihomo 不支持 Snell v5
+Snell v6 TLS: Mihomo 不支持 Snell v6
+Snell 旧 Agent: Mihomo 不支持旧版 Agent 的 Snell userkey
+Snell userkey 无 ShadowTLS: Mihomo 不支持旧版 Agent 的 Snell userkey
+Snell 单用户: Mihomo 不支持 Snell v5
+Snell 托管无 ShadowTLS: Mihomo 不支持 Snell v6
+Snell 缺 ShadowTLS 密码: Mihomo 不支持 Snell v5
+AnyTLS 无 SNI: AnyTLS 需要有效的 TLS 域名
+AnyTLS 坏 SNI: AnyTLS 需要有效的 TLS 域名
+已停用: 节点未生效或已停用
+待生效: 节点未生效或已停用
+无地址: 无发布地址
+无地址 Snell: 无发布地址
+VMess: Mihomo 订阅不支持该协议
+ShadowTLS 密码换行: Mihomo 不支持 Snell v5
+香港 SS AEAD: 与 Mihomo 配置模板中的代理组、内置策略或其他节点重名
+### error
