@@ -4,9 +4,10 @@ import { useApp } from "../app/context";
 import { ActionMenu, Empty, parseSort, SortHeader, sortRows, Status, TableWrap } from "../app/ui";
 import { useUrlParam } from "../app/url";
 import { MemoMaskedValue as MaskedValue } from "../components/secrets";
+import SubscriptionLinks from "../components/SubscriptionLinks";
 
 export default function Subscriptions() {
-  const { subs, surgeTemplates, surgeTemplatesStatus, customers, issued, setIssued, preview, setPreview, act, copy, goTo, setConfirmation, setTrafficSub, openSubscription, pendingNodes, pendingSummary, sharedSubNodes, onlySharedSubNodes, restartNotice, subNodeIds, surgeImportHelp, matches, protect } = useApp();
+  const { subs, surgeTemplates, surgeTemplatesStatus, customers, issued, setIssued, preview, setPreview, act, goTo, setConfirmation, setTrafficSub, openSubscription, pendingNodes, pendingSummary, sharedSubNodes, onlySharedSubNodes, restartNotice, subNodeIds, matches, protect } = useApp();
   const [subQuery, setSubQuery] = useUrlParam("q"), [sortValue, setSort] = useUrlParam("sort");
   const sort = parseSort(sortValue, setSort);
   const customerName = (id?: string) => customers.find((c) => c.id === id)?.name || "";
@@ -97,7 +98,7 @@ export default function Subscriptions() {
                             onClick={() =>
                               act(async () => {
                                 const result = await api<{ url: string }>("/api/subscriptions/" + s.id + "/link");
-                                setIssued({ url: result.url, format: s.format });
+                                setIssued({ url: result.url, format: s.format, id: s.id });
                               }, "订阅链接已显示在下方")
                             }
                           >
@@ -132,7 +133,7 @@ export default function Subscriptions() {
                                 onConfirm: () => {
                                   void act(async () => {
                                     const result = await mutation<{ url: string }>("/api/subscriptions/" + s.id + "/rotate", "POST");
-                                    setIssued({ url: result.url, format: s.format });
+                                    setIssued({ url: result.url, format: s.format, id: s.id });
                                   }, "订阅链接已轮换");
                                 },
                               })
@@ -181,8 +182,7 @@ export default function Subscriptions() {
                   <strong>订阅链接</strong>
                   <span>可随时在订阅列表中再次查看</span>
                 </div>
-                <MaskedValue value={issued.url}><button type="button" onClick={() => copy(issued.url)}>复制</button></MaskedValue>
-                {issued.format === "surge" && surgeImportHelp(issued.url)}
+                <SubscriptionLinks value={issued.url} subscriptionId={issued.id} format={issued.format} />
               </div>
             )}
           </section>,

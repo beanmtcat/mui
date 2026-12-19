@@ -1477,3 +1477,29 @@ form.totpBox {
   }
 }
 
+
+/* Subscription links per client */
+.subscriptionLinks {
+  min-width: 0;
+}
+.subscriptionLinks .settingsTabs {
+  margin-bottom: 10px;
+}
+.commandBox .subscriptionLinks .settingsTabs button {
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.commandBox .subscriptionLinks .settingsTabs button.active {
+  color: var(--accent-text);
+  border-bottom-color: var(--accent);
+}
+.subscriptionSkipped ul {
+  margin: 4px 0 0;
+  padding-left: 20px;
+  color: var(--muted);
+  font-size: 13px;
+}

@@ -6,6 +6,7 @@ import {
 } from "../api";
 import { MemoSecretField as SecretField, MemoSecretTextarea as SecretTextarea, MemoMaskedValue as MaskedValue } from "../components/secrets";
 import CertificateFileField from "../components/CertificateFileField";
+import SubscriptionLinks from "../components/SubscriptionLinks";
 import { screenshotView } from "../components/screenshot";
 import { useAttention, type Notice } from "./attention";
 import { clearFeedback, setError, setNotice } from "./feedback";
@@ -39,7 +40,7 @@ export type { ConnectionIP };
 
 const taskRunning = (o: Operation) => ["queued", "running", "activating"].includes(o.status);
 const FAST_POLL = 4000, SLOW_POLL = 30000;
-const secretComponents = new Set<unknown>([SecretField, SecretTextarea, MaskedValue, CertificateFileField]);
+const secretComponents = new Set<unknown>([SecretField, SecretTextarea, MaskedValue, CertificateFileField, SubscriptionLinks]);
 
 export function useAppState() {
   // A refresh that arrives during another one runs right after it, so what a
@@ -96,7 +97,7 @@ export function useAppState() {
   const [installInfo, setInstallInfo] = useState<(InstallGuide & { serverName: string; isReenroll?: boolean }) | null>(null),
     [installMethod, setInstallMethod] = useState<"online" | "offline" | "standalone">("online"),
     [installArch, setInstallArch] = useState("amd64"),
-    [issued, setIssued] = useState<{ url: string; format: string } | null>(null),
+    [issued, setIssued] = useState<{ url: string; format: string; id: string } | null>(null),
     [preview, setPreview] = useState<{ content: string; excluded: string[] } | null>(null),
     [trafficNode, setTrafficNode] = useState<Node | null>(null),
     [trafficSub, setTrafficSub] = useState<Subscription | null>(null),
@@ -705,9 +706,9 @@ export function useAppState() {
     servers, nodes, subs, customers, routes, forwards, certificates, templates, surgeTemplates,
   }), [servers, nodes, subs, customers, routes, forwards, certificates, templates, surgeTemplates]);
 
-  const surgeImportHelp = useCallback((value: string) => {
+  const surgeImportHelp = useCallback((value: string, profileURL?: string) => {
     const line = `MUI = select, policy-path=${value}, update-interval=3600`;
-    const profile = `${value}?profile=1`;
+    const profile = profileURL || `${value}?profile=1`;
     return <div className="surgeImportHelp">
       <p className="hint">没有现成配置：在 Surge 中选“从 URL 安装配置”，粘贴下面的完整配置链接。它按该订阅选择的“Surge 模板”生成；默认模板包含节点选择、自动测速、故障转移和常用分流。Surge 每 12 小时自动更新；在 Surge 里手动修改会在更新时被覆盖。</p>
       <MaskedValue value={profile}><button className="ghost" type="button" onClick={() => void copy(profile)}>复制完整配置链接</button></MaskedValue>
