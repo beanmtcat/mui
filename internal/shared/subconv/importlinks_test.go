@@ -3,6 +3,7 @@ package subconv
 import (
 	"encoding/base64"
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -30,6 +31,8 @@ func TestParseShareLinksSS(t *testing.T) {
 		{"sip002 base64", "ss://" + b64("aes-256-gcm:p@ss:w#rd") + "@1.2.3.4:8388#%F0%9F%87%AD%F0%9F%87%B0%20HK%2001", "aes-256-gcm", "p@ss:w#rd", "1.2.3.4", "🇭🇰 HK 01", 8388},
 		{"sip002 padded std base64", "ss://" + base64.StdEncoding.EncodeToString([]byte("chacha20-ietf-poly1305:abcdefgh")) + "@Example.COM.:443/?#n", "chacha20-ietf-poly1305", "abcdefgh", "example.com", "n", 443},
 		{"sip002 percent 2022", "ss://2022-blake3-aes-128-gcm:" + strings.ReplaceAll(strings.ReplaceAll(psk, "=", "%3D"), "+", "%2B") + "@[2001:db8::1]:443#v6", "2022-blake3-aes-128-gcm", psk, "2001:db8::1", "v6", 443},
+		{"sip002 fully percent-encoded 2022", "ss://" + url.QueryEscape("2022-blake3-aes-128-gcm:"+psk) + "@1.2.3.4:443#pe", "2022-blake3-aes-128-gcm", psk, "1.2.3.4", "pe", 443},
+		{"sip002 fully percent-encoded aead", "ss://aes-256-gcm%3Ap%40ss%3Aword@1.2.3.4:8388#pa", "aes-256-gcm", "p@ss:word", "1.2.3.4", "pa", 8388},
 		{"legacy whole base64", "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-128-gcm:pa@ss@host.example:1234")) + "#old", "aes-128-gcm", "pa@ss", "host.example", "old", 1234},
 		{"no name", "ss://" + b64("aes-128-gcm:abcdefgh") + "@1.2.3.4:80", "aes-128-gcm", "abcdefgh", "1.2.3.4", "ss 1.2.3.4:80", 80},
 		{"bad percent in name kept raw", "ss://" + b64("aes-128-gcm:abcdefgh") + "@1.2.3.4:80#100%", "aes-128-gcm", "abcdefgh", "1.2.3.4", "100%", 80},

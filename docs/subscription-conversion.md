@@ -299,7 +299,7 @@ type Renderer interface {
 | 形式 | 示例 | 说明 |
 | --- | --- | --- |
 | SS SIP002（Base64 用户信息） | `ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388#名字` | 用户信息可为标准或 URL-safe Base64，有无填充均可 |
-| SS SIP002（百分号编码用户信息） | `ss://2022-blake3-aes-128-gcm:<psk 百分号编码>@host:443#名字` | SS 2022 按 SIP002 规范使用此形式 |
+| SS SIP002（百分号编码用户信息） | `ss://2022-blake3-aes-128-gcm:<psk 百分号编码>@host:443#名字`；整段编码（冒号也写成 `%3A`）同样接受 | SS 2022 按 SIP002 规范使用此形式；用户信息含 `%` 且解码后有冒号时按“加密方式:密码”读取（Base64 不含 `%`） |
 | SS 旧式整段 Base64 | `ss://<base64(method:password@host:port)>#名字` | |
 | SOCKS5 | `socks5://user:pass@host:1080#名字`、`socks://<base64(user:pass)>@host:1080#名字` | `socks://` 的用户信息可为 Base64（v2rayN）或百分号编码 |
 | AnyTLS | `anytls://password@host:443/?sni=example.com#名字` | SNI 取 `sni`，其次 `peer`；都没有且地址是域名时用地址本身 |

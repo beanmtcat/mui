@@ -235,17 +235,27 @@ func parseSS(l *ImportedLink, body string) error {
 		if addr, query, err = splitQuery(body[at+1:]); err != nil {
 			return err
 		}
-		if !strings.Contains(userinfo, ":") {
+		// Some exporters percent-encode the whole userinfo, colon included
+		// (2022-blake3-aes-128-gcm%3Apsk%3D%3D). Base64 never contains '%',
+		// so such userinfo is decoded first and read as method:password.
+		unescaped, unescapeErr := url.PathUnescape(userinfo)
+		switch {
+		case strings.Contains(userinfo, ":"):
+			if err := splitSSUser(l, userinfo, true); err != nil {
+				return err
+			}
+		case strings.Contains(userinfo, "%") && unescapeErr == nil && strings.Contains(unescaped, ":"):
+			if err := splitSSUser(l, unescaped, false); err != nil {
+				return err
+			}
+		default:
 			decoded, ok := decodeBase64Block(userinfo)
 			if !ok {
 				return errors.New("SS 用户信息不是有效的 Base64")
 			}
-			userinfo = decoded
-			if err := splitSSUser(l, userinfo, false); err != nil {
+			if err := splitSSUser(l, decoded, false); err != nil {
 				return err
 			}
-		} else if err := splitSSUser(l, userinfo, true); err != nil {
-			return err
 		}
 	} else {
 		// Legacy: base64(method:password@host:port), optional query after it.

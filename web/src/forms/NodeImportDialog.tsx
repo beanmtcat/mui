@@ -35,7 +35,10 @@ export default function NodeImportDialog() {
       const next = await mutation<NodeImportPlan>("/api/nodes/import/parse", "POST", { text });
       setPlan(next);
       const importable = next.lines.filter((l) => l.status === "create").map((l) => l.line);
-      setSelected((prev) => new Set(keepSelection ? importable.filter((l) => prev.has(l)) : importable));
+      // Keep only the admin's unticks: a line that just became importable
+      // (fixed elsewhere, or by a parser update) starts ticked like any other.
+      const wasImportable = new Set((plan?.lines || []).filter((l) => l.status === "create").map((l) => l.line));
+      setSelected((prev) => new Set(keepSelection ? importable.filter((l) => prev.has(l) || !wasImportable.has(l)) : importable));
       setEdits((prev) => {
         const out: Record<string, ServerEdit> = {};
         for (const s of next.servers) if (s.new) out[s.key] = prev[s.key] || { name: s.name, country: s.country };
@@ -82,7 +85,7 @@ export default function NodeImportDialog() {
         {result.nodes.map((n) => <li key={n.id}>{n.name}（{PROTOCOL_LABEL[n.protocol] || n.protocol} :{n.port}）</li>)}
       </ul>
       <div className="dialogActions">
-        <button type="button" onClick={() => { closeModal(); goTo("subscriptions", ""); }}>去订阅</button>
+        <button type="button" className="ghost" onClick={() => { closeModal(); goTo("subscriptions", ""); }}>去订阅</button>
         <button type="submit" className="primary">完成</button>
       </div>
       </form>
@@ -157,8 +160,8 @@ export default function NodeImportDialog() {
       {missing.length > 0 && <p className="hint dangerText">请为新服务器填写名称和两位国家代码：{missing.join("、")}</p>}
       <p className="hint">导入的节点固定单用户、允许直连，与手工录入的外部节点相同。确认时服务端会重新校验；任一勾选的条目不通过，整批都不会写入。</p>
       <div className="dialogActions">
-        <button type="button" onClick={() => setPlan(null)} disabled={busy}>返回修改</button>
-        <button type="button" onClick={() => void parse(true)} disabled={busy}>重新解析</button>
+        <button type="button" className="ghost" onClick={() => setPlan(null)} disabled={busy}>返回修改</button>
+        <button type="button" className="ghost" onClick={() => void parse(true)} disabled={busy}>重新解析</button>
         <button type="submit" className="primary" disabled={busy || !request?.lines.length || missing.length > 0}>
           {busy ? "导入中…" : `确认导入 ${request?.lines.length || 0} 个节点`}
         </button>

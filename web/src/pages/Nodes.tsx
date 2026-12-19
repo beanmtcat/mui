@@ -85,7 +85,7 @@ export default function Nodes() {
                 <p>SS、Snell、AnyTLS 与 SOCKS5 节点配置及流量</p>
               </div>
               <div className="headerActions">
-                <button type="button" onClick={() => openModal({ kind: "nodeImport" })}>导入外部节点</button>
+                <button type="button" className="ghost" onClick={() => openModal({ kind: "nodeImport" })}>导入外部节点</button>
                 <button className="primary" onClick={() => openNode()}>
                   新建节点
                 </button>
