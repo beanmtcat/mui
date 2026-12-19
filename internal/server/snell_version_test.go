@@ -8,6 +8,7 @@ import (
 
 	"mui/internal/agent"
 	"mui/internal/shared"
+	"mui/internal/shared/subconv"
 )
 
 func TestSnellV6NewConfigurationAndExistingNodePreserved(t *testing.T) {
@@ -152,7 +153,7 @@ func TestSnellVersionsMatchConfigurationAndSubscriptions(t *testing.T) {
 			t.Fatalf("v5 lost HTTP obfuscation: %s", raw)
 		}
 		for _, format := range []string{"surge", "sing-box"} {
-			out, excluded, err := shared.RenderSubscription(format, []shared.SubscriptionItem{item})
+			out, excluded, err := subconv.Render(format, []shared.SubscriptionItem{item})
 			if err != nil || len(excluded) != 0 {
 				t.Fatalf("%s: %v %v", format, excluded, err)
 			}

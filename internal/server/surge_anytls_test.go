@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"mui/internal/shared"
+	"mui/internal/shared/subconv"
 )
 
 func TestSurgeAnyTLSDirectAndRouteSubscriptions(t *testing.T) {
@@ -93,7 +94,7 @@ func TestSurgeAnyTLSDirectAndRouteSubscriptions(t *testing.T) {
 		strings.Contains(profile, "elsewhere") || strings.Contains(profile, "\r") || strings.Contains(profile, "漏网之鱼") {
 		t.Fatal("custom template not applied", profile)
 	}
-	if code, out, _ := p.do("PUT", "/api/settings/surge-profile", map[string]any{"template": ""}, nil); code != 200 || out["custom"] != false || out["template"] != shared.DefaultSurgeProfileTemplate {
+	if code, out, _ := p.do("PUT", "/api/settings/surge-profile", map[string]any{"template": ""}, nil); code != 200 || out["custom"] != false || out["template"] != subconv.DefaultSurgeProfileTemplate {
 		t.Fatal("clearing the template must restore the default", code, out)
 	}
 	firstTemplate := "[Proxy]\n{{PROXIES}}\n[Proxy Group]\n出口甲 = select, {{PROXY_NAMES}}\n[Rule]\nFINAL,出口甲\n"
@@ -117,7 +118,7 @@ func TestSurgeAnyTLSDirectAndRouteSubscriptions(t *testing.T) {
 	if code, _, _ := p.do("PATCH", "/api/surge-templates/"+second["id"].(string), map[string]any{"name": "甲", "template": secondTemplate}, nil); code != 400 {
 		t.Fatal("duplicate Surge template rename accepted", code)
 	}
-	if code, out, _ := p.do("PATCH", "/api/surge-templates/default", map[string]any{"name": "默认模板", "template": shared.DefaultSurgeProfileTemplate}, nil); code != 200 || out["custom"] != nil {
+	if code, out, _ := p.do("PATCH", "/api/surge-templates/default", map[string]any{"name": "默认模板", "template": subconv.DefaultSurgeProfileTemplate}, nil); code != 200 || out["custom"] != nil {
 		t.Fatal("unchanged built-in template was marked custom", code, out)
 	}
 	var storedDefault string

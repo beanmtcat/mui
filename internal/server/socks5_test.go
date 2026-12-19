@@ -10,6 +10,7 @@ import (
 
 	"mui/internal/agent"
 	"mui/internal/shared"
+	"mui/internal/shared/subconv"
 )
 
 func TestSOCKS5NodeFirewallProxyAndSubscription(t *testing.T) {
@@ -122,7 +123,7 @@ func TestSOCKS5NodeFirewallProxyAndSubscription(t *testing.T) {
 		t.Fatal("subscription shares Agent login")
 	}
 	for _, format := range []string{"sing-box", "surge", "v2rayn"} {
-		raw, excluded, e := shared.RenderSubscription(format, []shared.SubscriptionItem{item})
+		raw, excluded, e := subconv.Render(format, []shared.SubscriptionItem{item})
 		if e != nil || len(excluded) > 0 {
 			t.Fatal(format, e, excluded)
 		}

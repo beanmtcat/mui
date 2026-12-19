@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"mui/internal/shared"
+	"mui/internal/shared/subconv"
 )
 
 type surgeTemplate struct {
@@ -43,7 +44,7 @@ func (s *Store) SurgeTemplates() ([]surgeTemplate, error) {
 		}
 		item.Custom = item.ID == "default" && item.Template != ""
 		if item.Template == "" {
-			item.Template = shared.DefaultSurgeProfileTemplate
+			item.Template = subconv.DefaultSurgeProfileTemplate
 		}
 		list = append(list, item)
 	}
@@ -247,7 +248,7 @@ func (a *App) surgeTemplates(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 400, "模板名称已存在")
 		return
 	}
-	template, err := shared.ValidateSurgeProfileTemplate(in.Template)
+	template, err := subconv.ValidateSurgeProfileTemplate(in.Template)
 	if err != nil {
 		errorJSON(w, 400, err.Error())
 		return
@@ -324,11 +325,11 @@ func (a *App) surgeTemplateByID(w http.ResponseWriter, r *http.Request) {
 	}
 	template := ""
 	if strings.TrimSpace(in.Template) != "" {
-		if template, err = shared.ValidateSurgeProfileTemplate(in.Template); err != nil {
+		if template, err = subconv.ValidateSurgeProfileTemplate(in.Template); err != nil {
 			errorJSON(w, 400, err.Error())
 			return
 		}
-		if id == "default" && strings.TrimSpace(template) == strings.TrimSpace(shared.DefaultSurgeProfileTemplate) {
+		if id == "default" && strings.TrimSpace(template) == strings.TrimSpace(subconv.DefaultSurgeProfileTemplate) {
 			template = ""
 		}
 	} else if id != "default" {
@@ -351,7 +352,7 @@ func (a *App) surgeTemplateByID(w http.ResponseWriter, r *http.Request) {
 	}
 	a.auditRequest(r, "surge_template.update", id, name)
 	if template == "" {
-		template = shared.DefaultSurgeProfileTemplate
+		template = subconv.DefaultSurgeProfileTemplate
 	}
 	writeJSON(w, 200, surgeTemplate{ID: id, Name: name, Template: template, Custom: custom})
 }
@@ -360,9 +361,9 @@ func (a *App) surgeProfileSetting(w http.ResponseWriter, r *http.Request) {
 	reply := func(template string) {
 		custom := template != ""
 		if !custom {
-			template = shared.DefaultSurgeProfileTemplate
+			template = subconv.DefaultSurgeProfileTemplate
 		}
-		writeJSON(w, 200, map[string]any{"template": template, "custom": custom, "defaultTemplate": shared.DefaultSurgeProfileTemplate})
+		writeJSON(w, 200, map[string]any{"template": template, "custom": custom, "defaultTemplate": subconv.DefaultSurgeProfileTemplate})
 	}
 	if r.Method == http.MethodGet {
 		template, err := a.Store.SurgeProfileTemplate()
@@ -382,11 +383,11 @@ func (a *App) surgeProfileSetting(w http.ResponseWriter, r *http.Request) {
 	template := ""
 	if strings.TrimSpace(in.Template) != "" {
 		var err error
-		if template, err = shared.ValidateSurgeProfileTemplate(in.Template); err != nil {
+		if template, err = subconv.ValidateSurgeProfileTemplate(in.Template); err != nil {
 			errorJSON(w, 400, err.Error())
 			return
 		}
-		if strings.TrimSpace(template) == strings.TrimSpace(shared.DefaultSurgeProfileTemplate) {
+		if strings.TrimSpace(template) == strings.TrimSpace(subconv.DefaultSurgeProfileTemplate) {
 			template = ""
 		}
 	}

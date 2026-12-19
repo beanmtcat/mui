@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"mui/internal/shared"
+	"mui/internal/shared/subconv"
 )
 
 func TestRouteClientAddressModesAndLegacyByteParity(t *testing.T) {
@@ -118,7 +119,7 @@ func TestRouteClientAddressModesAndLegacyByteParity(t *testing.T) {
 
 	// Verify exact output in all three formats for IPv6 route.
 	v6Port := byID[rtIPv6].Port
-	sbBytes, _, err := shared.RenderSubscription("sing-box", items)
+	sbBytes, _, err := subconv.Render("sing-box", items)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +143,7 @@ func TestRouteClientAddressModesAndLegacyByteParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	surgeBytes, surgeExcluded, err := shared.RenderSubscription("surge", surgeItems)
+	surgeBytes, surgeExcluded, err := subconv.Render("surge", surgeItems)
 	if err != nil || len(surgeExcluded) != 0 {
 		t.Fatalf("surge render: excluded=%v err=%v", surgeExcluded, err)
 	}
@@ -155,7 +156,7 @@ func TestRouteClientAddressModesAndLegacyByteParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v2Bytes, v2Excluded, err := shared.RenderSubscription("v2rayn", v2Items)
+	v2Bytes, v2Excluded, err := subconv.Render("v2rayn", v2Items)
 	if err != nil || len(v2Excluded) != 0 {
 		t.Fatalf("v2rayn render: excluded=%v err=%v", v2Excluded, err)
 	}
@@ -169,7 +170,7 @@ func TestRouteClientAddressModesAndLegacyByteParity(t *testing.T) {
 	}
 	for _, it := range v2Items {
 		if it.Node.Name == "v6-rt" {
-			uri, err := shared.ShareURI(it)
+			uri, err := subconv.ShareURI(it)
 			if err != nil || !strings.Contains(uri, wantURIHost) {
 				t.Fatalf("ShareURI = %q err=%v, want %q", uri, err, wantURIHost)
 			}
@@ -182,13 +183,13 @@ func TestRouteClientAddressModesAndLegacyByteParity(t *testing.T) {
 	if err != nil || len(legacyItems) != 1 {
 		t.Fatalf("legacyItems: %d %v", len(legacyItems), err)
 	}
-	legacyActual, _, err := shared.RenderSubscription("surge", legacyItems)
+	legacyActual, _, err := subconv.Render("surge", legacyItems)
 	if err != nil {
 		t.Fatal(err)
 	}
 	expectedItem := legacyItems[0]
 	expectedItem.Node.PublishAddress = clientAddress(entry)
-	legacyWant, _, err := shared.RenderSubscription("surge", []shared.SubscriptionItem{expectedItem})
+	legacyWant, _, err := subconv.Render("surge", []shared.SubscriptionItem{expectedItem})
 	if err != nil {
 		t.Fatal(err)
 	}

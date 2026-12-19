@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mui/internal/shared"
+	"mui/internal/shared/subconv"
 )
 
 func TestServerFaultMarkAPIValidationAuthAuditAndTransitRejection(t *testing.T) {
@@ -375,7 +376,7 @@ func TestSubscriptionFaultSuffixSortingDirectNodesAndByteParity(t *testing.T) {
 		if err != nil || len(skipped) != 0 || len(items) != 5 {
 			t.Fatalf("%s baseline: items=%d skipped=%v err=%v", sub.Format, len(items), skipped, err)
 		}
-		gotBytes, excluded, err := shared.RenderSubscription(sub.Format, items)
+		gotBytes, excluded, err := subconv.Render(sub.Format, items)
 		if err != nil || len(excluded) != 0 {
 			t.Fatalf("%s render: excluded=%v err=%v", sub.Format, excluded, err)
 		}
@@ -386,7 +387,7 @@ func TestSubscriptionFaultSuffixSortingDirectNodesAndByteParity(t *testing.T) {
 			}
 		}
 		// Re-render same items independently and assert byte-exact match.
-		wantBytes, _, err := shared.RenderSubscription(sub.Format, items)
+		wantBytes, _, err := subconv.Render(sub.Format, items)
 		if err != nil || !bytes.Equal(gotBytes, wantBytes) {
 			t.Fatalf("%s non-deterministic render", sub.Format)
 		}
@@ -446,7 +447,7 @@ func TestSubscriptionFaultSuffixSortingDirectNodesAndByteParity(t *testing.T) {
 	if strings.Join(gotOrder, "|") != strings.Join(wantOrder, "|") {
 		t.Fatalf("sorted order = %v, want %v", gotOrder, wantOrder)
 	}
-	surgeBody, surgeExcluded, err := shared.RenderSubscription("surge", surgeItems)
+	surgeBody, surgeExcluded, err := subconv.Render("surge", surgeItems)
 	if err != nil || len(surgeExcluded) != 0 {
 		t.Fatalf("surge render with fault suffixes: excluded=%v err=%v", surgeExcluded, err)
 	}
@@ -457,7 +458,7 @@ func TestSubscriptionFaultSuffixSortingDirectNodesAndByteParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sbBody, sbExcluded, err := shared.RenderSubscription("sing-box", sbItems)
+	sbBody, sbExcluded, err := subconv.Render("sing-box", sbItems)
 	if err != nil || len(sbExcluded) != 0 {
 		t.Fatalf("sing-box render: excluded=%v err=%v", sbExcluded, err)
 	}
@@ -480,7 +481,7 @@ func TestSubscriptionFaultSuffixSortingDirectNodesAndByteParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v2Body, v2Excluded, err := shared.RenderSubscription("v2rayn", v2Items)
+	v2Body, v2Excluded, err := subconv.Render("v2rayn", v2Items)
 	if err != nil || len(v2Excluded) != 0 {
 		t.Fatalf("v2rayn render: excluded=%v err=%v", v2Excluded, err)
 	}

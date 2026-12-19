@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mui/internal/shared"
+	"mui/internal/shared/subconv"
 )
 
 func TestOldAgentApplyDoesNotPublishUninstalledSubscriptionCredential(t *testing.T) {
@@ -297,7 +298,7 @@ func TestSnellAndAnyTLSSubscriptionCredentials(t *testing.T) {
 		} else if a.Password == "legacy-secret" || a.Password == b.Password {
 			t.Fatalf("AnyTLS credentials not isolated: %+v %+v", a, b)
 		}
-		config, excluded, err := shared.RenderSubscription("sing-box", []shared.SubscriptionItem{a})
+		config, excluded, err := subconv.Render("sing-box", []shared.SubscriptionItem{a})
 		if err != nil || len(excluded) != 0 {
 			t.Fatalf("%s subscription: %s %v %v", protocol, config, excluded, err)
 		}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mui/internal/shared"
+	"mui/internal/shared/subconv"
 )
 
 func (a *App) nodes(w http.ResponseWriter, r *http.Request) {
@@ -587,7 +588,7 @@ func (a *App) share(w http.ResponseWriter, r *http.Request) {
 			password += ":" + a.Store.SubscriptionUser(n, "direct").Password
 		}
 	}
-	uri, err := shared.ShareURI(shared.SubscriptionItem{Node: n, Server: server, Password: password, Username: n.Username})
+	uri, err := subconv.ShareURI(shared.SubscriptionItem{Node: n, Server: server, Password: password, Username: n.Username})
 	if err != nil {
 		errorJSON(w, 400, err.Error())
 		return

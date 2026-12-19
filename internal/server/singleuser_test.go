@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"mui/internal/shared"
+	"mui/internal/shared/subconv"
 )
 
 func TestSingleUserSS2022WorksWithOldAgent(t *testing.T) {
@@ -66,7 +67,7 @@ func TestSingleUserSS2022WorksWithOldAgent(t *testing.T) {
 	code, share, _ := p.do("GET", "/api/nodes/"+nodeID+"/share", nil, nil)
 	server, _ := p.store.Server(serverID)
 	stored, _ := p.store.Node(nodeID)
-	want, err := shared.ShareURI(shared.SubscriptionItem{Node: stored, Server: server, Password: password})
+	want, err := subconv.ShareURI(shared.SubscriptionItem{Node: stored, Server: server, Password: password})
 	if err != nil || code != 200 || share["uri"] != want {
 		t.Fatalf("single-user share: %d %v", code, share)
 	}

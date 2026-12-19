@@ -1,10 +1,12 @@
-package shared
+package subconv
 
 import (
 	_ "embed"
 	"errors"
 	"fmt"
 	"strings"
+
+	"mui/internal/shared"
 )
 
 // DefaultSurgeProfileTemplate is used until an administrator saves their own.
@@ -60,7 +62,7 @@ func surgeSection(profile, name string) []string {
 // {{PROXY_NAMES}} their comma-separated names. MANAGED-CONFIG is always the
 // first line, so Surge refreshes from the same link; strict=false keeps the
 // last copy when an update fails. An empty template means the default.
-func RenderSurgeProfile(items []SubscriptionItem, managedURL, template string) ([]byte, []string, error) {
+func RenderSurgeProfile(items []shared.SubscriptionItem, managedURL, template string) ([]byte, []string, error) {
 	if template == "" {
 		template = DefaultSurgeProfileTemplate
 	}
@@ -68,7 +70,7 @@ func RenderSurgeProfile(items []SubscriptionItem, managedURL, template string) (
 	if err != nil {
 		return nil, nil, err
 	}
-	list, excluded, err := RenderSubscription("surge", items)
+	list, excluded, err := Render("surge", items)
 	if err != nil {
 		return nil, excluded, err
 	}

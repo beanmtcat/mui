@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mui/internal/shared"
+	"mui/internal/shared/subconv"
 )
 
 func (a *App) subscriptions(w http.ResponseWriter, r *http.Request) {
@@ -509,7 +510,7 @@ func (a *App) subscriptionDownload(w http.ResponseWriter, r *http.Request) {
 			errorJSON(w, 500, "无法读取 Surge 模板")
 			return
 		}
-		body, skipped, err = shared.RenderSurgeProfile(items, a.publicURLForRequest(r)+"/s/"+r.PathValue("token")+"?profile=1", template)
+		body, skipped, err = subconv.RenderSurgeProfile(items, a.publicURLForRequest(r)+"/s/"+r.PathValue("token")+"?profile=1", template)
 		if err != nil {
 			if len(skipped) > 0 {
 				err = fmt.Errorf("%w：%s", err, strings.Join(skipped, "; "))
@@ -517,7 +518,7 @@ func (a *App) subscriptionDownload(w http.ResponseWriter, r *http.Request) {
 			errorJSON(w, 503, err.Error())
 			return
 		}
-	} else if body, _, err = shared.RenderSubscription(sub.Format, items); err != nil {
+	} else if body, _, err = subconv.Render(sub.Format, items); err != nil {
 		errorJSON(w, 500, err.Error())
 		return
 	}
@@ -559,7 +560,7 @@ func (a *App) previewSubscription(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 500, err.Error())
 		return
 	}
-	body, excluded, err := shared.RenderSubscription(selected.Format, items)
+	body, excluded, err := subconv.Render(selected.Format, items)
 	if err != nil {
 		errorJSON(w, 500, err.Error())
 		return

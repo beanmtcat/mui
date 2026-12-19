@@ -1,4 +1,4 @@
-package shared_test
+package subconv_test
 
 import (
 	"encoding/base64"
@@ -9,14 +9,15 @@ import (
 	"testing"
 
 	"mui/internal/shared"
+	"mui/internal/shared/subconv"
 )
 
 // Golden files pin the exact bytes of every existing subscription format so
 // the renderer refactor cannot change what clients download. Regenerate only
-// for an intended output change: go test ./internal/shared/... -run Golden -update
+// for an intended output change: go test ./internal/shared/subconv -run Golden -update
 var updateGolden = flag.Bool("update", false, "rewrite subscription golden files")
 
-const goldenDir = "subconv/testdata"
+const goldenDir = "testdata"
 
 func goldenItems() []shared.SubscriptionItem {
 	active := func(n shared.Node) shared.Node { n.Enabled, n.Status = true, "active"; return n }
@@ -92,7 +93,7 @@ func TestSubscriptionGolden(t *testing.T) {
 	items := goldenItems()
 	for _, format := range []string{"sing-box", "surge", "v2rayn"} {
 		t.Run(format, func(t *testing.T) {
-			body, excluded, err := shared.RenderSubscription(format, items)
+			body, excluded, err := subconv.Render(format, items)
 			got := goldenRecord(body, excluded, err)
 			if format == "v2rayn" {
 				decoded, derr := base64.StdEncoding.DecodeString(string(body))
@@ -105,7 +106,7 @@ func TestSubscriptionGolden(t *testing.T) {
 		})
 	}
 	t.Run("unknown", func(t *testing.T) {
-		body, excluded, err := shared.RenderSubscription("clash", items)
+		body, excluded, err := subconv.Render("clash", items)
 		if body != nil || excluded != nil {
 			t.Fatal("an unknown format must return nothing but the error")
 		}
@@ -131,7 +132,7 @@ func TestSurgeProfileGolden(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			body, excluded, err := shared.RenderSurgeProfile(tc.items, managed, tc.template)
+			body, excluded, err := subconv.RenderSurgeProfile(tc.items, managed, tc.template)
 			checkGolden(t, tc.name, goldenRecord(body, excluded, err))
 		})
 	}
@@ -140,7 +141,7 @@ func TestSurgeProfileGolden(t *testing.T) {
 func TestShareURIGolden(t *testing.T) {
 	var b strings.Builder
 	for _, item := range goldenItems() {
-		uri, err := shared.ShareURI(item)
+		uri, err := subconv.ShareURI(item)
 		b.WriteString(item.Node.Name + "\t")
 		if err != nil {
 			b.WriteString("error: " + err.Error())

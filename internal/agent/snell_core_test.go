@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"mui/internal/shared"
+	"mui/internal/shared/subconv"
 )
 
 // Check the actual release binary's version-specific JSON decoder, including
@@ -34,7 +35,7 @@ func TestGeneratedSnellConfigsMatchCore(t *testing.T) {
 					if !shadow {
 						item.UserKey = managed.Users[0].Password
 					}
-					client, excluded, err := shared.RenderSubscription("sing-box", []shared.SubscriptionItem{item})
+					client, excluded, err := subconv.Render("sing-box", []shared.SubscriptionItem{item})
 					if err != nil || len(excluded) > 0 {
 						t.Fatal(err, excluded)
 					}

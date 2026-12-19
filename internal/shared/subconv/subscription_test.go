@@ -1,32 +1,33 @@
-package shared
+package subconv
 
 import (
 	"encoding/base64"
 	"encoding/json"
+	"mui/internal/shared"
 	"net/url"
 	"strings"
 	"testing"
 )
 
 func TestV2rayNSubscription(t *testing.T) {
-	items := []SubscriptionItem{}
+	items := []shared.SubscriptionItem{}
 	for i, method := range []string{"2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305"} {
-		items = append(items, SubscriptionItem{
-			Node:   Node{ID: "123456789", Name: "香港 SS + " + string(rune('A'+i)), Protocol: "ss", Method: method, Port: 54321, Enabled: true, Status: "active"},
-			Server: Server{IPv6: "2001:db8::1"}, Password: "server+/==:user+/==",
+		items = append(items, shared.SubscriptionItem{
+			Node:   shared.Node{ID: "123456789", Name: "香港 SS + " + string(rune('A'+i)), Protocol: "ss", Method: method, Port: 54321, Enabled: true, Status: "active"},
+			Server: shared.Server{IPv6: "2001:db8::1"}, Password: "server+/==:user+/==",
 		})
 	}
-	items = append(items, SubscriptionItem{
-		Node:   Node{ID: "anytls123", Name: "AnyTLS 空格 + #", Protocol: "anytls", Port: 54443, TLSName: "tls.example.com", PublishAddress: "entry.example.com", Enabled: true, Status: "active"},
-		Server: Server{IPv4: "192.0.2.1"}, Password: "pass word+/@:#?%2F",
+	items = append(items, shared.SubscriptionItem{
+		Node:   shared.Node{ID: "anytls123", Name: "AnyTLS 空格 + #", Protocol: "anytls", Port: 54443, TLSName: "tls.example.com", PublishAddress: "entry.example.com", Enabled: true, Status: "active"},
+		Server: shared.Server{IPv4: "192.0.2.1"}, Password: "pass word+/@:#?%2F",
 	})
 	items = append(items,
-		SubscriptionItem{Node: Node{Name: "Snell", Protocol: "snell", Enabled: true, Status: "active"}},
-		SubscriptionItem{Node: Node{Name: "Pending", Protocol: "ss", Enabled: true, Status: "pending"}},
-		SubscriptionItem{Node: Node{Name: "Disabled", Protocol: "ss", Status: "active"}},
-		SubscriptionItem{Node: Node{Name: "No address", Protocol: "anytls", Enabled: true, Status: "active"}},
+		shared.SubscriptionItem{Node: shared.Node{Name: "Snell", Protocol: "snell", Enabled: true, Status: "active"}},
+		shared.SubscriptionItem{Node: shared.Node{Name: "Pending", Protocol: "ss", Enabled: true, Status: "pending"}},
+		shared.SubscriptionItem{Node: shared.Node{Name: "Disabled", Protocol: "ss", Status: "active"}},
+		shared.SubscriptionItem{Node: shared.Node{Name: "No address", Protocol: "anytls", Enabled: true, Status: "active"}},
 	)
-	raw, excluded, err := RenderSubscription("v2rayn", items)
+	raw, excluded, err := Render("v2rayn", items)
 	if err != nil || len(excluded) != 4 {
 		t.Fatalf("render: %v %v", err, excluded)
 	}
@@ -58,9 +59,9 @@ func TestV2rayNSubscription(t *testing.T) {
 }
 
 func TestShareURIPercentEscapes(t *testing.T) {
-	item := SubscriptionItem{
-		Node:   Node{Name: "空格 + #", Protocol: "anytls", Port: 443, TLSName: "tls.example.com"},
-		Server: Server{IPv4: "192.0.2.1"}, Password: "space +%2F:@/?#",
+	item := shared.SubscriptionItem{
+		Node:   shared.Node{Name: "空格 + #", Protocol: "anytls", Port: 443, TLSName: "tls.example.com"},
+		Server: shared.Server{IPv4: "192.0.2.1"}, Password: "space +%2F:@/?#",
 	}
 	raw, err := ShareURI(item)
 	if err != nil {
@@ -73,8 +74,8 @@ func TestShareURIPercentEscapes(t *testing.T) {
 }
 
 func TestSnellSubscription(t *testing.T) {
-	item := SubscriptionItem{Node: Node{ID: "12345678", Name: "Snell", Protocol: "snell", Port: 1234, Obfs: "http", Enabled: true, Status: "active"}, Server: Server{IPv4: "203.0.113.3"}, Password: "secret-key"}
-	raw, excluded, err := RenderSubscription("sing-box", []SubscriptionItem{item})
+	item := shared.SubscriptionItem{Node: shared.Node{ID: "12345678", Name: "Snell", Protocol: "snell", Port: 1234, Obfs: "http", Enabled: true, Status: "active"}, Server: shared.Server{IPv4: "203.0.113.3"}, Password: "secret-key"}
+	raw, excluded, err := Render("sing-box", []shared.SubscriptionItem{item})
 	if err != nil || len(excluded) > 0 {
 		t.Fatalf("render: %v %v", err, excluded)
 	}
@@ -89,8 +90,8 @@ func TestSnellSubscription(t *testing.T) {
 }
 
 func TestSnellShadowTLSSubscriptions(t *testing.T) {
-	item := SubscriptionItem{Node: Node{ID: "shadow123", Name: "Snell TLS", Protocol: "snell", Port: 54321, ShadowTLSHost: "www.example.com", Enabled: true, Status: "active"}, Server: Server{IPv4: "203.0.113.3"}, Password: "snell-secret", ShadowTLSPassword: "outer-secret"}
-	raw, excluded, err := RenderSubscription("sing-box", []SubscriptionItem{item})
+	item := shared.SubscriptionItem{Node: shared.Node{ID: "shadow123", Name: "Snell TLS", Protocol: "snell", Port: 54321, ShadowTLSHost: "www.example.com", Enabled: true, Status: "active"}, Server: shared.Server{IPv4: "203.0.113.3"}, Password: "snell-secret", ShadowTLSPassword: "outer-secret"}
+	raw, excluded, err := Render("sing-box", []shared.SubscriptionItem{item})
 	if err != nil || len(excluded) != 0 {
 		t.Fatalf("sing-box render: %v %v", err, excluded)
 	}
@@ -110,50 +111,50 @@ func TestSnellShadowTLSSubscriptions(t *testing.T) {
 func TestSurgeUDPRelayByProtocol(t *testing.T) {
 	cases := []struct {
 		name string
-		item SubscriptionItem
+		item shared.SubscriptionItem
 		want string
 	}{
 		{
 			name: "ss_direct_aead",
-			item: SubscriptionItem{
-				Node:     Node{ID: "ss1", Name: "香港 SS", Protocol: "ss", Method: "aes-256-gcm", Port: 50001, Enabled: true, Status: "active"},
-				Server:   Server{IPv4: "203.0.113.10"},
+			item: shared.SubscriptionItem{
+				Node:     shared.Node{ID: "ss1", Name: "香港 SS", Protocol: "ss", Method: "aes-256-gcm", Port: 50001, Enabled: true, Status: "active"},
+				Server:   shared.Server{IPv4: "203.0.113.10"},
 				Password: "ss-password",
 			},
 			want: "香港 SS = ss, 203.0.113.10, 50001, encrypt-method=aes-256-gcm, password=ss-password, udp-relay=true",
 		},
 		{
 			name: "ss_route_2022",
-			item: SubscriptionItem{
-				Node:     Node{ID: "ss2", Name: "日本 SS 链路", Protocol: "ss", Method: "2022-blake3-aes-128-gcm", Port: 50002, PublishAddress: "entry.example.net", Enabled: true, Status: "active"},
-				Server:   Server{IPv4: "203.0.113.11"},
+			item: shared.SubscriptionItem{
+				Node:     shared.Node{ID: "ss2", Name: "日本 SS 链路", Protocol: "ss", Method: "2022-blake3-aes-128-gcm", Port: 50002, PublishAddress: "entry.example.net", Enabled: true, Status: "active"},
+				Server:   shared.Server{IPv4: "203.0.113.11"},
 				Password: "serverKey==:userKey==",
 			},
 			want: "日本 SS 链路 = ss, entry.example.net, 50002, encrypt-method=2022-blake3-aes-128-gcm, password=serverKey==:userKey==, udp-relay=true",
 		},
 		{
 			name: "socks5_no_udp_relay",
-			item: SubscriptionItem{
-				Node:     Node{ID: "s5", Name: "SOCKS5", Protocol: "socks5", Port: 50003, Username: "alice", Enabled: true, Status: "active"},
-				Server:   Server{IPv4: "203.0.113.12"},
+			item: shared.SubscriptionItem{
+				Node:     shared.Node{ID: "s5", Name: "SOCKS5", Protocol: "socks5", Port: 50003, Username: "alice", Enabled: true, Status: "active"},
+				Server:   shared.Server{IPv4: "203.0.113.12"},
 				Password: "socks-password",
 			},
 			want: "SOCKS5 = socks5, 203.0.113.12, 50003, username=alice, password=socks-password",
 		},
 		{
 			name: "anytls_automatic_uot",
-			item: SubscriptionItem{
-				Node:     Node{ID: "at1", Name: "AnyTLS", Protocol: "anytls", Port: 50004, TLSName: "tls.example.com", Enabled: true, Status: "active"},
-				Server:   Server{IPv4: "203.0.113.13"},
+			item: shared.SubscriptionItem{
+				Node:     shared.Node{ID: "at1", Name: "AnyTLS", Protocol: "anytls", Port: 50004, TLSName: "tls.example.com", Enabled: true, Status: "active"},
+				Server:   shared.Server{IPv4: "203.0.113.13"},
 				Password: "anytls-password",
 			},
 			want: "AnyTLS = anytls, 203.0.113.13, 50004, password=anytls-password, sni=tls.example.com",
 		},
 		{
 			name: "snell_v5_shadowtls_automatic_udp",
-			item: SubscriptionItem{
-				Node:              Node{ID: "sn5", Name: "Snell v5 TLS", Protocol: "snell", SnellVersion: 5, Port: 50005, Obfs: "http", ShadowTLSHost: "www.apple.com", Enabled: true, Status: "active"},
-				Server:            Server{IPv4: "203.0.113.14"},
+			item: shared.SubscriptionItem{
+				Node:              shared.Node{ID: "sn5", Name: "Snell v5 TLS", Protocol: "snell", SnellVersion: 5, Port: 50005, Obfs: "http", ShadowTLSHost: "www.apple.com", Enabled: true, Status: "active"},
+				Server:            shared.Server{IPv4: "203.0.113.14"},
 				Password:          "snell-psk-1234",
 				ShadowTLSPassword: "stls-password-1",
 			},
@@ -161,9 +162,9 @@ func TestSurgeUDPRelayByProtocol(t *testing.T) {
 		},
 		{
 			name: "snell_v6_shadowtls_automatic_udp",
-			item: SubscriptionItem{
-				Node:              Node{ID: "sn6", Name: "Snell v6 TLS", Protocol: "snell", SnellVersion: 6, Port: 50006, ShadowTLSHost: "www.apple.com", Enabled: true, Status: "active"},
-				Server:            Server{IPv4: "203.0.113.15"},
+			item: shared.SubscriptionItem{
+				Node:              shared.Node{ID: "sn6", Name: "Snell v6 TLS", Protocol: "snell", SnellVersion: 6, Port: 50006, ShadowTLSHost: "www.apple.com", Enabled: true, Status: "active"},
+				Server:            shared.Server{IPv4: "203.0.113.15"},
 				Password:          "snell-v6-psk-1234",
 				ShadowTLSPassword: "stls-password-2",
 			},
@@ -172,7 +173,7 @@ func TestSurgeUDPRelayByProtocol(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			raw, excluded, err := RenderSubscription("surge", []SubscriptionItem{tc.item})
+			raw, excluded, err := Render("surge", []shared.SubscriptionItem{tc.item})
 			if err != nil || len(excluded) != 0 {
 				t.Fatalf("render surge: err=%v excluded=%v", err, excluded)
 			}
