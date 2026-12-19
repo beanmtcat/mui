@@ -82,68 +82,9 @@ func (a *App) nodes(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 404, "服务器不存在")
 		return
 	}
-	if err := normalizeNodeBlock(server, &n); err != nil {
-		errorJSON(w, 400, err.Error())
-		return
-	}
-	if !shared.ExternalManaged(server) {
-		if err := a.checkNodeUpstream(server, &n); err != nil {
-			errorJSON(w, 400, err.Error())
-			return
-		}
-	}
-	if !shared.CanHostNodes(server) {
-		errorJSON(w, 409, "只有在线管理的中转、落地或外部节点服务器可以建节点")
-		return
-	}
-	if n.Protocol == "snell" && n.ShadowTLSHost == "" && !shared.ExternalManaged(server) {
-		errorJSON(w, 400, "Snell 节点需要 ShadowTLS SNI / 握手域名")
-		return
-	}
-	if shared.ExternalManaged(server) {
-		prepareExternalNode(&n)
-	} else if server.CoreBuild == "" && (server.AgentVersion != "" || !shared.HasRole(server, shared.RoleExit)) {
-		errorJSON(w, 409, "该服务器未安装 sing-box；请先在服务器列表安装 sing-box，安装成功后即可建节点")
-		return
-	}
-	var cert *shared.Certificate
-	if n.CertificateID != "" {
-		v, err := a.Store.Certificate(n.CertificateID)
-		if err == nil {
-			cert = &v
-		}
-	}
-	if shared.ExternalManaged(server) {
-		cert = externalNodeCertificate(n)
-	} else {
-		if err := checkSOCKSFirewall(server, n); err != nil {
-			errorJSON(w, 409, err.Error())
-			return
-		}
-	}
-	if err := shared.ValidateNode(n, cert, false); err != nil {
-		errorJSON(w, 400, err.Error())
-		return
-	}
-	if n.Protocol == "snell" {
-		if err := sshPortError(server, n.SnellPort, n.SnellPort); err != nil {
-			errorJSON(w, 400, err.Error())
-			return
-		}
-	}
-	if err := sshPortError(server, n.Port, n.Port); err != nil {
-		errorJSON(w, 400, err.Error())
-		return
-	}
 	others, _ := a.serverPortConflictNodes(n.ServerID)
-	for _, other := range others {
-		if shared.PortConflict(n, other) {
-			errorJSON(w, 409, "端口已被其他节点占用")
-			return
-		}
-	}
-	if err := a.checkNodeForwardPort(n); err != nil {
-		errorJSON(w, 409, err.Error())
+	if code, err := a.validateNodeCreate(server, &n, others); err != nil {
+		errorJSON(w, code, err.Error())
 		return
 	}
 	password := in.Password
@@ -210,6 +151,67 @@ func (a *App) nodes(w http.ResponseWriter, r *http.Request) {
 	}
 	a.auditRequest(r, "node.create", n.ID, n.Name)
 	writeJSON(w, 201, n)
+}
+
+// validateNodeCreate runs the checks every new node passes before its
+// secrets are looked at: server capability, upstream, certificate, protocol
+// fields, SSH and port conflicts against others (the nodes already holding
+// ports on the server). It prepares n for an external server in place and
+// returns the HTTP status to report on failure.
+func (a *App) validateNodeCreate(server shared.Server, n *shared.Node, others []shared.Node) (int, error) {
+	if err := normalizeNodeBlock(server, n); err != nil {
+		return 400, err
+	}
+	if !shared.ExternalManaged(server) {
+		if err := a.checkNodeUpstream(server, n); err != nil {
+			return 400, err
+		}
+	}
+	if !shared.CanHostNodes(server) {
+		return 409, errors.New("只有在线管理的中转、落地或外部节点服务器可以建节点")
+	}
+	if n.Protocol == "snell" && n.ShadowTLSHost == "" && !shared.ExternalManaged(server) {
+		return 400, errors.New("Snell 节点需要 ShadowTLS SNI / 握手域名")
+	}
+	if shared.ExternalManaged(server) {
+		prepareExternalNode(n)
+	} else if server.CoreBuild == "" && (server.AgentVersion != "" || !shared.HasRole(server, shared.RoleExit)) {
+		return 409, errors.New("该服务器未安装 sing-box；请先在服务器列表安装 sing-box，安装成功后即可建节点")
+	}
+	var cert *shared.Certificate
+	if n.CertificateID != "" {
+		v, err := a.Store.Certificate(n.CertificateID)
+		if err == nil {
+			cert = &v
+		}
+	}
+	if shared.ExternalManaged(server) {
+		cert = externalNodeCertificate(*n)
+	} else {
+		if err := checkSOCKSFirewall(server, *n); err != nil {
+			return 409, err
+		}
+	}
+	if err := shared.ValidateNode(*n, cert, false); err != nil {
+		return 400, err
+	}
+	if n.Protocol == "snell" {
+		if err := sshPortError(server, n.SnellPort, n.SnellPort); err != nil {
+			return 400, err
+		}
+	}
+	if err := sshPortError(server, n.Port, n.Port); err != nil {
+		return 400, err
+	}
+	for _, other := range others {
+		if shared.PortConflict(*n, other) {
+			return 409, errors.New("端口已被其他节点占用")
+		}
+	}
+	if err := a.checkNodeForwardPort(*n); err != nil {
+		return 409, err
+	}
+	return 0, nil
 }
 
 // sshPortError refuses a port range that covers a port sshd listens on, as last

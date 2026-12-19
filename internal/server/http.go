@@ -124,10 +124,13 @@ type App struct {
 	// server, so two overlapping drags could otherwise interleave per-server
 	// writes and leave a mix of both orders.
 	serverReorderMu sync.Mutex
-	idsMu              sync.Mutex
-	idsFailWindows     map[string][]idsFailSample
-	idsBruteBursts     map[string]idsBruteBurst
-	idsCooldownMu      sync.Mutex
+	// nodeImportMu serializes paste imports so two confirms of the same text
+	// cannot both pass the duplicate check.
+	nodeImportMu          sync.Mutex
+	idsMu                 sync.Mutex
+	idsFailWindows        map[string][]idsFailSample
+	idsBruteBursts        map[string]idsBruteBurst
+	idsCooldownMu         sync.Mutex
 	healthNow             func() time.Time
 	healthQueuePruneAt    atomic.Int64
 	versionDataMu         sync.Mutex
@@ -377,6 +380,8 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/servers/{id}/nodes/migrate", a.require(a.serverNodesMigrate))
 	mux.HandleFunc("GET /api/nodes", a.require(a.nodes))
 	mux.HandleFunc("POST /api/nodes", a.require(a.nodes))
+	mux.HandleFunc("POST /api/nodes/import/parse", a.require(a.nodeImportParse))
+	mux.HandleFunc("POST /api/nodes/import", a.require(a.nodeImport))
 	mux.HandleFunc("GET /api/node-templates", a.require(a.nodeTemplates))
 	mux.HandleFunc("POST /api/node-templates", a.require(a.nodeTemplates))
 	mux.HandleFunc("GET /api/node-templates/{id}", a.require(a.nodeTemplateByID))

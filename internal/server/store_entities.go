@@ -257,6 +257,17 @@ func (s *Store) UpdateNodeDataTx(tx *sql.Tx, v shared.Node) error {
 }
 
 func (s *Store) PutNodeWithShadowTLS(v shared.Node, password, shadowTLSPassword string) error {
+	return s.putNodeWithShadowTLS(s.DB, v, password, shadowTLSPassword)
+}
+
+// PutNodeWithShadowTLSTx is PutNodeWithShadowTLS inside an active transaction.
+func (s *Store) PutNodeWithShadowTLSTx(tx *sql.Tx, v shared.Node, password, shadowTLSPassword string) error {
+	return s.putNodeWithShadowTLS(tx, v, password, shadowTLSPassword)
+}
+
+func (s *Store) putNodeWithShadowTLS(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, v shared.Node, password, shadowTLSPassword string) error {
 	secret, err := s.Encrypt(password)
 	if err != nil {
 		return err
@@ -268,7 +279,7 @@ func (s *Store) PutNodeWithShadowTLS(v shared.Node, password, shadowTLSPassword 
 			return err
 		}
 	}
-	_, err = s.DB.Exec(
+	_, err = db.Exec(
 		`INSERT INTO mui_nodes(id,server_id,data,secret,shadow_tls_secret,migrating_from_server_id,previous_server_id,migrated_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO UPDATE SET server_id=excluded.server_id,data=excluded.data,secret=excluded.secret,shadow_tls_secret=excluded.shadow_tls_secret,migrating_from_server_id=excluded.migrating_from_server_id,previous_server_id=excluded.previous_server_id,migrated_at_ms=excluded.migrated_at_ms`,
 		v.ID, v.ServerID, Marshal(v), secret, shadowSecret, v.MigratingFromServerID, v.PreviousServerID, nodeMigratedAtMs(v),
 	)
