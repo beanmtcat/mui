@@ -128,12 +128,37 @@ GET /s/{token}?target=auto             # 强制按 UA 识别
 
 1. 有 `target`：按 `target` 渲染。`target=auto` 走第 3 步。
 2. 没有 `target`，且订阅默认格式不是 `auto`：按默认格式渲染。**存量订阅行为不变**，这一点必须保证。
-3. 默认格式为 `auto`：用 `client_agent.go` 的 UA 规则映射 target（Surge→surge，SF*→sing-box，mihomo/clash-verge/Clash Meta/Stash→mihomo，Shadowrocket→uri，Quantumult X→quanx，Loon→loon，v2rayN/NekoBox→v2rayn）；识别不出时回退到 `uri`（兼容面最广）。可以通过设置项改回退值。
-4. `profile=1` 只对有模板的 target 有效，其余返回 400（沿用现有错误文案风格）。
+3. 默认格式为 `auto`（或请求带 `target=auto`）：用 `client_agent.go` 的 UA 规则映射 target，见下表；识别不出时回退到 `uri`（2026-12-19 已定）。
+4. `profile=1` 只对有完整配置模板的 target（`surge`、`mihomo`）有效，其余返回 400。`auto` 订阅的 `?profile=1` 先按 UA 选出 target，再输出该客户端的完整配置，因此同一条链接可以同时给 Surge 和 Mihomo 客户端“从 URL 安装配置”。
+
+UA 映射（P3 实现，规则与访问日志的客户端识别共用一张表，自上而下取第一条匹配）：
+
+| UA 特征 | 识别为 | 输出 target |
+| --- | --- | --- |
+| `Surge iOS/…`、`Surge Mac/…`、`Surge/…` | Surge | `surge` |
+| `Stash/…` | Stash | `stash` |
+| `Shadowrocket/…` | Shadowrocket | `uri` |
+| `Quantumult X/…`（含 `Quantumult%20X/…`） | Quantumult X | `quanx` |
+| `Loon/…` | Loon | `loon` |
+| `SFI/`、`SFM/`、`SFT/`、`SFA/`、`sing-box …` | sing-box 官方客户端 | `sing-box` |
+| `clash-verge/…`、`FlClash/…`、`ClashMetaForAndroid/…`、`ClashX…/…`、`Clash for Windows/…`、`mihomo/…`、`clash.meta/…`、以 `clash` 开头 | Mihomo / Clash 系 | `mihomo` |
+| `v2rayN/…`、`v2rayNG/…` | v2rayN / v2rayNG | `v2rayn` |
+| `Egern/…`、`Hiddify…`、`NekoBox/…`、`karing/…`、subconverter、curl、Wget、程序请求、浏览器、其他 | — | 回退 `uri` |
+
+说明：原版 Clash（Clash for Windows、旧 ClashX）不认识 AnyTLS、SS 2022，按 `mihomo` 输出时这类节点会让配置加载失败；目前这些 UA 多数已是 Mihomo 内核，暂不单独区分。
 
 其他参数第一版不做（`filter`、`rename`、`emoji` 等）。参数越多，后台预览和客户端行为越难对上；有需求再加。
 
 `Vary: User-Agent` 只在实际按 UA 识别时返回。
+
+### 4.1 Mihomo 完整配置模板（P3）
+
+- 模式与 Surge 模板一致：内置默认模板（`internal/shared/subconv/mihomo_profile.yaml`）+ 后台可新建、编辑的自定义模板，订阅可选模板；默认模板未自定义时随版本升级。
+- 模板是一份 Mihomo YAML 配置：顶层 `proxies` 由面板生成（模板中不能自带非空 `proxies`）；`proxy-groups` 的 `proxies` 列表里写字符串 `"{{PROXY_NAMES}}"`（必须加引号）会被替换为全部节点名，至少一个代理组要引用它；`rules` 必须以 `MATCH,` 规则结尾。渲染通过 yaml 库解析和重新编码，保留模板中的注释和键顺序。
+- 节点与模板中的代理组或内置策略（`DIRECT`、`REJECT`、`REJECT-DROP`、`PASS`、`COMPATIBLE`）重名、或与前面的节点重名时，不放入配置并给出原因；没有可用节点、模板不合法时返回 503 并说明原因。
+- 存储：新表 `mui_mihomo_templates`，结构与 `mui_surge_templates` 相同，订阅新增 `mihomoTemplateId` 字段；Surge 模板表和数据不动。
+- Stash **不复用** Mihomo 模板：默认模板会用到 Mihomo 专有能力（如 `GEOIP` 数据库自动下载、AnyTLS 节点），Stash 的能力表也与 Mihomo 不同，复用会得到 Stash 无法加载的配置。Stash 本期继续用节点列表（可在 Stash 配置中通过 `proxy-providers` 引用），以后如有需要再单独做 Stash 模板。
+- 订阅可选模板：Surge 模板用于默认格式为 Surge 或“自动识别”的订阅；Mihomo 模板对所有订阅可选，因为任何订阅都能通过 `?target=mihomo&profile=1` 输出 Mihomo 完整配置。
 
 ## 5. 后端模块划分
 
@@ -246,7 +271,7 @@ type Renderer interface {
 | --- | --- | --- |
 | P1 重构 | 建立 `subconv` 包、中间模型、渲染器注册表；三种现有格式迁移过去；golden 测试 | 无 |
 | P2 多格式 | `?target=`（surge / sing-box / v2rayn / uri / mihomo / stash / quanx / loon，节点列表）；⚠️ 组合先跳过并留好开关；`subscription-userinfo`、`profile-update-interval`、`nosniff`；预览支持 target；访问日志记 target；前端按客户端分页签的链接、二维码、一键导入、跳过提示 | 新增，存量链接不变 |
-| P3 自动与完整配置 | 默认格式 `auto` + UA 识别；Mihomo 完整配置模板（模板管理页泛化）；sing-box 完整配置（可选）；按实测结果逐项打开 ⚠️ 能力 | 新增 |
+| P3 自动与完整配置 | 默认格式 `auto` + UA 识别（回退 `uri`）；Mihomo 完整配置模板（内置默认 + 自定义，模板管理页泛化为多客户端）；“查看链接”的 Mihomo 页签加完整配置链接与一键导入；⚠️ 能力开关本期不打开；sing-box 完整配置暂不做 | 新增，存量链接不变 |
 | P4 导入（可选） | 方向 (b)：先做粘贴文本导入（URI 列表 / Clash YAML）→ 预览 → 生成外部节点；再做 URL 拉取（含 SSRF 防护）与定时刷新 | 新增 |
 
 每个阶段单独提交 PR，P1 合并后再开始 P2。
@@ -254,9 +279,9 @@ type Renderer interface {
 ## 11. 待拍板的问题
 
 1. ~~是否同意先做方向 (a)，(b) 只作可选的 P4，并且第一版只做粘贴导入、不拉 URL？~~ **已定（2026-12-19）**：同意，按此方向推进。
-2. （P3）是否新增默认格式“自动识别”？识别不出 UA 时回退到哪个格式（建议 `uri`）？
+2. ~~是否新增默认格式“自动识别”？~~ **已定（2026-12-19）**：做。新增默认格式“自动识别”（`auto`），按 UA 输出对应格式，复用 `client_agent.go` 的识别规则，识别不出时回退到 `uri`；已有订阅格式不变，只在新建、编辑时多一个选项；带 `?target=` 时以 target 为准。
 3. ~~首批支持哪些客户端？~~ **已定（2026-12-19）**：一次全加，P2 同时做 Mihomo、URI 列表（Shadowrocket）、Quantumult X、Loon、Stash；矩阵中“待实测”的组合一律先按不支持处理，跳过并给出中文原因，代码留好开关，实测后再打开。
 4. ~~`subscription-userinfo` 用累计流量还是按周期？~~ **已定（2026-12-19）**：用订阅累计流量，`total=0`，不加配额字段，不改数据库；有到期日时带 `expire`。
-5. （P3）是否要做 Mihomo 完整配置模板（与 Surge 模板相同的模式），还是只输出节点列表，让用户在自己的配置里用 `proxy-providers` 引用？
+5. ~~是否要做 Mihomo 完整配置模板？~~ **已定（2026-12-19）**：做，`?target=mihomo&profile=1` 输出完整配置，模式与 Surge 模板一致（内置默认 + 可编辑的自定义模板，订阅可选模板），模板管理页泛化为管理 Surge 和 Mihomo，已有 Surge 模板数据和行为不变；Stash 不复用（见 §4.1）。sing-box 完整配置暂不做；“待实测”的能力开关本期一个都不打开。
 6. ~~公开下载接口在“无可用节点”时是否保留节点名和原因？~~ **已定（2026-12-19）**：保持现状，不改。
 7. ~~后台是否展示二维码和一键导入链接？~~ **已定（2026-12-19）**：“查看链接”弹窗展示二维码和一键导入链接，二维码默认折叠。
