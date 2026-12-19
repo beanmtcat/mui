@@ -44,7 +44,7 @@ export function Accesses() {
 // Formats served by ?target=, as named in the subscription link tabs.
 const ACCESS_TARGETS: Record<string, string> = {
   surge: "Surge", "surge-profile": "Surge 完整配置", "sing-box": "sing-box", v2rayn: "v2rayN",
-  uri: "Shadowrocket", mihomo: "Mihomo", stash: "Stash", quanx: "Quantumult X", loon: "Loon",
+  uri: "Shadowrocket", mihomo: "Mihomo", "mihomo-profile": "Mihomo 完整配置", stash: "Stash", quanx: "Quantumult X", loon: "Loon",
 };
 
 export function Connections() {

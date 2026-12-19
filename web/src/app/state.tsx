@@ -73,6 +73,8 @@ export function useAppState() {
     [subs, setSubs] = useState<Subscription[]>([]),
     [surgeTemplates, setSurgeTemplates] = useState<SurgeTemplate[]>([]),
     [surgeTemplatesStatus, setSurgeTemplatesStatus] = useState<"loading" | "ready" | "error">("loading"),
+    [mihomoTemplates, setMihomoTemplates] = useState<SurgeTemplate[]>([]),
+    [mihomoTemplatesStatus, setMihomoTemplatesStatus] = useState<"loading" | "ready" | "error">("loading"),
     [customers, setCustomers] = useState<Customer[]>([]),
     [operations, setOperations] = useState<Operation[]>([]),
     [agentReleases, setAgentReleases] = useState<Record<string, string>>({}),
@@ -208,6 +210,7 @@ export function useAppState() {
     refreshInFlight.current = true;
     setRefreshing(true);
     setSurgeTemplatesStatus("loading");
+    setMihomoTemplatesStatus("loading");
     if (manual) {
       setError("");
       clearTimeout(refreshNoticeTimer.current);
@@ -239,6 +242,9 @@ export function useAppState() {
         api<SurgeTemplate[]>("/api/surge-templates")
           .then((items) => { setSurgeTemplates(items); setSurgeTemplatesStatus("ready"); })
           .catch((e) => { setSurgeTemplatesStatus("error"); recordFailure((e as Error).message); }),
+        api<SurgeTemplate[]>("/api/mihomo-templates")
+          .then((items) => { setMihomoTemplates(items); setMihomoTemplatesStatus("ready"); })
+          .catch((e) => { setMihomoTemplatesStatus("error"); recordFailure((e as Error).message); }),
         list<Operation>("/api/operations", { limit: 200 }).then((res) => setOperations(res.items)).catch((e) => recordFailure((e as Error).message)),
         load<Customer>("/api/customers", setCustomers),
         api<Record<string, string>>("/api/agent/release").then(setAgentReleases).catch(() => setAgentReleases({})),
@@ -703,14 +709,14 @@ export function useAppState() {
   });
 
   const redactScreenshot = useMemo(() => buildScreenshotRedactor({
-    servers, nodes, subs, customers, routes, forwards, certificates, templates, surgeTemplates,
-  }), [servers, nodes, subs, customers, routes, forwards, certificates, templates, surgeTemplates]);
+    servers, nodes, subs, customers, routes, forwards, certificates, templates, surgeTemplates, mihomoTemplates,
+  }), [servers, nodes, subs, customers, routes, forwards, certificates, templates, surgeTemplates, mihomoTemplates]);
 
   const surgeImportHelp = useCallback((value: string, profileURL?: string) => {
     const line = `MUI = select, policy-path=${value}, update-interval=3600`;
     const profile = profileURL || `${value}?profile=1`;
     return <div className="surgeImportHelp">
-      <p className="hint">没有现成配置：在 Surge 中选“从 URL 安装配置”，粘贴下面的完整配置链接。它按该订阅选择的“Surge 模板”生成；默认模板包含节点选择、自动测速、故障转移和常用分流。Surge 每 12 小时自动更新；在 Surge 里手动修改会在更新时被覆盖。</p>
+      <p className="hint">没有现成配置：在 Surge 中选“从 URL 安装配置”，粘贴下面的完整配置链接。它按该订阅选择的 Surge 模板（左侧“配置模板”）生成；默认模板包含节点选择、自动测速、故障转移和常用分流。Surge 每 12 小时自动更新；在 Surge 里手动修改会在更新时被覆盖。</p>
       <MaskedValue value={profile}><button className="ghost" type="button" onClick={() => void copy(profile)}>复制完整配置链接</button></MaskedValue>
       <p className="hint">已有自己的配置：编辑正在使用的配置，把下面这一行放进已有的 [Proxy Group] 段，保存并重新加载。然后把 MUI 加入现有规则所使用的代理组，即可从 MUI 组中选择节点，原有分流规则继续使用。</p>
       <MaskedValue value={line} pre><button className="ghost" type="button" onClick={() => void copy(line)}>复制 Surge 代理组配置</button></MaskedValue>
@@ -732,7 +738,7 @@ export function useAppState() {
 
   return useMemo(() => ({
     refreshing, refreshNotice, screenshotMode, setScreenshotMode, theme, setTheme, authed, setAuthed, totpEnabled, setTotpEnabled, tab, currentServerId,
-    servers, applyServerWeights, healthSummaries, healthBatch, reloadHealth, nodes, templates, certificates, rules, forwards, routes, subs, surgeTemplates, surgeTemplatesStatus, customers, operations, agentReleases, coreReleases, trafficLimitThreshold, ensureTrafficLimitThreshold, syncTrafficLimitThreshold,
+    servers, applyServerWeights, healthSummaries, healthBatch, reloadHealth, nodes, templates, certificates, rules, forwards, routes, subs, surgeTemplates, surgeTemplatesStatus, mihomoTemplates, mihomoTemplatesStatus, customers, operations, agentReleases, coreReleases, trafficLimitThreshold, ensureTrafficLimitThreshold, syncTrafficLimitThreshold,
     refreshTick, pollTick, modal, confirmation, setConfirmation, batch, setBatch,
     installInfo, setInstallInfo, installMethod, setInstallMethod, installArch, setInstallArch, issued, setIssued, preview, setPreview,
     trafficNode, setTrafficNode, trafficSub, setTrafficSub, agentDownloads, setAgentDownloads, offlineServer, setOfflineServer,
@@ -743,7 +749,7 @@ export function useAppState() {
     onlySharedSubNodes, routePath, restartNotice, surgeImportHelp, protect, redactScreenshot, expiring,
   }), [
     refreshing, refreshNotice, screenshotMode, theme, authed, totpEnabled, tab, currentServerId,
-    servers, applyServerWeights, healthSummaries, healthBatch, reloadHealth, nodes, templates, certificates, rules, forwards, routes, subs, surgeTemplates, surgeTemplatesStatus, customers, operations, agentReleases, coreReleases, trafficLimitThreshold, ensureTrafficLimitThreshold, syncTrafficLimitThreshold,
+    servers, applyServerWeights, healthSummaries, healthBatch, reloadHealth, nodes, templates, certificates, rules, forwards, routes, subs, surgeTemplates, surgeTemplatesStatus, mihomoTemplates, mihomoTemplatesStatus, customers, operations, agentReleases, coreReleases, trafficLimitThreshold, ensureTrafficLimitThreshold, syncTrafficLimitThreshold,
     refreshTick, pollTick, modal, confirmation, batch,
     installInfo, installMethod, installArch, issued, preview,
     trafficNode, trafficSub, agentDownloads, offlineServer,

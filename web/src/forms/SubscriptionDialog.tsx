@@ -8,9 +8,11 @@ import { Dialog } from "./Dialog";
 import { ItemPicker } from "./ItemPicker";
 
 export default function SubscriptionDialog({ initial }: { initial: Partial<Subscription> }) {
-  const { nodes, routes, customers, surgeTemplates, surgeTemplatesStatus, refreshing, refresh, serverName, routePath, sharedSubNodes, subMemberNodes, surgeImportHelp, act, copy, closeModal } = useApp();
+  const { nodes, routes, customers, surgeTemplates, surgeTemplatesStatus, mihomoTemplates, mihomoTemplatesStatus, refreshing, refresh, serverName, routePath, sharedSubNodes, subMemberNodes, surgeImportHelp, act, copy, closeModal } = useApp();
   const [subForm, setSubForm] = useState(initial);
   const surgeTemplateSelectId = useId();
+  const mihomoTemplateSelectId = useId();
+  const selectedMihomoTemplateValue = subForm.mihomoTemplateId || "default";
   // Once created, the dialog only hands over the link: saving again would
   // create a second subscription.
   const [created, setCreated] = useState<{ url: string; format: string } | null>(null);
@@ -56,7 +58,7 @@ export default function SubscriptionDialog({ initial }: { initial: Partial<Subsc
                         setSubForm({
                           ...subForm,
                           format: e.target.value,
-                          surgeTemplateId: e.target.value === "surge" ? subForm.surgeTemplateId : "",
+                          surgeTemplateId: e.target.value === "surge" || e.target.value === "auto" ? subForm.surgeTemplateId : "",
                           nodeIds: (subForm.nodeIds || []).filter((id) => {
                             const node = nodes.find((item) => item.id === id);
                             return !!node && subscriptionNodeEligible(e.target.value, node);
@@ -68,12 +70,13 @@ export default function SubscriptionDialog({ initial }: { initial: Partial<Subsc
                         })
                       }
                     >
+                      <option value="auto">自动识别（按客户端输出）</option>
                       <option value="sing-box">sing-box JSON</option>
                       <option value="surge">Surge 节点订阅（代理组）</option>
                       <option value="v2rayn">v2rayN 订阅</option>
                     </select>
                   </Field>
-                  {subForm.format === "surge" && <div className="field">
+                  {(subForm.format === "surge" || subForm.format === "auto") && <div className="field">
                     <label htmlFor={surgeTemplateSelectId}>Surge 完整配置模板</label>
                     <select id={surgeTemplateSelectId} value={selectedSurgeTemplateValue} disabled={!surgeTemplates.length} onChange={(e) => setSubForm({ ...subForm, surgeTemplateId: e.target.value === "default" ? "" : e.target.value })}>
                       {!surgeTemplates.length && <option value={selectedSurgeTemplateValue}>{hasCustomSurgeTemplate ? (surgeTemplatesStatus === "error" ? "保留当前模板（模板列表加载失败）" : "保留当前模板（正在加载模板…）") : (surgeTemplatesStatus === "error" ? "默认模板（模板列表加载失败）" : "正在加载模板…")}</option>}
@@ -81,8 +84,17 @@ export default function SubscriptionDialog({ initial }: { initial: Partial<Subsc
                       {surgeTemplates.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                     </select>
                     {surgeTemplatesStatus === "error" && !surgeTemplates.length && <small className="dangerText">Surge 模板列表加载失败；直接保存将保留当前模板设置，或 <button type="button" className="textButton" disabled={refreshing} onClick={() => void refresh(true)}>{refreshing ? "正在重试…" : "重新加载模板"}</button>。</small>}
-                    <small>只影响“完整配置链接”；节点列表链接不受模板影响。模板在左侧“Surge 模板”管理。</small>
+                    <small>只影响“完整配置链接”；节点列表链接不受模板影响。模板在左侧“配置模板”管理。</small>
                   </div>}
+                  <div className="field">
+                    <label htmlFor={mihomoTemplateSelectId}>Mihomo 完整配置模板</label>
+                    <select id={mihomoTemplateSelectId} value={selectedMihomoTemplateValue} disabled={!mihomoTemplates.length} onChange={(e) => setSubForm({ ...subForm, mihomoTemplateId: e.target.value === "default" ? "" : e.target.value })}>
+                      {!mihomoTemplates.length && <option value={selectedMihomoTemplateValue}>{mihomoTemplatesStatus === "error" ? "保留当前模板（模板列表加载失败）" : "正在加载模板…"}</option>}
+                      {mihomoTemplates.length > 0 && !mihomoTemplates.some((item) => item.id === selectedMihomoTemplateValue) && <option value={selectedMihomoTemplateValue}>当前已选模板（已不存在，请重新选择）</option>}
+                      {mihomoTemplates.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                    </select>
+                    <small>用于 Mihomo / Clash 客户端的完整配置链接；任何格式的订阅都可以提供。</small>
+                  </div>
                   <Field label="到期日（留空不过期）">
                     <input
                       type="date"
@@ -148,6 +160,7 @@ export default function SubscriptionDialog({ initial }: { initial: Partial<Subsc
                   <p className="hint">待应用的节点可以先选入订阅，配置在服务器上生效后才会出现在订阅下载中。不兼容当前客户端格式的节点会显示具体原因。</p>
                 </div>
                 {subForm.format === "surge" && <p className="hint">Surge 格式输出节点列表，支持传统 SS（如 aes-256-gcm）、AES-GCM 的 SS 2022、ShadowTLS Snell 和 AnyTLS。创建后或在列表“查看链接”中，可复制用于“从 URL 安装配置”的完整配置链接，或复制引用到已有配置的代理组配置。AnyTLS 需要 Surge Mac 6.4.3+ 或 iOS 5.17.0+，默认校验证书。</p>}
+                {subForm.format === "auto" && <p className="hint">自动识别：同一条链接按客户端的 User-Agent 输出 Surge、Mihomo、Stash、sing-box、Shadowrocket、Quantumult X、Loon 或 v2rayN 格式，识别不出时输出 Base64 分享链接列表。节点在某个客户端不支持时只在该客户端中跳过；具体情况见“查看链接”中各客户端页签。链接加 ?profile=1 时，Surge 和 Mihomo 客户端得到完整配置。</p>}
                 {subForm.format === "v2rayn" && <p className="hint">v2rayN 格式支持 SS 和 AnyTLS 节点及其链路。复制订阅链接，在 v2rayN 中添加订阅分组并更新订阅；AnyTLS 请使用支持该协议的新版 v2rayN，并选择 sing-box 内核。v2rayN 不支持 Snell / ShadowTLS。</p>}
                 {sharedSubNodes(subForm).length > 0 && <p className="hint">以下节点沿用节点凭据：{sharedSubNodes(subForm).map((n) => n.name).join("、")}。流量只能按节点统计，无法单独撤销某条订阅的节点访问；禁用、到期或轮换订阅链接仅影响订阅下载，撤销已导入客户端的访问需更换节点密码。</p>}
                 <p className="hint">链路的订阅地址是首跳服务器的地址和链路端口，协议与登录凭据来自落地节点。</p>

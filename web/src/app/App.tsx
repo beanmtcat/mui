@@ -32,7 +32,7 @@ const groups: { title: string; entries: Entry[] }[] = [
   ] },
   { title: "用户", entries: [
     { id: "subscriptions", label: "订阅", icon: "subscriptions" },
-    { id: "surge-templates", label: "Surge 模板", icon: "surge-templates" },
+    { id: "surge-templates", label: "配置模板", icon: "surge-templates" },
     { id: "customers", label: "客户端管理", icon: "customers", children: [
       { id: "customers", label: "客户", icon: "customer" },
       { id: "accesses", label: "订阅访问记录", icon: "accesses" },

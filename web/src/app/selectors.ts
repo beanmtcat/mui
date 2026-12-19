@@ -50,6 +50,7 @@ export function buildScreenshotRedactor({
   certificates,
   templates,
   surgeTemplates,
+  mihomoTemplates = [],
 }: {
   servers: Server[];
   nodes: Node[];
@@ -60,6 +61,7 @@ export function buildScreenshotRedactor({
   certificates: Certificate[];
   templates: NodeTemplate[];
   surgeTemplates: SurgeTemplate[];
+  mihomoTemplates?: SurgeTemplate[];
 }) {
   const entries: [string, string][] = [];
   const add = (value: string | undefined, label = "[已隐藏]") => { if (value) entries.push([value, label]); };
@@ -68,6 +70,11 @@ export function buildScreenshotRedactor({
   }
   surgeTemplates.filter((item) => item.id !== "default").forEach((item, i) => {
     add(item.name, `Surge 模板 ${i + 1}`);
+    add(item.id, "[标识已隐藏]");
+    add(item.id.slice(0, 8), "[标识已隐藏]");
+  });
+  mihomoTemplates.filter((item) => item.id !== "default").forEach((item, i) => {
+    add(item.name, `Mihomo 模板 ${i + 1}`);
     add(item.id, "[标识已隐藏]");
     add(item.id.slice(0, 8), "[标识已隐藏]");
   });
