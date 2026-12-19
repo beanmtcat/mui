@@ -70,18 +70,21 @@
 | target | 别名 | 输出 | 完整配置 `profile=1` |
 | --- | --- | --- | --- |
 | `surge` | — | `[Proxy]` 列表（现状） | ✅ 现有 Surge 模板 |
-| `sing-box` | `singbox` | `{"outbounds":[...]}`（现状） | 第 3 阶段：完整 JSON（含 selector/urltest/dns/route 模板） |
+| `sing-box` | `singbox` | `{"outbounds":[...]}`（现状） | P3：完整 JSON（含 selector/urltest/dns/route 模板） |
 | `v2rayn` | — | Base64 URI 列表（现状） | — |
-| `mihomo` | `clash`、`clash-meta`、`stash` | `proxies:` YAML | 第 3 阶段：Mihomo 模板（proxy-groups + rule-providers） |
-| `uri` | `shadowrocket`、`base64` | 与 `v2rayn` 同一种 Base64 URI 列表，但不限 v2rayN 支持的协议（允许 Shadowrocket 认识的 Snell/ShadowTLS 写法） | — |
+| `mihomo` | `clash`、`clash-meta` | `proxies:` YAML | P3：Mihomo 模板（proxy-groups + rule-providers） |
+| `stash` | — | 与 `mihomo` 相同的 `proxies:` YAML，按 Stash 的能力表筛选 | — |
+| `uri` | `shadowrocket`、`base64` | 与 `v2rayn` 相同写法的 Base64 URI 列表，按 Shadowrocket 的能力表筛选 | — |
 | `quanx` | `quantumultx`、`qx` | `[server_remote]` 资源格式的节点行 | — |
-| `loon` | — | Loon 节点行（`[Proxy]`） | 可选 |
+| `loon` | — | Loon 节点行 | — |
+
+P2 一次加入表中全部 target（2026-12-19 已定）。
 
 不认识的 target 返回 400 并列出可选值，不做静默回退。
 
 ### 3.2 协议 × 客户端兼容性矩阵
 
-图例：✅ 可输出；⚠️ 待实测或有版本要求；❌ 跳过并给出原因。
+图例：✅ P2 已输出；⚠️ 待实测，P2 先按不支持处理（跳过并给出原因“待实测，暂不输出”）；❌ 不支持，跳过并给出原因。
 
 | 协议 / 特性 | Surge | sing-box | Mihomo | Stash | Shadowrocket | Quantumult X | Loon | v2rayN |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -89,15 +92,17 @@
 | SS 2022 AES（单用户） | ✅ | ✅ | ✅ | ⚠️ | ✅ | ⚠️ | ✅ | ✅ |
 | SS 2022 多用户 `psk:upsk` | ✅ | ✅ | ⚠️ 需实测 iPSK | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ✅ |
 | SS 2022 chacha20 | ❌（现状） | ✅ | ⚠️ | ⚠️ | ⚠️ | ❌ | ⚠️ | ✅ |
-| SOCKS5（仅 TCP） | ✅ | ✅ | ✅ `udp: false` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| SOCKS5（仅 TCP） | ✅ | ✅ | ✅ `udp: false` | ✅ | ✅ | ✅ | ⚠️ 写法待确认 | ✅ |
 | AnyTLS | ✅ Mac 6.4.3+ / iOS 5.17+ | ✅ | ✅ 较新版本 | ⚠️ | ⚠️ | ❌ | ⚠️ | ✅ 需 sing-box 内核 |
 | Snell v5 + ShadowTLS v3 | ✅ | ✅（现状输出） | ❌ Mihomo 仅支持 Snell v1–v3 | ⚠️ | ⚠️ | ❌ | ⚠️ | ❌ |
 | Snell v6 + ShadowTLS v3 | ✅ | ✅（现状输出） | ❌ | ❌ | ⚠️ | ❌ | ❌ | ❌ |
 | Snell 旧 Agent `userkey` | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 
+开关：新格式的能力表在 `internal/shared/subconv/caps.go`。⚠️ 项中，SS 2022（单用户、多用户、chacha20）、AnyTLS 和 Loon 的 SOCKS5 已有输出代码，实测通过后把对应开关改为 `true` 并更新 golden 即可；Snell + ShadowTLS 在新格式中还没有输出代码，需要时再实现。
+
 规则：
 
-1. 矩阵写成代码里的能力表：每个渲染器实现 `Supports(p ProxyNode) error`，返回中文原因（例如“Mihomo 不支持 Snell v5，请改用 Surge / sing-box 链接”）。表格中的结论以这张能力表为准，并有测试覆盖。
+1. 矩阵写成代码里的能力表：每个渲染器实现 `Check(p ProxyNode) error`，返回中文原因（例如“Mihomo 不支持 Snell v5，请改用 Surge / sing-box 链接”）。表格中的结论以这张能力表为准，并有测试覆盖。
 2. ⚠️ 项**默认按不支持处理**，实测通过后再打开，避免下发客户端解析失败的配置。部分客户端遇到一个不认识的节点就会让整份配置导入失败。
 3. 跳过的节点：公开下载只是不输出该节点；后台“预览”（带 target）列出跳过原因；后台“查看链接”弹窗按客户端提示“该订阅有 N 个节点不会出现在 X 中”。
 4. 名称和字段转义按格式处理：Surge/Loon/QX 继续拒绝含保留字符的名称；YAML 和 JSON 一律通过序列化库生成，**禁止字符串拼接**。
@@ -222,7 +227,7 @@ type Renderer interface {
   `subscription-userinfo: upload=<上行>; download=<下行>; total=<配额>; expire=<到期 Unix 秒>`
   - `upload`/`download` 取 `mui_user_totals` 中该订阅的累计值（与后台列表一致）；
   - `expire` 取 `ExpiresAt`，未设置则省略该字段；
-  - `total`：订阅目前没有流量配额。部分客户端把 `total=0` 显示为 0 B，建议没有配额时整段省略 `total`（各客户端的表现待实测）；
+  - `total`：订阅没有流量配额，固定为 `total=0`（2026-12-19 已定；各客户端对 0 的显示待实测）；
   - 限制：传统 AEAD SS 和单用户节点的流量无法按订阅拆分，不计入，后台应注明。
 
 ## 9. 测试
@@ -240,8 +245,8 @@ type Renderer interface {
 | 阶段 | 内容 | 对外行为变化 |
 | --- | --- | --- |
 | P1 重构 | 建立 `subconv` 包、中间模型、渲染器注册表；三种现有格式迁移过去；golden 测试 | 无 |
-| P2 多格式 | `?target=`（surge / sing-box / v2rayn / uri / mihomo 节点列表）；`subscription-userinfo`、`profile-update-interval`、`nosniff`；预览支持 target；访问日志记 target；前端多页签链接、二维码、跳过提示 | 新增，存量链接不变 |
-| P3 自动与完整配置 | 默认格式 `auto` + UA 识别；Mihomo 完整配置模板（模板管理页泛化）；sing-box 完整配置（可选）；实测后加入 Quantumult X、Loon、Stash，并逐项打开 ⚠️ 能力 | 新增 |
+| P2 多格式 | `?target=`（surge / sing-box / v2rayn / uri / mihomo / stash / quanx / loon，节点列表）；⚠️ 组合先跳过并留好开关；`subscription-userinfo`、`profile-update-interval`、`nosniff`；预览支持 target；访问日志记 target；前端按客户端分页签的链接、二维码、一键导入、跳过提示 | 新增，存量链接不变 |
+| P3 自动与完整配置 | 默认格式 `auto` + UA 识别；Mihomo 完整配置模板（模板管理页泛化）；sing-box 完整配置（可选）；按实测结果逐项打开 ⚠️ 能力 | 新增 |
 | P4 导入（可选） | 方向 (b)：先做粘贴文本导入（URI 列表 / Clash YAML）→ 预览 → 生成外部节点；再做 URL 拉取（含 SSRF 防护）与定时刷新 | 新增 |
 
 每个阶段单独提交 PR，P1 合并后再开始 P2。
@@ -249,9 +254,9 @@ type Renderer interface {
 ## 11. 待拍板的问题
 
 1. ~~是否同意先做方向 (a)，(b) 只作可选的 P4，并且第一版只做粘贴导入、不拉 URL？~~ **已定（2026-12-19）**：同意，按此方向推进。
-2. 是否新增默认格式“自动识别”？识别不出 UA 时回退到哪个格式（建议 `uri`）？
-3. 首批支持哪些客户端：建议 Mihomo + Shadowrocket（URI），Quantumult X、Loon、Stash 放到实测之后，是否同意？
-4. `subscription-userinfo` 用累计流量还是按周期？是否借此给订阅加流量配额 `total`？
-5. 是否要做 Mihomo 完整配置模板（与 Surge 模板相同的模式），还是只输出节点列表，让用户在自己的配置里用 `proxy-providers` 引用？
-6. 公开下载接口在“无可用节点”时，是否还保留节点名和原因（目前保留），还是改成只返回概括信息？
-7. 后台是否展示二维码和一键导入链接（便于发给客户，但截屏有泄露 token 的风险）？
+2. （P3）是否新增默认格式“自动识别”？识别不出 UA 时回退到哪个格式（建议 `uri`）？
+3. ~~首批支持哪些客户端？~~ **已定（2026-12-19）**：一次全加，P2 同时做 Mihomo、URI 列表（Shadowrocket）、Quantumult X、Loon、Stash；矩阵中“待实测”的组合一律先按不支持处理，跳过并给出中文原因，代码留好开关，实测后再打开。
+4. ~~`subscription-userinfo` 用累计流量还是按周期？~~ **已定（2026-12-19）**：用订阅累计流量，`total=0`，不加配额字段，不改数据库；有到期日时带 `expire`。
+5. （P3）是否要做 Mihomo 完整配置模板（与 Surge 模板相同的模式），还是只输出节点列表，让用户在自己的配置里用 `proxy-providers` 引用？
+6. ~~公开下载接口在“无可用节点”时是否保留节点名和原因？~~ **已定（2026-12-19）**：保持现状，不改。
+7. ~~后台是否展示二维码和一键导入链接？~~ **已定（2026-12-19）**：“查看链接”弹窗展示二维码和一键导入链接，二维码默认折叠。
