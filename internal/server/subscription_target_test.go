@@ -97,8 +97,9 @@ func TestSubscriptionTargets(t *testing.T) {
 	if rec := subscriptionGet(p, "/s/"+token+"?target=bogus"); rec.Code != 400 || !strings.Contains(rec.Body.String(), "mihomo") {
 		t.Fatalf("unknown target: %d %s", rec.Code, rec.Body)
 	}
-	if rec := subscriptionGet(p, "/s/"+token+"?target=mihomo&profile=1"); rec.Code != 400 {
-		t.Fatalf("profile for mihomo: %d %s", rec.Code, rec.Body)
+	// Stash has no complete configuration (it does not reuse Mihomo's).
+	if rec := subscriptionGet(p, "/s/"+token+"?target=stash&profile=1"); rec.Code != 400 {
+		t.Fatalf("profile for stash: %d %s", rec.Code, rec.Body)
 	}
 	if rec := subscriptionGet(p, "/s/"+token+"?target=surge&profile=1"); rec.Code != 200 || !strings.Contains(rec.Body.String(), "?target=surge&profile=1 interval=") {
 		t.Fatalf("surge profile via target: %d %s", rec.Code, rec.Body)
@@ -137,5 +138,152 @@ func TestSubscriptionTargets(t *testing.T) {
 	}
 	if code, out, _ := p.do("GET", "/api/subscriptions/"+sub.ID+"/preview?target=nope", nil, nil); code != 400 {
 		t.Fatalf("preview unknown target: %d %v", code, out)
+	}
+}
+
+func subscriptionGetUA(p *testMui, path, ua string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("GET", path, nil)
+	req.Header.Set("User-Agent", ua)
+	rec := httptest.NewRecorder()
+	p.handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestClientTarget(t *testing.T) {
+	for ua, want := range map[string]string{
+		"Surge iOS/3348":          "surge",
+		"Surge Mac/2836":          "surge",
+		"Stash/2.4.0 Clash/1.9.0": "stash",
+		"Shadowrocket/2070 CFNetwork/1494.0.7 Darwin/23.4.0": "uri",
+		"Quantumult%20X/1.4.1":                               "quanx",
+		"Loon/3.2.1":                                         "loon",
+		"SFI/1.10.0 (iOS 17.5; sing-box 1.10.0)":             "sing-box",
+		"sing-box 1.12.0":                                    "sing-box",
+		"clash-verge/v2.0.3":                                 "mihomo",
+		"FlClash/v0.8.80 clash-verge Platform/android":       "mihomo",
+		"ClashMetaForAndroid/2.11.1.Meta":                    "mihomo",
+		"mihomo/1.18.5":                                      "mihomo",
+		"clash.meta":                                         "mihomo",
+		"v2rayN/7.0.1":                                       "v2rayn",
+		"v2rayNG/1.9.16":                                     "v2rayn",
+		"Egern/1.0":                                          "uri",
+		"NekoBox/1.3":                                        "uri",
+		"curl/8.7.1":                                         "uri",
+		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)": "uri",
+		"": "uri",
+	} {
+		if got := clientTarget(ua); got != want {
+			t.Errorf("clientTarget(%q) = %q, want %q", ua, got, want)
+		}
+	}
+}
+
+func TestAutoSubscriptionAndMihomoProfile(t *testing.T) {
+	p := newTestMui(t)
+	serverID, agent := p.enroll("auto")
+	if code, out, _ := p.do("POST", "/agent/report", map[string]any{"agentVersion": "0.5.0", "multiUserStats": true, "ufwStatus": "active", "nodeFirewallPolicies": true}, agent); code != 200 {
+		t.Fatalf("Agent: %d %v", code, out)
+	}
+	code, node, _ := p.do("POST", "/api/nodes", map[string]any{"direct": true, "serverId": serverID, "name": "AEAD", "protocol": "ss", "port": 50201, "method": "aes-256-gcm"}, nil)
+	if code != 201 {
+		t.Fatalf("node: %d %v", code, node)
+	}
+	p.applyNext(agent, "success")
+	nodeID := node["id"].(string)
+
+	if code, out, _ := p.do("POST", "/api/subscriptions", map[string]any{"name": "bad", "format": "sing-box", "surgeTemplateId": "default-x", "nodeIds": []string{nodeID}}, nil); code != 400 {
+		t.Fatalf("a Surge template on a sing-box subscription: %d %v", code, out)
+	}
+	if code, out, _ := p.do("POST", "/api/subscriptions", map[string]any{"name": "bad", "format": "sing-box", "mihomoTemplateId": "missing", "nodeIds": []string{nodeID}}, nil); code != 400 || !strings.Contains(fmt.Sprint(out), "Mihomo 模板不存在") {
+		t.Fatalf("a missing Mihomo template: %d %v", code, out)
+	}
+	code, created, _ := p.do("POST", "/api/subscriptions", map[string]any{"name": "auto", "format": "auto", "nodeIds": []string{nodeID}}, nil)
+	if code != 201 || created["format"] != "auto" {
+		t.Fatalf("auto subscription: %d %v", code, created)
+	}
+	path := strings.TrimPrefix(created["url"].(string), "https://mui.example.test")
+
+	for ua, prefix := range map[string]string{
+		"Surge iOS/3348":          "[Proxy]\nAEAD = ss,",
+		"clash-verge/v2.0.3":      "proxies:\n  - name: AEAD",
+		"SFI/1.10.0":              "{\n  \"outbounds\"",
+		"Quantumult%20X/1.4.1":    "shadowsocks=",
+		"Unknown/1.0":             "c3M6Ly",
+		"Shadowrocket/2070 x/1.0": "c3M6Ly",
+	} {
+		rec := subscriptionGetUA(p, path, ua)
+		if rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), prefix) || rec.Header().Get("Vary") != "User-Agent" {
+			t.Fatalf("%s: %d %q %v", ua, rec.Code, rec.Body.String(), rec.Header())
+		}
+	}
+	// ?target= wins over the User-Agent and does not vary.
+	if rec := subscriptionGetUA(p, path+"?target=loon", "Surge iOS/3348"); rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), "AEAD = Shadowsocks,") || rec.Header().Get("Vary") != "" {
+		t.Fatalf("target over UA: %d %s", rec.Code, rec.Body)
+	}
+	// The same ?profile=1 link installs in Surge and in Mihomo clients.
+	if rec := subscriptionGetUA(p, path+"?profile=1", "Surge Mac/2836"); rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), "#!MANAGED-CONFIG ") {
+		t.Fatalf("auto Surge profile: %d %s", rec.Code, rec.Body)
+	}
+	mihomo := subscriptionGetUA(p, path+"?profile=1", "mihomo/1.19.0")
+	var doc struct {
+		Proxies []map[string]any `yaml:"proxies"`
+		Groups  []map[string]any `yaml:"proxy-groups"`
+		Rules   []string         `yaml:"rules"`
+	}
+	if mihomo.Code != 200 || yaml.Unmarshal(mihomo.Body.Bytes(), &doc) != nil || len(doc.Proxies) != 1 || len(doc.Groups) == 0 || doc.Rules[len(doc.Rules)-1] != "MATCH,漏网之鱼" || mihomo.Header().Get("Content-Disposition") != `attachment; filename="MUI.yaml"` {
+		t.Fatalf("auto Mihomo profile: %d %v\n%s", mihomo.Code, mihomo.Header(), mihomo.Body)
+	}
+	if rec := subscriptionGetUA(p, path+"?profile=1", "Shadowrocket/2070"); rec.Code != 400 {
+		t.Fatalf("profile for a client without one: %d %s", rec.Code, rec.Body)
+	}
+	if rec := subscriptionGetUA(p, path+"?target=auto", "Loon/3.2"); rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), "AEAD = Shadowsocks,") || rec.Header().Get("Vary") != "User-Agent" {
+		t.Fatalf("target=auto: %d %s", rec.Code, rec.Body)
+	}
+
+	// Mihomo templates: validation, use, and protection while in use.
+	if code, out, _ := p.do("POST", "/api/mihomo-templates", map[string]any{"name": "坏模板", "template": "rules:\n  - MATCH,DIRECT\n"}, nil); code != 400 || !strings.Contains(fmt.Sprint(out), "{{PROXY_NAMES}}") {
+		t.Fatalf("invalid Mihomo template: %d %v", code, out)
+	}
+	custom := "mode: rule\nproxy-groups:\n  - name: 我的组\n    type: select\n    proxies: [\"{{PROXY_NAMES}}\"]\nrules:\n  - MATCH,我的组\n"
+	code, tpl, _ := p.do("POST", "/api/mihomo-templates", map[string]any{"name": "自定义", "template": custom}, nil)
+	if code != 201 {
+		t.Fatalf("create Mihomo template: %d %v", code, tpl)
+	}
+	code, list, _ := p.do("GET", "/api/mihomo-templates", nil, nil)
+	_ = list
+	if code != 200 {
+		t.Fatalf("list Mihomo templates: %d", code)
+	}
+	if rec := subscriptionGet(p, "/api/mihomo-templates"); !strings.Contains(rec.Body.String(), `"id":"default"`) || !strings.Contains(rec.Body.String(), "MATCH,漏网之鱼") {
+		t.Fatalf("default Mihomo template: %s", rec.Body)
+	}
+	created["mihomoTemplateId"] = tpl["id"]
+	if code, out, _ := p.do("PATCH", "/api/subscriptions/"+created["id"].(string), created, nil); code != 200 || out["mihomoTemplateId"] != tpl["id"] {
+		t.Fatalf("assign Mihomo template: %d %v", code, out)
+	}
+	if rec := subscriptionGetUA(p, path+"?target=mihomo&profile=1", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), "name: 我的组") || strings.Contains(rec.Body.String(), "漏网之鱼") {
+		t.Fatalf("custom Mihomo template not used: %d %s", rec.Code, rec.Body)
+	}
+	if code, out, _ := p.do("DELETE", "/api/mihomo-templates/"+tpl["id"].(string), nil, nil); code != 409 {
+		t.Fatalf("delete a template in use: %d %v", code, out)
+	}
+	if code, out, _ := p.do("DELETE", "/api/mihomo-templates/default", nil, nil); code != 409 {
+		t.Fatalf("delete the default template: %d %v", code, out)
+	}
+	rows, err := p.store.DB.Query(`SELECT target FROM mui_subscription_access WHERE subscription_id=$1`, created["id"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	logged := map[string]bool{}
+	for rows.Next() {
+		var target string
+		_ = rows.Scan(&target)
+		logged[target] = true
+	}
+	rows.Close()
+	for _, want := range []string{"surge", "mihomo", "sing-box", "quanx", "uri", "loon", "surge-profile", "mihomo-profile"} {
+		if !logged[want] {
+			t.Fatalf("access log lacks %q: %v", want, logged)
+		}
 	}
 }

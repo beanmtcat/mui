@@ -381,6 +381,13 @@ ARM64 服务器将 amd64 换成 arm64。已是当前构建、Agent 不支持自�
 		// Adds mui_subscription_access.target, the format served (?target=);
 		// executed via dataMigrations[44] so it can run again safely.
 	},
+	{
+		// Mihomo complete-configuration templates, the same shape as Surge's.
+		// An empty default template means the built-in one.
+		`CREATE TABLE IF NOT EXISTS mui_mihomo_templates (id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL DEFAULT '', template TEXT NOT NULL)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS mui_idx_mihomo_templates_name_key ON mui_mihomo_templates(name_key)`,
+		`INSERT INTO mui_mihomo_templates(id,name,name_key,template) VALUES('default','默认模板','默认模板','') ON CONFLICT(id) DO NOTHING`,
+	},
 }
 
 var dataMigrations = map[int64]func(*sql.Tx, string) error{

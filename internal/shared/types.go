@@ -314,6 +314,9 @@ type Subscription struct {
 	CustomerID      string     `json:"customerId"`
 	Format          string     `json:"format"`
 	SurgeTemplateID string     `json:"surgeTemplateId,omitempty"`
+	// MihomoTemplateID picks the template for ?target=mihomo&profile=1;
+	// empty is the default template.
+	MihomoTemplateID string `json:"mihomoTemplateId,omitempty"`
 	NodeIDs         []string   `json:"nodeIds"`
 	RouteIDs        []string   `json:"routeIds"`
 	Enabled         bool       `json:"enabled"`

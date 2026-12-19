@@ -31,37 +31,60 @@ func cleanUserAgent(ua string) string {
 var clientPatterns = []struct {
 	re   *regexp.Regexp
 	name string
+	// target is the subscription format an automatic subscription serves
+	// this client; empty falls back to the Base64 URI list.
+	target string
 }{
-	{regexp.MustCompile(`Surge (iOS|Mac)/(\S+)`), "Surge $1 $2"},
-	{regexp.MustCompile(`^Surge/(\S+)`), "Surge $1"},
-	{regexp.MustCompile(`(?i)^Stash/(\S+)`), "Stash $1"},
-	{regexp.MustCompile(`(?i)^Shadowrocket/(\S+)`), "Shadowrocket $1"},
-	{regexp.MustCompile(`(?i)^Quantumult X/(\S+)`), "Quantumult X $1"},
-	{regexp.MustCompile(`(?i)^Loon/(\S+)`), "Loon $1"},
-	{regexp.MustCompile(`(?i)^Egern/(\S+)`), "Egern $1"},
-	{regexp.MustCompile(`^SFI/(\S+)`), "sing-box iOS $1"},
-	{regexp.MustCompile(`^SFM/(\S+)`), "sing-box macOS $1"},
-	{regexp.MustCompile(`^SFT/(\S+)`), "sing-box tvOS $1"},
-	{regexp.MustCompile(`^SFA/(\S+)`), "sing-box Android $1"},
-	{regexp.MustCompile(`(?i)Hiddify\w*/v?(\S+)`), "Hiddify $1"},
-	{regexp.MustCompile(`(?i)NekoBox/(\S+)`), "NekoBox $1"},
-	{regexp.MustCompile(`(?i)^karing/(\S+)`), "Karing $1"},
-	{regexp.MustCompile(`(?i)^sing-box[/ ]v?(\S+)`), "sing-box $1"},
-	{regexp.MustCompile(`(?i)clash-verge/v?(\S+)`), "Clash Verge $1"},
-	{regexp.MustCompile(`(?i)FlClash/v?(\S+)`), "FlClash $1"},
-	{regexp.MustCompile(`(?i)ClashMetaForAndroid/(\S+)`), "Clash Meta for Android $1"},
-	{regexp.MustCompile(`(?i)ClashX(?: Pro| Meta)?/(\S+)`), "ClashX $1"},
-	{regexp.MustCompile(`(?i)Clash ?for ?Windows/(\S+)`), "Clash for Windows $1"},
-	{regexp.MustCompile(`(?i)^mihomo/v?(\S+)`), "mihomo $1"},
-	{regexp.MustCompile(`(?i)^clash\.meta/v?(\S+)`), "Clash.Meta $1"},
-	{regexp.MustCompile(`(?i)^clash`), "Clash"},
-	{regexp.MustCompile(`(?i)^v2rayNG/(\S+)`), "v2rayNG $1"},
-	{regexp.MustCompile(`(?i)^v2rayN/(\S+)`), "v2rayN $1"},
-	{regexp.MustCompile(`(?i)subconverter`), "订阅转换服务"},
-	{regexp.MustCompile(`^curl/(\S+)`), "curl $1"},
-	{regexp.MustCompile(`^Wget/(\S+)`), "Wget $1"},
-	{regexp.MustCompile(`^(Go-http-client|python-requests|okhttp)/`), "程序请求 $1"},
-	{regexp.MustCompile(`^Mozilla/`), "浏览器"},
+	{regexp.MustCompile(`Surge (iOS|Mac)/(\S+)`), "Surge $1 $2", "surge"},
+	{regexp.MustCompile(`^Surge/(\S+)`), "Surge $1", "surge"},
+	{regexp.MustCompile(`(?i)^Stash/(\S+)`), "Stash $1", "stash"},
+	{regexp.MustCompile(`(?i)^Shadowrocket/(\S+)`), "Shadowrocket $1", "uri"},
+	{regexp.MustCompile(`(?i)^Quantumult X/(\S+)`), "Quantumult X $1", "quanx"},
+	{regexp.MustCompile(`(?i)^Loon/(\S+)`), "Loon $1", "loon"},
+	{regexp.MustCompile(`(?i)^Egern/(\S+)`), "Egern $1", ""},
+	{regexp.MustCompile(`^SFI/(\S+)`), "sing-box iOS $1", "sing-box"},
+	{regexp.MustCompile(`^SFM/(\S+)`), "sing-box macOS $1", "sing-box"},
+	{regexp.MustCompile(`^SFT/(\S+)`), "sing-box tvOS $1", "sing-box"},
+	{regexp.MustCompile(`^SFA/(\S+)`), "sing-box Android $1", "sing-box"},
+	{regexp.MustCompile(`(?i)Hiddify\w*/v?(\S+)`), "Hiddify $1", ""},
+	{regexp.MustCompile(`(?i)NekoBox/(\S+)`), "NekoBox $1", ""},
+	{regexp.MustCompile(`(?i)^karing/(\S+)`), "Karing $1", ""},
+	{regexp.MustCompile(`(?i)^sing-box[/ ]v?(\S+)`), "sing-box $1", "sing-box"},
+	{regexp.MustCompile(`(?i)clash-verge/v?(\S+)`), "Clash Verge $1", "mihomo"},
+	{regexp.MustCompile(`(?i)FlClash/v?(\S+)`), "FlClash $1", "mihomo"},
+	{regexp.MustCompile(`(?i)ClashMetaForAndroid/(\S+)`), "Clash Meta for Android $1", "mihomo"},
+	{regexp.MustCompile(`(?i)ClashX(?: Pro| Meta)?/(\S+)`), "ClashX $1", "mihomo"},
+	{regexp.MustCompile(`(?i)Clash ?for ?Windows/(\S+)`), "Clash for Windows $1", "mihomo"},
+	{regexp.MustCompile(`(?i)^mihomo/v?(\S+)`), "mihomo $1", "mihomo"},
+	{regexp.MustCompile(`(?i)^clash\.meta/v?(\S+)`), "Clash.Meta $1", "mihomo"},
+	{regexp.MustCompile(`(?i)^clash`), "Clash", "mihomo"},
+	{regexp.MustCompile(`(?i)^v2rayNG/(\S+)`), "v2rayNG $1", "v2rayn"},
+	{regexp.MustCompile(`(?i)^v2rayN/(\S+)`), "v2rayN $1", "v2rayn"},
+	{regexp.MustCompile(`(?i)subconverter`), "订阅转换服务", ""},
+	{regexp.MustCompile(`^curl/(\S+)`), "curl $1", ""},
+	{regexp.MustCompile(`^Wget/(\S+)`), "Wget $1", ""},
+	{regexp.MustCompile(`^(Go-http-client|python-requests|okhttp)/`), "程序请求 $1", ""},
+	{regexp.MustCompile(`^Mozilla/`), "浏览器", ""},
+}
+
+// autoFallbackTarget is served to clients an automatic subscription does
+// not recognise: Base64 share links are the most widely understood.
+const autoFallbackTarget = "uri"
+
+// clientTarget picks the format an automatic subscription serves a client.
+func clientTarget(ua string) string {
+	if decoded, err := url.PathUnescape(ua); err == nil {
+		ua = decoded
+	}
+	for _, pattern := range clientPatterns {
+		if pattern.re.MatchString(ua) {
+			if pattern.target != "" {
+				return pattern.target
+			}
+			break
+		}
+	}
+	return autoFallbackTarget
 }
 
 // clientName turns a User-Agent into a readable software name, or "" when

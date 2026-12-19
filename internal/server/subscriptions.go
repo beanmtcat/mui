@@ -89,7 +89,10 @@ func (a *App) subscriptions(w http.ResponseWriter, r *http.Request) {
 	if in.SurgeTemplateID == "default" {
 		in.SurgeTemplateID = ""
 	}
-	if in.Name == "" || (in.Format != "sing-box" && in.Format != "surge" && in.Format != "v2rayn") {
+	if in.MihomoTemplateID == "default" {
+		in.MihomoTemplateID = ""
+	}
+	if in.Name == "" || !validSubscriptionFormat(in.Format) {
 		errorJSON(w, 400, "名称或格式无效")
 		return
 	}
@@ -97,8 +100,8 @@ func (a *App) subscriptions(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 400, "客户不存在")
 		return
 	}
-	if in.Format != "surge" && in.SurgeTemplateID != "" {
-		errorJSON(w, 400, "只有 Surge 订阅可以选择完整配置模板")
+	if in.Format != "surge" && in.Format != "auto" && in.SurgeTemplateID != "" {
+		errorJSON(w, 400, "只有 Surge 或自动识别订阅可以选择 Surge 完整配置模板")
 		return
 	}
 	if err := a.checkSubscriptionMembers(in); err != nil {
@@ -223,7 +226,10 @@ func (a *App) subscriptionByID(w http.ResponseWriter, r *http.Request) {
 	if in.SurgeTemplateID == "default" {
 		in.SurgeTemplateID = ""
 	}
-	if strings.TrimSpace(in.Name) == "" || (in.Format != "sing-box" && in.Format != "surge" && in.Format != "v2rayn") {
+	if in.MihomoTemplateID == "default" {
+		in.MihomoTemplateID = ""
+	}
+	if strings.TrimSpace(in.Name) == "" || !validSubscriptionFormat(in.Format) {
 		errorJSON(w, 400, "名称或格式无效")
 		return
 	}
@@ -231,8 +237,8 @@ func (a *App) subscriptionByID(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 400, "客户不存在")
 		return
 	}
-	if in.Format != "surge" && in.SurgeTemplateID != "" {
-		errorJSON(w, 400, "只有 Surge 订阅可以选择完整配置模板")
+	if in.Format != "surge" && in.Format != "auto" && in.SurgeTemplateID != "" {
+		errorJSON(w, 400, "只有 Surge 或自动识别订阅可以选择 Surge 完整配置模板")
 		return
 	}
 	if err := a.checkSubscriptionMembers(in); err != nil {
@@ -258,6 +264,7 @@ func (a *App) subscriptionByID(w http.ResponseWriter, r *http.Request) {
 	// reapply node credentials on exit servers.
 	withoutTemplate := previous
 	withoutTemplate.SurgeTemplateID = updated.SurgeTemplateID
+	withoutTemplate.MihomoTemplateID = updated.MihomoTemplateID
 	if len(withoutTemplate.NodeIDs) == 0 && len(updated.NodeIDs) == 0 {
 		withoutTemplate.NodeIDs = updated.NodeIDs
 	}
@@ -459,17 +466,35 @@ func (a *App) subscriptionLink(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"url": a.publicURLForRequest(r) + "/s/" + token})
 }
 
+// validSubscriptionFormat lists the default formats a subscription may have.
+// "auto" picks the format from the client's User-Agent at download time.
+func validSubscriptionFormat(format string) bool {
+	switch format {
+	case "sing-box", "surge", "v2rayn", "auto":
+		return true
+	}
+	return false
+}
+
 // subscriptionTarget reads ?target=. Without it the subscription's own format
-// is used, so existing links keep their output byte for byte.
-func subscriptionTarget(r *http.Request, sub shared.Subscription) (target string, explicit bool, err error) {
+// is used, so existing links keep their output byte for byte. An automatic
+// subscription, or ?target=auto, picks the format from the User-Agent;
+// detected reports that, so the response can say it varies by client.
+func subscriptionTarget(r *http.Request, sub shared.Subscription) (target string, explicit, detected bool, err error) {
 	if !r.URL.Query().Has("target") {
-		return sub.Format, false, nil
+		if sub.Format == "auto" {
+			return clientTarget(r.UserAgent()), false, true, nil
+		}
+		return sub.Format, false, false, nil
+	}
+	if r.URL.Query().Get("target") == "auto" {
+		return clientTarget(r.UserAgent()), true, true, nil
 	}
 	renderer, ok := subconv.Lookup(r.URL.Query().Get("target"))
 	if !ok {
-		return "", true, errors.New("不支持的订阅格式，可选：" + strings.Join(subconv.Formats(), "、"))
+		return "", true, false, errors.New("不支持的订阅格式，可选：auto、" + strings.Join(subconv.Formats(), "、"))
 	}
-	return renderer.Format(), true, nil
+	return renderer.Format(), true, false, nil
 }
 
 // subscriptionUserInfo is the subscription-userinfo header clients show as
@@ -496,18 +521,24 @@ func (a *App) subscriptionDownload(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 404, "订阅无效")
 		return
 	}
-	target, explicit, err := subscriptionTarget(r, sub)
+	target, explicit, detected, err := subscriptionTarget(r, sub)
 	if err != nil {
 		errorJSON(w, 400, err.Error())
 		return
 	}
-	// ?profile=1 serves a Surge subscription as a complete profile; without it
-	// the link stays a node list for policy-path.
+	if detected {
+		w.Header().Set("Vary", "User-Agent")
+	}
+	// ?profile=1 serves a complete Surge or Mihomo profile; without it the
+	// link stays a node list (for Surge policy-path, Mihomo proxy-providers).
 	profile := r.URL.Query().Get("profile") == "1"
-	if profile && target != "surge" {
-		if explicit {
-			errorJSON(w, 400, "只有 Surge 格式提供完整配置")
-		} else {
+	if profile && target != "surge" && target != "mihomo" {
+		switch {
+		case detected:
+			errorJSON(w, 400, "完整配置仅提供给 Surge 和 Mihomo 客户端，当前客户端请使用不带 profile=1 的链接")
+		case explicit:
+			errorJSON(w, 400, "只有 Surge 和 Mihomo 格式提供完整配置")
+		default:
 			errorJSON(w, 400, "只有 Surge 订阅提供完整配置")
 		}
 		return
@@ -536,7 +567,29 @@ func (a *App) subscriptionDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body []byte
-	if profile {
+	if profile && target == "mihomo" {
+		var template string
+		template, err = a.Store.ProfileTemplateContent(mihomoTemplateKind, sub.MihomoTemplateID)
+		if errors.Is(err, sql.ErrNoRows) && sub.MihomoTemplateID != "" {
+			template, err = a.Store.ProfileTemplateContent(mihomoTemplateKind, "")
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			template, err = "", nil
+		}
+		if err != nil {
+			errorJSON(w, 500, "无法读取 Mihomo 模板")
+			return
+		}
+		var excluded []string
+		body, excluded, err = subconv.RenderMihomoProfile(items, template)
+		if err != nil {
+			if reasons := append(skipped, excluded...); len(reasons) > 0 {
+				err = fmt.Errorf("%w：%s", err, strings.Join(reasons, "; "))
+			}
+			errorJSON(w, 503, err.Error())
+			return
+		}
+	} else if profile {
 		var template string
 		template, err = a.Store.SurgeTemplateContent(sub.SurgeTemplateID)
 		if errors.Is(err, sql.ErrNoRows) && sub.SurgeTemplateID != "" {
@@ -576,7 +629,7 @@ func (a *App) subscriptionDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	logged := target
 	if profile {
-		logged = "surge-profile"
+		logged = target + "-profile"
 	}
 	if _, err := a.Store.DB.Exec(`INSERT INTO mui_subscription_access(id,subscription_id,customer_id,ip,at_ms,user_agent,target) VALUES($1,$2,$3,$4,$5,$6,$7)`, ID(), sub.ID, sub.CustomerID, a.clientIP(r), time.Now().UnixMilli(), cleanUserAgent(r.UserAgent()), logged); err != nil {
 		errorJSON(w, 500, "无法记录订阅访问")
@@ -592,13 +645,14 @@ func (a *App) subscriptionDownload(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case target == "sing-box":
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	case profile:
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Content-Disposition", `attachment; filename="MUI.conf"`)
 	case target == "mihomo" || target == "stash":
+		// Node list or complete Mihomo profile.
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		// Clash GUIs name the imported profile after this file name.
 		w.Header().Set("Content-Disposition", `attachment; filename="MUI.yaml"`)
+	case profile:
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="MUI.conf"`)
 	default:
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	}
@@ -622,7 +676,7 @@ func (a *App) previewSubscription(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 404, "订阅不存在")
 		return
 	}
-	target, _, err := subscriptionTarget(r, *selected)
+	target, _, _, err := subscriptionTarget(r, *selected)
 	if err != nil {
 		errorJSON(w, 400, err.Error())
 		return

@@ -18,6 +18,31 @@ type surgeTemplate struct {
 	Custom   bool   `json:"custom,omitempty"`
 }
 
+// profileTemplateKind describes one client's complete-configuration
+// templates. Surge and Mihomo keep separate tables of the same shape.
+type profileTemplateKind struct {
+	label           string // shown in messages: "Surge", "Mihomo"
+	table           string
+	audit           string // audit action prefix
+	defaultTemplate string
+	validate        func(string) (string, error)
+	// selected is the subscription's template ID for this kind.
+	selected func(shared.Subscription) string
+}
+
+var (
+	surgeTemplateKind = profileTemplateKind{
+		label: "Surge", table: "mui_surge_templates", audit: "surge_template",
+		defaultTemplate: subconv.DefaultSurgeProfileTemplate, validate: subconv.ValidateSurgeProfileTemplate,
+		selected: func(s shared.Subscription) string { return s.SurgeTemplateID },
+	}
+	mihomoTemplateKind = profileTemplateKind{
+		label: "Mihomo", table: "mui_mihomo_templates", audit: "mihomo_template",
+		defaultTemplate: subconv.DefaultMihomoProfileTemplate, validate: subconv.ValidateMihomoProfileTemplate,
+		selected: func(s shared.Subscription) string { return s.MihomoTemplateID },
+	}
+)
+
 type surgeTemplateValidationError struct{ msg string }
 
 func (e surgeTemplateValidationError) Error() string { return e.msg }
@@ -31,7 +56,11 @@ func surgeTemplateNameKey(name string) string {
 }
 
 func (s *Store) SurgeTemplates() ([]surgeTemplate, error) {
-	rows, err := s.DB.Query(`SELECT id,name,template FROM mui_surge_templates ORDER BY CASE WHEN id='default' THEN 0 ELSE 1 END,name,id`)
+	return s.profileTemplates(surgeTemplateKind)
+}
+
+func (s *Store) profileTemplates(kind profileTemplateKind) ([]surgeTemplate, error) {
+	rows, err := s.DB.Query(`SELECT id,name,template FROM ` + kind.table + ` ORDER BY CASE WHEN id='default' THEN 0 ELSE 1 END,name,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -44,25 +73,30 @@ func (s *Store) SurgeTemplates() ([]surgeTemplate, error) {
 		}
 		item.Custom = item.ID == "default" && item.Template != ""
 		if item.Template == "" {
-			item.Template = subconv.DefaultSurgeProfileTemplate
+			item.Template = kind.defaultTemplate
 		}
 		list = append(list, item)
 	}
 	return list, rows.Err()
 }
 
-func (s *Store) surgeTemplateNameExists(name, exceptID string) (bool, error) {
+func (s *Store) profileTemplateNameExists(kind profileTemplateKind, name, exceptID string) (bool, error) {
 	var count int
-	err := s.DB.QueryRow(`SELECT COUNT(*) FROM mui_surge_templates WHERE name_key=$1 AND id<>$2`, surgeTemplateNameKey(name), exceptID).Scan(&count)
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM `+kind.table+` WHERE name_key=$1 AND id<>$2`, surgeTemplateNameKey(name), exceptID).Scan(&count)
 	return count > 0, err
 }
 
 func (s *Store) SurgeTemplateContent(id string) (string, error) {
+	return s.ProfileTemplateContent(surgeTemplateKind, id)
+}
+
+// ProfileTemplateContent returns a stored template; "" is the built-in default.
+func (s *Store) ProfileTemplateContent(kind profileTemplateKind, id string) (string, error) {
 	if id == "" {
 		id = "default"
 	}
 	var template string
-	err := s.DB.QueryRow(`SELECT template FROM mui_surge_templates WHERE id=$1`, id).Scan(&template)
+	err := s.DB.QueryRow(`SELECT template FROM `+kind.table+` WHERE id=$1`, id).Scan(&template)
 	if err != nil {
 		return "", err
 	}
@@ -70,24 +104,34 @@ func (s *Store) SurgeTemplateContent(id string) (string, error) {
 }
 
 func (s *Store) checkSurgeTemplateTx(tx *sql.Tx, sub shared.Subscription) error {
-	if sub.Format != "surge" {
+	// Surge templates belong to Surge and automatic subscriptions. Any
+	// subscription can serve ?target=mihomo&profile=1, so any may pick a
+	// Mihomo template.
+	if sub.Format != "surge" && sub.Format != "auto" {
 		if sub.SurgeTemplateID != "" {
-			return surgeTemplateValidationError{"只有 Surge 订阅可以选择完整配置模板"}
+			return surgeTemplateValidationError{"只有 Surge 或自动识别订阅可以选择 Surge 完整配置模板"}
 		}
-		return nil
+	} else if err := s.checkProfileTemplateTx(tx, surgeTemplateKind, sub.SurgeTemplateID); err != nil {
+		return err
 	}
-	id := sub.SurgeTemplateID
+	if sub.MihomoTemplateID != "" {
+		return s.checkProfileTemplateTx(tx, mihomoTemplateKind, sub.MihomoTemplateID)
+	}
+	return nil
+}
+
+func (s *Store) checkProfileTemplateTx(tx *sql.Tx, kind profileTemplateKind, id string) error {
 	if id == "" {
 		id = "default"
 	}
-	query := `SELECT 1 FROM mui_surge_templates WHERE id=$1`
+	query := `SELECT 1 FROM ` + kind.table + ` WHERE id=$1`
 	if s.driver == "pgx" {
 		query += ` FOR SHARE`
 	}
 	var one int
 	err := tx.QueryRow(query, id).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
-		return surgeTemplateValidationError{"所选 Surge 模板不存在"}
+		return surgeTemplateValidationError{"所选 " + kind.label + " 模板不存在"}
 	}
 	return err
 }
@@ -136,6 +180,7 @@ func (s *Store) UpdateSubscription(id string, in shared.Subscription) (previous,
 	updated.CustomerID = in.CustomerID
 	updated.Format = in.Format
 	updated.SurgeTemplateID = in.SurgeTemplateID
+	updated.MihomoTemplateID = in.MihomoTemplateID
 	updated.NodeIDs = in.NodeIDs
 	updated.RouteIDs = in.RouteIDs
 	updated.Enabled = in.Enabled
@@ -147,6 +192,10 @@ func (s *Store) UpdateSubscription(id string, in shared.Subscription) (previous,
 }
 
 func (s *Store) DeleteSurgeTemplate(id string) (string, error) {
+	return s.DeleteProfileTemplate(surgeTemplateKind, id)
+}
+
+func (s *Store) DeleteProfileTemplate(kind profileTemplateKind, id string) (string, error) {
 	s.surgeTemplateMu.Lock()
 	defer s.surgeTemplateMu.Unlock()
 	tx, err := s.DB.Begin()
@@ -154,7 +203,7 @@ func (s *Store) DeleteSurgeTemplate(id string) (string, error) {
 		return "", err
 	}
 	defer tx.Rollback()
-	query := `SELECT name FROM mui_surge_templates WHERE id=$1`
+	query := `SELECT name FROM ` + kind.table + ` WHERE id=$1`
 	if s.driver == "pgx" {
 		query += ` FOR UPDATE`
 	}
@@ -175,14 +224,11 @@ func (s *Store) DeleteSurgeTemplate(id string) (string, error) {
 		if err = rows.Scan(&raw); err != nil {
 			break
 		}
-		var sub struct {
-			Name            string `json:"name"`
-			SurgeTemplateID string `json:"surgeTemplateId"`
-		}
+		var sub shared.Subscription
 		if err = json.Unmarshal([]byte(raw), &sub); err != nil {
 			break
 		}
-		if sub.SurgeTemplateID == id {
+		if kind.selected(sub) == id {
 			usedBy = sub.Name
 			break
 		}
@@ -197,7 +243,7 @@ func (s *Store) DeleteSurgeTemplate(id string) (string, error) {
 	if usedBy != "" {
 		return "", surgeTemplateConflictError{"该模板仍被订阅“" + usedBy + "”使用，请先为订阅选择其他模板"}
 	}
-	if _, err := tx.Exec(`DELETE FROM mui_surge_templates WHERE id=$1`, id); err != nil {
+	if _, err := tx.Exec(`DELETE FROM `+kind.table+` WHERE id=$1`, id); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {
@@ -218,8 +264,24 @@ func (s *Store) SetSurgeProfileTemplate(template string) error {
 }
 
 func (a *App) surgeTemplates(w http.ResponseWriter, r *http.Request) {
+	a.profileTemplates(surgeTemplateKind, w, r)
+}
+
+func (a *App) mihomoTemplates(w http.ResponseWriter, r *http.Request) {
+	a.profileTemplates(mihomoTemplateKind, w, r)
+}
+
+func (a *App) surgeTemplateByID(w http.ResponseWriter, r *http.Request) {
+	a.profileTemplateByID(surgeTemplateKind, w, r)
+}
+
+func (a *App) mihomoTemplateByID(w http.ResponseWriter, r *http.Request) {
+	a.profileTemplateByID(mihomoTemplateKind, w, r)
+}
+
+func (a *App) profileTemplates(kind profileTemplateKind, w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
-		list, err := a.Store.SurgeTemplates()
+		list, err := a.Store.profileTemplates(kind)
 		if err != nil {
 			errorJSON(w, 500, err.Error())
 			return
@@ -239,7 +301,7 @@ func (a *App) surgeTemplates(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 400, "模板名称应为 1–80 个字符")
 		return
 	}
-	exists, err := a.Store.surgeTemplateNameExists(name, "")
+	exists, err := a.Store.profileTemplateNameExists(kind, name, "")
 	if err != nil {
 		errorJSON(w, 500, err.Error())
 		return
@@ -248,13 +310,13 @@ func (a *App) surgeTemplates(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 400, "模板名称已存在")
 		return
 	}
-	template, err := subconv.ValidateSurgeProfileTemplate(in.Template)
+	template, err := kind.validate(in.Template)
 	if err != nil {
 		errorJSON(w, 400, err.Error())
 		return
 	}
 	item := surgeTemplate{ID: ID(), Name: name, Template: template}
-	if _, err = a.Store.DB.Exec(`INSERT INTO mui_surge_templates(id,name,name_key,template) VALUES($1,$2,$3,$4)`, item.ID, item.Name, surgeTemplateNameKey(item.Name), item.Template); err != nil {
+	if _, err = a.Store.DB.Exec(`INSERT INTO `+kind.table+`(id,name,name_key,template) VALUES($1,$2,$3,$4)`, item.ID, item.Name, surgeTemplateNameKey(item.Name), item.Template); err != nil {
 		if isUniqueViolation(err) {
 			errorJSON(w, 400, "模板名称已存在")
 			return
@@ -262,16 +324,16 @@ func (a *App) surgeTemplates(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 500, err.Error())
 		return
 	}
-	a.auditRequest(r, "surge_template.create", item.ID, item.Name)
+	a.auditRequest(r, kind.audit+".create", item.ID, item.Name)
 	writeJSON(w, 201, item)
 }
 
-func (a *App) surgeTemplateByID(w http.ResponseWriter, r *http.Request) {
+func (a *App) profileTemplateByID(kind profileTemplateKind, w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if r.Method == http.MethodDelete {
-		name, err := a.Store.DeleteSurgeTemplate(id)
+		name, err := a.Store.DeleteProfileTemplate(kind, id)
 		if errors.Is(err, sql.ErrNoRows) {
-			errorJSON(w, 404, "Surge 模板不存在")
+			errorJSON(w, 404, kind.label+" 模板不存在")
 			return
 		}
 		var conflict surgeTemplateConflictError
@@ -283,14 +345,14 @@ func (a *App) surgeTemplateByID(w http.ResponseWriter, r *http.Request) {
 			errorJSON(w, 500, err.Error())
 			return
 		}
-		a.auditRequest(r, "surge_template.delete", id, name)
+		a.auditRequest(r, kind.audit+".delete", id, name)
 		writeJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
 	var current surgeTemplate
-	err := a.Store.DB.QueryRow(`SELECT id,name,template FROM mui_surge_templates WHERE id=$1`, id).Scan(&current.ID, &current.Name, &current.Template)
+	err := a.Store.DB.QueryRow(`SELECT id,name,template FROM `+kind.table+` WHERE id=$1`, id).Scan(&current.ID, &current.Name, &current.Template)
 	if errors.Is(err, sql.ErrNoRows) {
-		errorJSON(w, 404, "Surge 模板不存在")
+		errorJSON(w, 404, kind.label+" 模板不存在")
 		return
 	}
 	if err != nil {
@@ -313,7 +375,7 @@ func (a *App) surgeTemplateByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id != "default" {
-		exists, err := a.Store.surgeTemplateNameExists(name, id)
+		exists, err := a.Store.profileTemplateNameExists(kind, name, id)
 		if err != nil {
 			errorJSON(w, 500, err.Error())
 			return
@@ -325,11 +387,11 @@ func (a *App) surgeTemplateByID(w http.ResponseWriter, r *http.Request) {
 	}
 	template := ""
 	if strings.TrimSpace(in.Template) != "" {
-		if template, err = subconv.ValidateSurgeProfileTemplate(in.Template); err != nil {
+		if template, err = kind.validate(in.Template); err != nil {
 			errorJSON(w, 400, err.Error())
 			return
 		}
-		if id == "default" && strings.TrimSpace(template) == strings.TrimSpace(subconv.DefaultSurgeProfileTemplate) {
+		if id == "default" && strings.TrimSpace(template) == strings.TrimSpace(kind.defaultTemplate) {
 			template = ""
 		}
 	} else if id != "default" {
@@ -337,7 +399,7 @@ func (a *App) surgeTemplateByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	custom := id == "default" && template != ""
-	res, err := a.Store.DB.Exec(`UPDATE mui_surge_templates SET name=$1,name_key=$2,template=$3 WHERE id=$4`, name, surgeTemplateNameKey(name), template, id)
+	res, err := a.Store.DB.Exec(`UPDATE `+kind.table+` SET name=$1,name_key=$2,template=$3 WHERE id=$4`, name, surgeTemplateNameKey(name), template, id)
 	if err != nil {
 		if isUniqueViolation(err) {
 			errorJSON(w, 400, "模板名称已存在")
@@ -347,12 +409,12 @@ func (a *App) surgeTemplateByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rows, _ := res.RowsAffected(); rows == 0 {
-		errorJSON(w, 404, "Surge 模板不存在")
+		errorJSON(w, 404, kind.label+" 模板不存在")
 		return
 	}
-	a.auditRequest(r, "surge_template.update", id, name)
+	a.auditRequest(r, kind.audit+".update", id, name)
 	if template == "" {
-		template = subconv.DefaultSurgeProfileTemplate
+		template = kind.defaultTemplate
 	}
 	writeJSON(w, 200, surgeTemplate{ID: id, Name: name, Template: template, Custom: custom})
 }
