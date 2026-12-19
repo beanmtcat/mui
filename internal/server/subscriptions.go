@@ -459,6 +459,33 @@ func (a *App) subscriptionLink(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"url": a.publicURLForRequest(r) + "/s/" + token})
 }
 
+// subscriptionTarget reads ?target=. Without it the subscription's own format
+// is used, so existing links keep their output byte for byte.
+func subscriptionTarget(r *http.Request, sub shared.Subscription) (target string, explicit bool, err error) {
+	if !r.URL.Query().Has("target") {
+		return sub.Format, false, nil
+	}
+	renderer, ok := subconv.Lookup(r.URL.Query().Get("target"))
+	if !ok {
+		return "", true, errors.New("不支持的订阅格式，可选：" + strings.Join(subconv.Formats(), "、"))
+	}
+	return renderer.Format(), true, nil
+}
+
+// subscriptionUserInfo is the subscription-userinfo header clients show as
+// used traffic and expiry. Subscriptions have no quota, so total is 0.
+func (a *App) subscriptionUserInfo(sub shared.Subscription) (string, error) {
+	var up, down int64
+	if err := a.Store.DB.QueryRow(`SELECT COALESCE(SUM(uplink),0),COALESCE(SUM(downlink),0) FROM mui_user_totals WHERE subscription_id=$1`, sub.ID).Scan(&up, &down); err != nil {
+		return "", err
+	}
+	info := fmt.Sprintf("upload=%d; download=%d; total=0", up, down)
+	if sub.ExpiresAt != nil {
+		info += fmt.Sprintf("; expire=%d", sub.ExpiresAt.Unix())
+	}
+	return info, nil
+}
+
 func (a *App) subscriptionDownload(w http.ResponseWriter, r *http.Request) {
 	if a.rateCount(r, "subscription", 1) > 120 {
 		errorJSON(w, 429, "请求过于频繁")
@@ -469,14 +496,26 @@ func (a *App) subscriptionDownload(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 404, "订阅无效")
 		return
 	}
+	target, explicit, err := subscriptionTarget(r, sub)
+	if err != nil {
+		errorJSON(w, 400, err.Error())
+		return
+	}
 	// ?profile=1 serves a Surge subscription as a complete profile; without it
 	// the link stays a node list for policy-path.
 	profile := r.URL.Query().Get("profile") == "1"
-	if profile && sub.Format != "surge" {
-		errorJSON(w, 400, "只有 Surge 订阅提供完整配置")
+	if profile && target != "surge" {
+		if explicit {
+			errorJSON(w, 400, "只有 Surge 格式提供完整配置")
+		} else {
+			errorJSON(w, 400, "只有 Surge 订阅提供完整配置")
+		}
 		return
 	}
-	items, skipped, pending, err := a.subscriptionItems(sub, nil)
+	// Members are filtered by the format actually served, not the default.
+	rendered := sub
+	rendered.Format = target
+	items, skipped, pending, err := a.subscriptionItems(rendered, nil)
 	if err != nil {
 		errorJSON(w, 500, err.Error())
 		return
@@ -510,7 +549,11 @@ func (a *App) subscriptionDownload(w http.ResponseWriter, r *http.Request) {
 			errorJSON(w, 500, "无法读取 Surge 模板")
 			return
 		}
-		body, skipped, err = subconv.RenderSurgeProfile(items, a.publicURLForRequest(r)+"/s/"+r.PathValue("token")+"?profile=1", template)
+		managed := a.publicURLForRequest(r) + "/s/" + r.PathValue("token") + "?profile=1"
+		if explicit {
+			managed = a.publicURLForRequest(r) + "/s/" + r.PathValue("token") + "?target=surge&profile=1"
+		}
+		body, skipped, err = subconv.RenderSurgeProfile(items, managed, template)
 		if err != nil {
 			if len(skipped) > 0 {
 				err = fmt.Errorf("%w：%s", err, strings.Join(skipped, "; "))
@@ -518,21 +561,45 @@ func (a *App) subscriptionDownload(w http.ResponseWriter, r *http.Request) {
 			errorJSON(w, 503, err.Error())
 			return
 		}
-	} else if body, _, err = subconv.Render(sub.Format, items); err != nil {
-		errorJSON(w, 500, err.Error())
-		return
+	} else {
+		var excluded []string
+		if body, excluded, err = subconv.Render(target, items); err != nil {
+			errorJSON(w, 500, err.Error())
+			return
+		}
+		// A format chosen with ?target= may accept none of the nodes the
+		// subscription's own format would serve; say so instead of an empty list.
+		if explicit && len(excluded) == len(items) {
+			errorJSON(w, 503, "订阅中没有可用于该格式的节点："+strings.Join(append(skipped, excluded...), "; "))
+			return
+		}
 	}
-	if _, err := a.Store.DB.Exec(`INSERT INTO mui_subscription_access(id,subscription_id,customer_id,ip,at_ms,user_agent) VALUES($1,$2,$3,$4,$5,$6)`, ID(), sub.ID, sub.CustomerID, a.clientIP(r), time.Now().UnixMilli(), cleanUserAgent(r.UserAgent())); err != nil {
+	logged := target
+	if profile {
+		logged = "surge-profile"
+	}
+	if _, err := a.Store.DB.Exec(`INSERT INTO mui_subscription_access(id,subscription_id,customer_id,ip,at_ms,user_agent,target) VALUES($1,$2,$3,$4,$5,$6,$7)`, ID(), sub.ID, sub.CustomerID, a.clientIP(r), time.Now().UnixMilli(), cleanUserAgent(r.UserAgent()), logged); err != nil {
 		errorJSON(w, 500, "无法记录订阅访问")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	if sub.Format == "sing-box" {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// Hours between automatic updates, read by Clash-family clients.
+	w.Header().Set("Profile-Update-Interval", "12")
+	if info, err := a.subscriptionUserInfo(sub); err == nil {
+		w.Header().Set("Subscription-Userinfo", info)
+	}
+	switch {
+	case target == "sing-box":
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	} else if profile {
+	case profile:
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="MUI.conf"`)
-	} else {
+	case target == "mihomo" || target == "stash":
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		// Clash GUIs name the imported profile after this file name.
+		w.Header().Set("Content-Disposition", `attachment; filename="MUI.yaml"`)
+	default:
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	}
 	_, _ = w.Write(body)
@@ -555,19 +622,26 @@ func (a *App) previewSubscription(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 404, "订阅不存在")
 		return
 	}
-	items, skipped, _, err := a.subscriptionItems(*selected, nil)
+	target, _, err := subscriptionTarget(r, *selected)
+	if err != nil {
+		errorJSON(w, 400, err.Error())
+		return
+	}
+	rendered := *selected
+	rendered.Format = target
+	items, skipped, _, err := a.subscriptionItems(rendered, nil)
 	if err != nil {
 		errorJSON(w, 500, err.Error())
 		return
 	}
-	body, excluded, err := subconv.Render(selected.Format, items)
+	body, excluded, err := subconv.Render(target, items)
 	if err != nil {
 		errorJSON(w, 500, err.Error())
 		return
 	}
 	excluded = append(skipped, excluded...)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, map[string]any{"content": string(body), "excluded": excluded})
+	writeJSON(w, 200, map[string]any{"content": string(body), "excluded": excluded, "target": target, "count": len(items) - (len(excluded) - len(skipped))})
 }
 
 func (a *App) subscriptionItem(sub shared.Subscription, n shared.Node, server shared.Server) (shared.SubscriptionItem, error) {

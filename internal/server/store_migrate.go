@@ -377,6 +377,10 @@ ARM64 服务器将 amd64 换成 arm64。已是当前构建、Agent 不支持自�
 	},
 	{},
 	{},
+	{
+		// Adds mui_subscription_access.target, the format served (?target=);
+		// executed via dataMigrations[44] so it can run again safely.
+	},
 }
 
 var dataMigrations = map[int64]func(*sql.Tx, string) error{
@@ -387,6 +391,18 @@ var dataMigrations = map[int64]func(*sql.Tx, string) error{
 	40: migrateHealthIgnoreRevision,
 	42: migrateImageScanPrevResult,
 	43: migrateNodeMigrationColumns,
+	44: migrateSubscriptionAccessTarget,
+}
+
+// migrateSubscriptionAccessTarget records which format a download served,
+// e.g. "mihomo" or "surge-profile"; older rows stay empty.
+func migrateSubscriptionAccessTarget(tx *sql.Tx, driver string) error {
+	exists, err := columnExists(tx, driver, "mui_subscription_access", "target")
+	if err != nil || exists {
+		return err
+	}
+	_, err = tx.Exec(`ALTER TABLE mui_subscription_access ADD COLUMN target TEXT NOT NULL DEFAULT ''`)
+	return err
 }
 
 func columnExists(tx *sql.Tx, driver, table, column string) (bool, error) {

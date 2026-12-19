@@ -474,6 +474,8 @@ type SubscriptionAccess struct {
 	// from it, empty when unknown.
 	UserAgent string `json:"userAgent,omitempty"`
 	Client    string `json:"client,omitempty"`
+	// Target is the format served, empty for downloads before it was logged.
+	Target string `json:"target,omitempty"`
 }
 
 type ConnectionIP struct {
