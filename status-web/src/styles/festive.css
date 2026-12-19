@@ -1,0 +1,88 @@
+/* Christmas decorations (auto-enabled Dec 20–26 by the visitor's local date). */
+
+.festiveSnow {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 2; /* above .statusShell (1), below immersive (60) and modals (200) */
+  pointer-events: none;
+}
+
+.statusPage[data-festive="christmas"] {
+  --festive-red: #ef4444;
+  --festive-green: #22c55e;
+  --festive-gold: #f5c542;
+}
+
+.festiveTree {
+  flex: 0 0 auto;
+  display: block;
+}
+
+/* String of lights hanging under the top bar */
+.statusPage[data-festive="christmas"] .nocTopBar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -3px;
+  height: 6px;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle, var(--festive-red) 0 2px, transparent 2.6px),
+    radial-gradient(circle, var(--festive-green) 0 2px, transparent 2.6px),
+    radial-gradient(circle, var(--festive-gold) 0 2px, transparent 2.6px);
+  background-size: 54px 6px;
+  background-position: 0 0, 18px 0, 36px 0;
+  background-repeat: repeat-x;
+  animation: festiveLights 2.4s steps(1, end) infinite;
+}
+
+:root[data-theme="dark"] .statusPage[data-festive="christmas"] .nocTopBar::after {
+  filter: drop-shadow(0 0 3px rgba(245, 197, 66, 0.55));
+}
+
+/* Rotate which colour leads every step, so the string looks like it's chasing. */
+@keyframes festiveLights {
+  0% {
+    background-position: 0 0, 18px 0, 36px 0;
+  }
+  33% {
+    background-position: 18px 0, 36px 0, 0 0;
+  }
+  66% {
+    background-position: 36px 0, 0 0, 18px 0;
+  }
+}
+
+/* Warm glow behind the title */
+.statusPage[data-festive="christmas"] .nocTopBar {
+  background-image: radial-gradient(
+    ellipse 340px 60px at 120px 50%,
+    rgba(239, 68, 68, 0.1),
+    transparent 70%
+  );
+}
+
+:root[data-theme="dark"] .statusPage[data-festive="christmas"] .nocTopBar {
+  background-image: radial-gradient(
+    ellipse 340px 60px at 120px 50%,
+    rgba(239, 68, 68, 0.16),
+    transparent 70%
+  );
+}
+
+.statusPage[data-festive="christmas"] .nocViewSwitch button.is-active {
+  box-shadow: inset 0 -2px 0 var(--festive-red);
+}
+
+.nocIconBtn.festiveToggle[aria-pressed="true"] {
+  color: #38bdf8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .statusPage[data-festive="christmas"] .nocTopBar::after {
+    animation: none;
+  }
+}

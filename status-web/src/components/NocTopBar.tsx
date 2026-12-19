@@ -1,5 +1,6 @@
 import { memo } from "react";
 import type { StatusTheme } from "../theme";
+import { ChristmasTreeIcon, SnowflakeIcon } from "../festive/FestiveIcons";
 import { MoonIcon, SunIcon } from "./ThemeIcons";
 
 function formatUtcClock(nowMs: number): string {
@@ -18,6 +19,9 @@ export const NocTopBar = memo(function NocTopBar({
   theme,
   onSwitchView,
   onToggleTheme,
+  festiveAvailable = false,
+  festiveOn = false,
+  onToggleFestive,
 }: {
   title: string;
   description?: string;
@@ -30,6 +34,9 @@ export const NocTopBar = memo(function NocTopBar({
   theme: StatusTheme;
   onSwitchView: (next: "cards" | "topology") => void;
   onToggleTheme: () => void;
+  festiveAvailable?: boolean;
+  festiveOn?: boolean;
+  onToggleFestive?: () => void;
 }) {
   const cleanDesc = description?.trim() || "";
 
@@ -41,6 +48,7 @@ export const NocTopBar = memo(function NocTopBar({
           title={hasAlert ? "存在离线节点或故障通道" : "全部节点在线"}
           aria-hidden="true"
         />
+        {festiveOn && <ChristmasTreeIcon />}
         <h1 className="nocTopBarTitle">{title || "MUI 网络状态"}</h1>
         {cleanDesc && (
           <span className="nocTopBarDesc" title={cleanDesc}>
@@ -81,6 +89,19 @@ export const NocTopBar = memo(function NocTopBar({
               流光拓扑
             </button>
           </div>
+        )}
+
+        {festiveAvailable && onToggleFestive && (
+          <button
+            type="button"
+            className="nocIconBtn festiveToggle"
+            onClick={onToggleFestive}
+            aria-pressed={festiveOn}
+            aria-label={festiveOn ? "关闭节日装饰" : "开启节日装饰"}
+            title={festiveOn ? "关闭节日装饰" : "开启节日装饰"}
+          >
+            <SnowflakeIcon />
+          </button>
         )}
 
         <button

@@ -1,9 +1,11 @@
-import { useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useCallback, useMemo, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import type { PublicStatusBackground } from "../monitor/publicCard";
 import type { StatusTheme } from "../theme";
 import { NocStatusBar, type NocStatusResources } from "./NocStatusBar";
 import { NocTopBar } from "./NocTopBar";
 import { StatusBackgroundLayer } from "./StatusBackgroundLayer";
+import { SnowCanvas } from "../festive/SnowCanvas";
+import { detectFestiveSeason, readFestiveDismissed, writeFestiveDismissed } from "../festive/season";
 
 export function StatusShell({
   shellRef,
@@ -52,6 +54,21 @@ export function StatusShell({
 }) {
   const [bgActive, setBgActive] = useState(false);
 
+  // Re-evaluated once per local day; nowMs ticks every second.
+  const dayKey = new Date(nowMs).toDateString();
+  const festiveSeason = useMemo(() => detectFestiveSeason(new Date(dayKey)), [dayKey]);
+  const [festiveDismissed, setFestiveDismissed] = useState(() =>
+    festiveSeason ? readFestiveDismissed(festiveSeason, new Date()) : false,
+  );
+  const festiveOn = Boolean(festiveSeason) && !festiveDismissed;
+  const toggleFestive = useCallback(() => {
+    if (!festiveSeason) return;
+    setFestiveDismissed((prev) => {
+      writeFestiveDismissed(festiveSeason, new Date(), !prev);
+      return !prev;
+    });
+  }, [festiveSeason]);
+
   const isTopology = viewMode === "topology";
   const hasBgVersion = !isTopology && Boolean(background?.version?.trim());
   const isBgActive = hasBgVersion && bgActive;
@@ -86,9 +103,14 @@ export function StatusShell({
       data-view={viewMode}
       data-has-bg={isBgActive ? "true" : undefined}
       data-translucent={isTranslucent ? "true" : undefined}
+      data-festive={festiveOn ? festiveSeason ?? undefined : undefined}
       style={pageStyle}
     >
       {!isTopology && <StatusBackgroundLayer background={background} onActiveChange={setBgActive} />}
+      {festiveOn && (
+        // Lighter snowfall over the topology so it doesn't fight the arcs.
+        <SnowCanvas theme={theme} density={isTopology ? 0.5 : 1} opacity={isTopology ? 0.55 : 1} />
+      )}
 
       <div ref={shellRef} className={`statusShell${isImmersive ? " is-immersive" : ""}`}>
         <NocTopBar
@@ -103,6 +125,9 @@ export function StatusShell({
           theme={theme}
           onSwitchView={onSwitchView}
           onToggleTheme={onToggleTheme}
+          festiveAvailable={Boolean(festiveSeason)}
+          festiveOn={festiveOn}
+          onToggleFestive={toggleFestive}
         />
 
         <main className="nocMain">
