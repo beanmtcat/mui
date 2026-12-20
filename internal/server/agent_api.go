@@ -438,11 +438,11 @@ func (a *App) agentJob(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	// An older Agent ignores the SOCKS5 egress and would send the traffic out
-	// of this server's own address instead.
-	if allowApply && !server.NodeSOCKSOutbound {
+	// Never hand an IP or SOCKS5 override to an Agent that cannot enforce it.
+	if allowApply && (!server.NodeSOCKSOutbound || !server.OutboundIPSupport) {
 		for _, node := range nodes {
-			if node.Enabled && !node.Deleting && node.OutboundMode == "socks5" {
+			if node.Enabled && !node.Deleting && (node.OutboundMode == "socks5" && !server.NodeSOCKSOutbound ||
+				node.OutboundMode == "ip" && !server.OutboundIPSupport) {
 				allowApply = false
 				break
 			}
@@ -672,6 +672,11 @@ func (a *App) agentReport(w http.ResponseWriter, r *http.Request) {
 		server.NodeFirewallPolicies = in.NodeFirewallPolicies
 		server.NodeDomainBlock = in.NodeDomainBlock
 		server.NodeSOCKSOutbound = in.NodeSOCKSOutbound
+		server.OutboundIPSupport = in.OutboundIPSupport && shared.VersionAtLeast(in.AgentVersion, shared.OutboundIPMinAgent)
+		server.OutboundIPs = nil
+		if server.OutboundIPSupport {
+			server.OutboundIPs = reportedOutboundIPs(in.OutboundIPs)
+		}
 		server.ManualFirewallSupport = in.ManualFirewallSupport
 		server.MultiUserStats = in.MultiUserStats
 		server.ForwardSupport = in.ForwardSupport

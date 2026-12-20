@@ -106,6 +106,11 @@ func (a *App) desiredForServer(server shared.Server) (shared.DesiredState, error
 		n.PreviousServerID = ""
 		n.MigratedAt = nil
 		n.MigrationSnapshot = nil
+		// Older helpers validate even disabled nodes. The panel keeps the
+		// binding so it can be checked again when the node is enabled.
+		if !n.Enabled && n.OutboundMode == "ip" {
+			n.OutboundMode, n.OutboundIP = "", ""
+		}
 		if shared.ManualFirewall(server.FirewallMode) {
 			n.FirewallPolicy, n.FirewallSources = "manual", ""
 		}
@@ -407,6 +412,9 @@ func (a *App) nodeFingerprint(server shared.Server, n shared.Node, password, sha
 	}
 	if iface := shared.EffectiveOutboundInterface(n, server.OutboundInterface); iface != "" {
 		fields = append(fields, "bind-interface", iface)
+	}
+	if n.OutboundMode == "ip" {
+		fields = append(fields, "bind-ip", n.OutboundIP)
 	}
 	return a.Store.Fingerprint(fields...)
 }

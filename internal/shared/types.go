@@ -35,6 +35,8 @@ type Server struct {
 	InternalAddress              string               `json:"internalAddress"`
 	OutboundInterface            string               `json:"outboundInterface,omitempty"`
 	OutboundBindingSupport       bool                 `json:"outboundBindingSupport,omitempty"`
+	OutboundIPSupport            bool                 `json:"outboundIpSupport,omitempty"`
+	OutboundIPs                  []InterfaceIP        `json:"outboundIps,omitempty"`
 	AgentProxySwitchPending      bool                 `json:"agentProxySwitchPending,omitempty"`
 	AgentProxyPreviousInternal   bool                 `json:"agentProxyPreviousInternal,omitempty"`
 	AgentProxyPreviousSourceMode string               `json:"agentProxyPreviousSourceMode,omitempty"`
@@ -139,6 +141,7 @@ type Node struct {
 	PublishAddress    string `json:"publishAddress"`
 	OutboundMode      string `json:"outboundMode,omitempty"`
 	OutboundInterface string `json:"outboundInterface,omitempty"`
+	OutboundIP        string `json:"outboundIp,omitempty"`
 	// OutboundNodeID is the external SOCKS5 node that "socks5" mode sends this
 	// node's traffic through.
 	OutboundNodeID string `json:"outboundNodeId,omitempty"`
@@ -192,6 +195,7 @@ type NodeMigrationSnapshot struct {
 	PublishAddress              string   `json:"publishAddress,omitempty"`
 	OutboundMode                string   `json:"outboundMode,omitempty"`
 	OutboundInterface           string   `json:"outboundInterface,omitempty"`
+	OutboundIP                  string   `json:"outboundIp,omitempty"`
 	CertificateID               string   `json:"certificateId,omitempty"`
 	TLSName                     string   `json:"tlsName,omitempty"`
 	ClearedNodeInternalRouteIDs []string `json:"clearedNodeInternalRouteIds,omitempty"`
@@ -663,6 +667,8 @@ type AgentReport struct {
 	RelayStates            []RelayState             `json:"relayStates,omitempty"`
 	ObservedIPv4           string                   `json:"observedIpv4,omitempty"`
 	OutboundBindingSupport bool                     `json:"outboundBindingSupport,omitempty"`
+	OutboundIPSupport      bool                     `json:"outboundIpSupport,omitempty"`
+	OutboundIPs            []InterfaceIP            `json:"outboundIps,omitempty"`
 	ManualFirewallSupport  bool                     `json:"manualFirewallSupport,omitempty"`
 	JobID                  string                   `json:"jobId,omitempty"`
 	JobKind                string                   `json:"jobKind,omitempty"`

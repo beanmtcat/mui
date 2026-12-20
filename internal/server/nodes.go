@@ -46,6 +46,7 @@ func (a *App) nodes(w http.ResponseWriter, r *http.Request) {
 	}
 	n := in.Node
 	n.OutboundInterface = strings.TrimSpace(n.OutboundInterface)
+	n.OutboundIP = strings.TrimSpace(n.OutboundIP)
 	n.ShadowTLSHost = strings.TrimSpace(n.ShadowTLSHost)
 	n.ID = ID()
 	n.RouteSources = "" // No route ends here yet.
@@ -171,7 +172,7 @@ func (a *App) validateNodeCreate(server shared.Server, n *shared.Node, others []
 		return 400, err
 	}
 	if !shared.ExternalManaged(server) {
-		if err := a.checkNodeUpstream(server, n); err != nil {
+		if err := a.checkNodeEgress(server, n); err != nil {
 			return 400, err
 		}
 	}
@@ -370,6 +371,7 @@ func (a *App) nodeByID(w http.ResponseWriter, r *http.Request) {
 	}
 	n := in.Node
 	n.OutboundInterface = strings.TrimSpace(n.OutboundInterface)
+	n.OutboundIP = strings.TrimSpace(n.OutboundIP)
 	n.ShadowTLSHost = strings.TrimSpace(n.ShadowTLSHost)
 	n.ID = old.ID
 	n.ServerID = old.ServerID
@@ -415,7 +417,7 @@ func (a *App) nodeByID(w http.ResponseWriter, r *http.Request) {
 	}
 	if shared.ExternalManaged(server) {
 		prepareExternalNode(&n)
-	} else if err := a.checkNodeUpstream(server, &n); err != nil {
+	} else if err := a.checkNodeEgress(server, &n); err != nil {
 		errorJSON(w, 400, err.Error())
 		return
 	}

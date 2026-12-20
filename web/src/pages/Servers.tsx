@@ -81,7 +81,7 @@ export default function Servers() {
   const filtered = !!(q || groupFilter || country || provider || region || city || status || healthFilter);
   const groupedServers = useMemo(() => {
     const base = servers.filter((s) =>
-      matches(q, s.name, rolesText(s.roles), s.group, s.ipv4, s.ipv6, s.domain, s.internalAddress, s.provider, s.tags, s.notes) &&
+      matches(q, s.name, rolesText(s.roles), s.group, s.ipv4, s.ipv6, s.outboundIps?.map((entry) => entry.ip).join(" "), s.domain, s.internalAddress, s.provider, s.tags, s.notes) &&
       matchesServerGroupFilter(s, groupFilter) &&
       (!country || s.country?.trim() === country) && (!provider || s.provider?.trim() === provider) &&
       (!region || s.region?.trim() === region) && (!city || s.city?.trim() === city) && (!status || s.status === status) &&
@@ -538,7 +538,7 @@ export default function Servers() {
                       <td className="mono serverAddressCol">
                         <span className="serverAddressCell">
                           <span className="serverAddress" title={addrText || undefined}>{addrText || "—"}</span>
-                          {(s.autoSyncPublicIp || s.internalAddress || s.domain && (s.ipv4 || s.ipv6)) && <HelpTip label={`${s.name} 的地址`} text={[s.domain && `域名：${s.domain}`, s.ipv4 && `IPv4：${s.ipv4}`, s.ipv6 && `IPv6：${s.ipv6}`, s.internalAddress && `内网：${s.internalAddress}`, s.autoSyncPublicIp && "公网 IP 自动同步"].filter(Boolean).join("\n")} />}
+                          {(!!s.outboundIps?.length || s.autoSyncPublicIp || s.internalAddress || s.domain && (s.ipv4 || s.ipv6)) && <HelpTip label={`${s.name} 的地址`} text={[s.domain && `域名：${s.domain}`, s.ipv4 && `IPv4：${s.ipv4}`, s.ipv6 && `IPv6：${s.ipv6}`, s.internalAddress && `内网：${s.internalAddress}`, s.autoSyncPublicIp && "公网 IP 自动同步", ...(s.outboundIps || []).map((entry) => entry.interface + " · " + entry.ip)].filter(Boolean).join("\n")} />}
                         </span>
                       </td>
                       <td>

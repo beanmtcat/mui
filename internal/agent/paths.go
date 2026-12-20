@@ -53,6 +53,8 @@ type HostStatus struct {
 	RelayStates            []shared.RelayState             `json:"relayStates,omitempty"`
 	ForwardConnections     []shared.ForwardConnectionPoint `json:"forwardConnections,omitempty"`
 	OutboundBindingSupport bool                            `json:"outboundBindingSupport"`
+	OutboundIPSupport      bool                            `json:"outboundIpSupport"`
+	OutboundIPs            []shared.InterfaceIP            `json:"outboundIps,omitempty"`
 	UFW                    string                          `json:"ufw"`
 	SSHPorts               []int                           `json:"sshPorts,omitempty"`
 	Conflict               string                          `json:"conflict,omitempty"`

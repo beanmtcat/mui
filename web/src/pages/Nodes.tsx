@@ -11,6 +11,7 @@ export default function Nodes() {
   const sort = parseSort(sortValue, setSort);
   const filtered = !!(q || protocol || status || serverFilter);
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+  const reportedIps = useMemo(() => new Map(servers.map((s) => [s.id, new Set(s.outboundIps?.map((entry) => entry.ip))])), [servers]);
   const egressUsersById = useMemo(() => {
     const map = new Map<string, Node[]>();
     for (const n of nodes) {
@@ -26,7 +27,7 @@ export default function Nodes() {
     const egress = n.outboundMode === "socks5" && n.outboundNodeId ? nodeById.get(n.outboundNodeId) : undefined;
     return (!serverFilter || n.serverId === serverFilter) && (!protocol || n.protocol === protocol) &&
       (!status || (n.deleting ? "deleting" : n.status) === status) &&
-      matches(q, n.name, n.id, serverName(n.serverId), String(n.port), n.publishAddress, n.tlsName, n.shadowTlsHost, n.outboundNodeId, egress?.name, egress ? serverName(egress.serverId) : "");
+      matches(q, n.name, n.id, serverName(n.serverId), String(n.port), n.publishAddress, n.outboundIp, n.tlsName, n.shadowTlsHost, n.outboundNodeId, egress?.name, egress ? serverName(egress.serverId) : "");
   }), sort, {
     name: (n) => n.name, server: (n) => serverName(n.serverId), port: (n) => n.port, up: (n) => n.uplink, down: (n) => n.downlink, status: (n) => n.status,
   }), [nodes, nodeById, serverFilter, protocol, status, q, sort.key, sort.descending, matches, serverName]);
@@ -157,6 +158,9 @@ export default function Nodes() {
                         {n.protocol === "snell" && !n.shadowTlsHost && <small className="dangerText">旧节点未启用 ShadowTLS，请编辑节点升级</small>}
                         {n.singleUser && <small>单用户 · 共享节点凭据</small>}
                         <small>{n.direct ? "允许直连" : n.agentProxySources ? "链路 / Agent 访问" : "仅链路访问"}</small>
+                        {n.outboundMode === "ip" && n.outboundIp && <small>出口 IP：{n.outboundIp}
+                          {!reportedIps.get(n.serverId)?.has(n.outboundIp) && <span className="dangerText">（未上报）</span>}
+                        </small>}
                         {n.outboundMode === "socks5" && n.outboundNodeId && (() => {
                           const up = nodeById.get(n.outboundNodeId);
                           return <small>出口：SOCKS5 · {up ? `${up.name}（${serverName(up.serverId)}）` : n.outboundNodeId.slice(0, 8)}</small>;

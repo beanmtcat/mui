@@ -63,6 +63,8 @@ export type Server = {
   internalAddress: string;
   outboundInterface?: string;
   outboundBindingSupport?: boolean;
+  outboundIpSupport?: boolean;
+  outboundIps?: { interface: string; ip: string }[];
   nodeDomainBlock?: boolean;
   nodeSocksOutbound?: boolean;
   firewallMode?: "ufw" | "manual";
@@ -552,8 +554,9 @@ export type Node = {
   port: number;
   listen: string;
   publishAddress: string;
-  outboundMode?: "inherit" | "system" | "interface" | "socks5" | "";
+  outboundMode?: "inherit" | "system" | "interface" | "ip" | "socks5" | "";
   outboundInterface?: string;
+  outboundIp?: string;
   outboundNodeId?: string;
   blockedDomains?: string[];
   method: string;
@@ -588,6 +591,7 @@ export type NodeMigrateRequest = {
   listen?: string;
   publishAddress?: string;
   outboundMode?: string;
+  outboundIp?: string;
   outboundInterface?: string;
   certificateId?: string;
   tlsName?: string;
@@ -601,6 +605,7 @@ export type NodeMigrateSuggested = {
   listen: string;
   publishAddress: string;
   outboundMode: string;
+  outboundIp?: string;
   outboundInterface: string;
   certificateId?: string;
   tlsName?: string;

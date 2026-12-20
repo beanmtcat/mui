@@ -316,14 +316,15 @@ func SingBoxConfig(nodes []ManagedNode, certDir string, defaultInterface ...stri
 		return nil, err
 	}
 	// The default outbound serves inherited nodes; overrides get a shared
-	// outbound per device and an explicit inbound route (including Snell's
+	// outbound per device or IP and an explicit inbound route (including Snell's
 	// inner inbound, never its loopback ShadowTLS detour).
 	direct := map[string]any{"type": "direct", "tag": "direct"}
 	if serverDefault != "" {
 		direct["bind_interface"] = serverDefault
 	}
 	outbounds := []map[string]any{direct}
-	outboundTags := map[string]string{serverDefault: "direct"}
+	type binding struct{ iface, ip string }
+	outboundTags := map[binding]string{{iface: serverDefault}: "direct"}
 	rules := make([]map[string]any, 0)
 	inbounds := make([]map[string]any, 0, len(nodes))
 	tags := make([]string, 0, len(nodes))
@@ -371,16 +372,32 @@ func SingBoxConfig(nodes []ManagedNode, certDir string, defaultInterface ...stri
 			}
 			outbounds = append(outbounds, outbound)
 			rules = append(rules, map[string]any{"inbound": []string{tag}, "action": "route", "outbound": outboundTag})
-		} else if iface != serverDefault {
-			outboundTag, ok := outboundTags[iface]
+		} else if iface != serverDefault || n.OutboundMode == "ip" {
+			key := binding{iface: iface, ip: n.OutboundIP}
+			bindField := ""
+			if n.OutboundMode == "ip" {
+				// A source address only binds one address family. Resolve names
+				// in that family and reject literal destinations in the other.
+				strategy, other := "ipv4_only", 6
+				bindField = "inet4_bind_address"
+				if netip.MustParseAddr(n.OutboundIP).Is6() {
+					strategy, other, bindField = "ipv6_only", 4, "inet6_bind_address"
+				}
+				rules = append(rules,
+					map[string]any{"inbound": []string{tag}, "action": "resolve", "strategy": strategy},
+					map[string]any{"inbound": []string{tag}, "ip_version": other, "action": "reject"})
+			}
+			outboundTag, ok := outboundTags[key]
 			if !ok {
 				outboundTag = fmt.Sprintf("egress-%d", len(outbounds))
 				outbound := map[string]any{"type": "direct", "tag": outboundTag}
 				if iface != "" {
 					outbound["bind_interface"] = iface
+				} else if bindField != "" {
+					outbound[bindField] = n.OutboundIP
 				}
 				outbounds = append(outbounds, outbound)
-				outboundTags[iface] = outboundTag
+				outboundTags[key] = outboundTag
 			}
 			rules = append(rules, map[string]any{"inbound": []string{tag}, "action": "route", "outbound": outboundTag})
 		}

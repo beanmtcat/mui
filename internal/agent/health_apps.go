@@ -966,9 +966,13 @@ func selectNonLoopbackAddrFromInterfaces(ifaces []localIfaceAddrs, ipv6 bool) st
 }
 
 func selectLocalNonLoopbackAddr(ipv6 bool) string {
+	return selectNonLoopbackAddrFromInterfaces(localInterfaces(), ipv6)
+}
+
+func localInterfaces() []localIfaceAddrs {
 	netIfaces, err := net.Interfaces()
 	if err != nil {
-		return ""
+		return nil
 	}
 	list := make([]localIfaceAddrs, 0, len(netIfaces))
 	for _, nif := range netIfaces {
@@ -1001,7 +1005,7 @@ func selectLocalNonLoopbackAddr(ipv6 bool) string {
 			Addrs: addrs,
 		})
 	}
-	return selectNonLoopbackAddrFromInterfaces(list, ipv6)
+	return list
 }
 
 func normalizeRedisProbeResult(res string) string {

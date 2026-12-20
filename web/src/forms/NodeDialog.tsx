@@ -25,6 +25,8 @@ export default function NodeDialog({ initial, templateId }: { initial: NodeForm;
   const nodeFirewallUnsupported = !externalNode && !!nodeForm.firewallPolicy && nodeForm.firewallPolicy !== "all" &&
     !servers.find((s) => s.id === nodeForm.serverId)?.nodeFirewallPolicies;
   const domainBlockUnsupported = !externalNode && !!selectedNodeServer?.agentVersion && !selectedNodeServer.nodeDomainBlock;
+  const outboundIps = selectedNodeServer?.outboundIps || [];
+  const ipUnavailable = !!nodeForm.outboundIp && !outboundIps.some((entry) => entry.ip === nodeForm.outboundIp);
   const socksOutboundUnsupported = !externalNode && !!selectedNodeServer?.agentVersion && !selectedNodeServer.nodeSocksOutbound;
   // Only a seller's SOCKS5 node can be an egress; it must be live to be chosen.
   const upstreamNodes = nodes.filter((n) => n.protocol === "socks5" && !n.deleting && servers.find((s) => s.id === n.serverId)?.managementMode === "external");
@@ -94,6 +96,7 @@ export default function NodeDialog({ initial, templateId }: { initial: NodeForm;
                       onChange={(e) => setNodeForm({
                         ...nodeForm,
                         serverId: e.target.value,
+                        ...(nodeForm.outboundMode === "ip" ? { outboundMode: "inherit", outboundIp: "" } : {}),
                         singleUser: servers.find((s) => s.id === e.target.value)?.managementMode === "external",
                         direct: servers.find((s) => s.id === e.target.value)?.managementMode === "external" ? true : nodeForm.direct,
                         certificateId: nodeForm.protocol === "anytls"
@@ -364,13 +367,14 @@ export default function NodeDialog({ initial, templateId }: { initial: NodeForm;
                     />
                   </Field>
                   {!externalNode && <Field label="节点出口">
-                    <select aria-label="节点出口" value={nodeForm.outboundMode || "inherit"} onChange={(e) => setNodeForm({ ...nodeForm, outboundMode: e.target.value as Node["outboundMode"], outboundInterface: "", outboundNodeId: "" })}>
+                    <select aria-label="节点出口" value={nodeForm.outboundMode || "inherit"} onChange={(e) => setNodeForm({ ...nodeForm, outboundMode: e.target.value as Node["outboundMode"], outboundInterface: "", outboundIp: "", outboundNodeId: "" })}>
                       <option value="inherit">继承服务器（{servers.find((s) => s.id === nodeForm.serverId)?.outboundInterface || "系统路由"}）</option>
                       <option value="system">使用系统路由</option>
                       <option value="interface">指定出口网卡</option>
+                      <option value="ip" disabled={!selectedNodeServer?.outboundIpSupport}>指定出口 IP{selectedNodeServer && !selectedNodeServer.outboundIpSupport ? "（需 Agent 0.6.45+ 上报）" : ""}</option>
                       <option value="socks5" disabled={socksOutboundUnsupported && initial.outboundMode !== "socks5"}>经外部 SOCKS5 节点{socksOutboundUnsupported ? "（需 Agent 0.6.26）" : ""}</option>
                     </select>
-                    <small>仅影响此节点的 sing-box 流量及 ShadowTLS 握手，不改变 Agent 或端口转发的出口。</small>
+                    <small>仅影响此节点的代理流量。ShadowTLS 握手、Agent 和端口转发仍使用各自的原有路由。</small>
                   </Field>}
                   {!externalNode && <Field label="拦截域名" help="匹配的连接由 sing-box 直接丢弃，包含所有子域名。例如 google.com 也会拦截 www.google.com。只影响此节点，经链路到达此节点的流量同样生效。">
                     <textarea rows={4} spellCheck={false} placeholder="每行一个域名，也可粘贴完整 sing-box 规则，留空不拦截" disabled={domainBlockUnsupported && !initial.blockedDomains?.length} value={(nodeForm.blockedDomains || []).join("\n")} onChange={(e) => setNodeForm({ ...nodeForm, blockedDomains: e.target.value.split("\n") })} />
@@ -384,6 +388,15 @@ export default function NodeDialog({ initial, templateId }: { initial: NodeForm;
                       {upstreamNodes.map((n) => <option key={n.id} value={n.id} disabled={!n.enabled}>{n.name} · {servers.find((s) => s.id === n.serverId)?.name}{n.enabled ? "" : "（已停用）"}</option>)}
                     </select>
                     <small>{upstreamNodes.length ? "客户端连接此节点，访问的网站看到的是 SOCKS5 的出口 IP。sing-box 从这台服务器连接 SOCKS5，需确认卖家允许这台服务器的 IP 访问。UDP 是否可用取决于卖家的 SOCKS5 是否支持 UDP。" : "还没有可选的 SOCKS5：先新建“外部节点”服务器，在其中添加卖家提供的 SOCKS5 节点。"}{socksOutboundUnsupported ? " 当前 Agent 不支持，这台服务器的配置会暂停下发，请升级至 0.6.26。" : ""}</small>
+                  </Field>}
+                  {!externalNode && nodeForm.outboundMode === "ip" && <Field label="出口 IP *">
+                    <select required aria-label="出口 IP" value={nodeForm.outboundIp || ""} onChange={(e) => setNodeForm({ ...nodeForm, outboundIp: e.target.value })}>
+                      <option value="">{outboundIps.length ? "选择本机网卡地址" : "Agent 尚未上报可用地址"}</option>
+                      {ipUnavailable && <option value={nodeForm.outboundIp} disabled>{nodeForm.outboundIp}（已不可用）</option>}
+                      {outboundIps.map((entry) => <option key={entry.interface + "/" + entry.ip} value={entry.ip}>{entry.ip} · {entry.interface}</option>)}
+                    </select>
+                    {ipUnavailable && <small className="dangerText">原地址已不在上报列表中，请重新选择出口或停用节点。</small>}
+                    <small>只绑定源 IP，覆盖服务器默认出口网卡。仅连接同一地址族的目标，域名按该地址族解析。内网地址经 NAT 后公网 IP 可能不同。</small>
                   </Field>}
                   {!externalNode && nodeForm.outboundMode === "interface" && <Field label="出口网卡 *">
                     <input required maxLength={15} placeholder="例如 ppp0、eth0" value={nodeForm.outboundInterface || ""} onChange={(e) => setNodeForm({ ...nodeForm, outboundInterface: e.target.value })} />

@@ -80,7 +80,7 @@ CREATE DATABASE mui WITH OWNER mui ENCODING 'UTF8';
 1. 复制 `deploy/.env.example` 为 `deploy/.env`，填写 `MUI_PUBLIC_URL`（对外的 `https://` 地址），以及已有数据库的 `MUI_DB_HOST`、`MUI_DB_PORT`、`MUI_DB_NAME`、`MUI_DB_USER`、`MUI_DB_PASSWORD` 和 `MUI_DB_SSLMODE`。在数据库中提前创建库和用户（见上文 SQL）；独立生成 `MUI_SECRET` 和管理员密码。`MUI_SECRET` 必须稳定保存，丢失后数据库中的节点密钥与证书私钥无法解密。
    数据库地址必须从容器内可访问：宿主机 PostgreSQL 可填 `host.docker.internal`（Compose 已配置 Linux 宿主机映射），其他服务器填其内网 IP 或域名。`127.0.0.1` 在容器内指后端容器自身。PostgreSQL 需监听对应网卡并允许该客户端连接；不使用数据库 TLS 的可信内网实例可将 `MUI_DB_SSLMODE` 设为 `disable`。
 2. 保持 `MUI_BIND=127.0.0.1:8086`。在已有外层 Nginx 的面板域名 HTTPS `server` 块中加入 `deploy/nginx/mui-edge.location.conf` 的转发配置（已有 `location /` 时替换该块），检查 `nginx -t` 后重载外层 Nginx。证书及 HTTPS 跳转继续由外层管理；内层不配置证书。远程 Agent 访问外部 HTTPS 地址。外层默认与前端容器在同一台主机；若在另一台主机或容器，调整上游地址和 `MUI_BIND`，并将内层入口限制为仅外层可访问。
-3. 在有 Docker Buildx 的构建机运行 `deploy/build-agent.sh amd64` 和/或 `deploy/build-agent.sh arm64`。脚本默认构建 Agent 0.6.31 和 sing-box v1.14.4；第二个参数指定 sing-box 的 `vX.Y.Z` 版本，第三个参数指定 Agent 的 `X.Y.Z` 正式版本（如 `deploy/build-agent.sh amd64 v1.14.4 0.6.31`）。构建脚本要求 Git 工作区干净、提交中的 Agent 版本与指定版本一致，并使用已修复 CVE-2026-111943 的 Go 1.26.10 编译 Agent 与 sing-box。脚本构建带 `with_v2ray_api`、`with_clash_api` 的核心，同时构建 Agent，并生成 `SHA256SUMS`。默认的 sing-box v1.14.4 构建会应用 ShadowTLS v3 大响应分帧补丁；指定其他 sing-box 版本时不应用该补丁。构建后可用 `deploy/test-shadowtls-transfer.sh bin/amd64/sing-box` 在无外网、无宿主机端口的容器中验证默认 2 MiB 传输；设置 `MUI_SHADOWTLS_TEST_BYTES=268435456` 可验证 256 MiB 传输及 SHA-256。默认本地发布模式把所需架构的整个 `bin/<架构>/` 目录放到**面板服务器**的仓库 `bin/` 下；GitHub 直下模式见下节。
+3. 在有 Docker Buildx 的构建机运行 `deploy/build-agent.sh amd64` 和/或 `deploy/build-agent.sh arm64`。脚本默认构建 Agent 0.6.45 和 sing-box v1.14.4；第二个参数指定 sing-box 的 `vX.Y.Z` 版本，第三个参数指定 Agent 的 `X.Y.Z` 正式版本（如 `deploy/build-agent.sh amd64 v1.14.4 0.6.31`）。构建脚本要求 Git 工作区干净、提交中的 Agent 版本与指定版本一致，并使用已修复 CVE-2026-111943 的 Go 1.26.10 编译 Agent 与 sing-box。脚本构建带 `with_v2ray_api`、`with_clash_api` 的核心，同时构建 Agent，并生成 `SHA256SUMS`。默认的 sing-box v1.14.4 构建会应用 ShadowTLS v3 大响应分帧补丁；指定其他 sing-box 版本时不应用该补丁。构建后可用 `deploy/test-shadowtls-transfer.sh bin/amd64/sing-box` 在无外网、无宿主机端口的容器中验证默认 2 MiB 传输；设置 `MUI_SHADOWTLS_TEST_BYTES=268435456` 可验证 256 MiB 传输及 SHA-256。默认本地发布模式把所需架构的整个 `bin/<架构>/` 目录放到**面板服务器**的仓库 `bin/` 下；GitHub 直下模式见下节。
 4. 在 `deploy` 目录运行 `docker compose --env-file .env -f compose.yaml up -d --build`。内层 Nginx 提供页面及接口代理，Go 容器只读挂载 `../bin`，通过 Nginx 的 `/download/` 路径提供安装脚本和构建产物。当前 Compose 使用已有的外部网络 `docker_default`，启动前需确认网络存在。用 `docker network inspect docker_default --format '{{json .IPAM.Config}}'` 查看真实网段和网关；`MUI_PROXY_SUBNET` 仅作为 Go 的默认可信代理范围，填写实际网段或单独设置 `MUI_TRUSTED_PROXIES`，修改它不会创建或更改外部网络。`MUI_EDGE_PROXY_CIDR` 则填写外层 Nginx 的实际来源地址。
 5. 目标机支持 Ubuntu 22.04/24.04/26.04、Debian 11/12/13（systemd），以及 Alpine 3.19+（OpenRC），需要 OpenSSH、`curl`、`sha256sum` 和 `ss`；GitHub 直下模式还需要 `tar`。Debian 11 从 Agent 0.6.20 起支持；0.6.19 的发行版检查仍会拒绝它。Debian 11 已结束官方 LTS 安全更新，建议升级至 Debian 12/13；若仍使用 Debian 11，应自行安排 Extended LTS。Alpine 依赖安装、服务管理及小内存机器优化见 [Agent 运维说明](docs/agent-operations.md)。UFW 托管时需安装 UFW（`apt-get install ufw`）；手动管理无需 UFW，安装 iproute2 提供 `ss`。Agent 0.6.3 起同时核对实际 SSH TCP 监听、SSH socket 和 `sshd -T` 配置，无法确认实际监听时拒绝初始化 UFW。LXC 内按容器真实监听端口放行，不能将宿主机映射端口当作容器端口。面板新建服务器时选择类型：带落地类型的下载并安装 Agent 与 sing-box；只做入口、线路、中转的只下载 Agent，不创建 sing-box 账户或服务。在目标机执行显示的一次性接入命令；命令先从面板获取小型安装脚本，再通过标准输入传递一次性接入 token；token 不会放进子进程参数，不需要手动设置环境变量。构建文件按已配置的发布模式从面板或 GitHub 下载，按 `SHA256SUMS` 和已配置的发布签名校验后安装。令牌 10 分钟有效；超时可重新生成。面板的 `MUI_PUBLIC_URL` 在面板服务器的 `.env` 中配置，必须是目标机可访问的 HTTPS 地址。
 6. Agent 上线后，UFW 托管服务器在面板执行“初始化 UFW”；手动管理服务器跳过此步，自行配置宿主机或安全组放行。启用 UFW 会按默认策略拒绝 SSH 以外的入站连接；机器上若有别的对外服务，初始化后立即在防火墙页为它们添加允许规则。若机器上 firewalld、nftables、netfilter-persistent 或 shorewall 正在运行，Agent 会拒绝写入 UFW 并在面板提示冲突。AnyTLS 先上传对应域名的 PEM 证书链和私钥。端口从云安全组放行后才能从公网访问。
@@ -386,6 +386,16 @@ Snell v5 使用 `obfs_mode`；v6 使用默认流量整形 `mode: default`，不�
 - 仅影响 sing-box 节点的对外连接，不修改系统路由，不改变 Agent 与面板的通信或 Go 端口转发。域名解析仍沿用服务器的 DNS 设置。
 - Agent 应用前检查网卡存在且已启用；失败时保留原配置。运行中指定网卡断开，绑定的连接不会自动改走其他网卡。请先确保该网卡自身的路由与对端可用。
 - 保存服务器默认会重新应用配置，影响实际出口变化的节点；修改核心配置会重启 sing-box 并中断现有连接。旧 Agent 的应用任务保留排队，升级至 0.6.12 后自动继续。
+
+### 按节点指定出口 IP（Agent 0.6.45+）
+
+先更新面板后端和前端，再升级落地服务器的 Agent。等待一次完整上报后，在「编辑服务器 → 高级网络 → 本机网卡地址」查看地址。Agent 上报已启用网卡的单播 IPv4 和 IPv6（含内网地址，排除回环和链路本地地址），每台最多 1024 条。公网 IP 自动同步开关不影响此列表。
+
+同一张网卡绑定多个地址时，只需一个服务器档案和一个 Agent。例如，创建两个节点，监听地址均为 `0.0.0.0`，端口分别为 `50001` 和 `50002`。在各自的「高级设置 → 节点出口」选择「指定出口 IP」，分别选择 `eth0` 上的 `192.0.2.15` 和 `192.0.2.89`（示例地址）。监听与发布地址仍决定客户端从哪里接入。
+
+- 选定 IP 覆盖服务器默认出口网卡。sing-box 按节点绑定源 IP，实际出站路径由系统路由决定。域名只解析所选地址族，另一地址族的直连目标会被拒绝。ShadowTLS 伪装握手、Agent 和端口转发保持原路由。
+- 上报只证明地址已配置。请确认运营商允许该源地址出站，并分别通过两个节点检查公网出口。NAT 可能改写源地址。
+- 应用前 Agent 会重新检查地址，已启用节点的地址不可用时保留上次配置并报错。可重新选择 IP 或停用该节点。跨服务器迁移时，默认清除原机绑定并在预览中提示，撤销迁移会恢复原绑定。
 
 ### 经外部 SOCKS5 出口（Agent 0.6.26+）
 

@@ -354,6 +354,11 @@ func QueryHealthScan(job shared.Job) (shared.HealthFacts, error) {
 
 func hostStatus() HostStatus {
 	status := HostStatus{UFW: UFWStatus(), Conflict: firewallConflict(), NodeDomainBlock: true, NodeSOCKSOutbound: true, ManualFirewallSupport: true, Supported: true, AgentSelfUpdate: true, ForwardSupport: true, ForwardTCPUDP: true, ForwardTrafficLimitSupport: true, ShadowTLSAuth: true, SnellFixedPort: true, SnellV6: true, HostMonitor: true, AgentProxySupport: true, OutboundBindingSupport: true, MultiUserStats: true, NodeFirewallPolicies: true, CoreSelfUpdate: true, ReleaseKeyPinned: fileExists(ReleaseKeyPath)}
+	status.OutboundIPSupport = true
+	status.OutboundIPs = outboundIPs(localInterfaces())
+	if len(status.OutboundIPs) > shared.MaxOutboundIPs {
+		status.OutboundIPs = status.OutboundIPs[:shared.MaxOutboundIPs]
+	}
 	if file, err := os.Open(ForwardStats); err == nil {
 		var traffic []shared.ForwardTrafficPoint
 		_ = json.NewDecoder(io.LimitReader(file, 1<<20)).Decode(&traffic)

@@ -3,6 +3,7 @@ package shared
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"regexp"
 	"slices"
 	"sort"
@@ -26,7 +27,29 @@ func ValidateOutboundInterface(name string) error {
 	return nil
 }
 
+const OutboundIPMinAgent = "0.6.45"
+const MaxOutboundIPs = 1024
+
+type InterfaceIP struct {
+	Interface string `json:"interface"`
+	IP        string `json:"ip"`
+}
+
+// Allow private unicast addresses too, for hosts behind NAT. A mapped IPv4
+// address must use its plain IPv4 spelling so it selects the right dialer.
+func ValidOutboundIP(ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	return err == nil && addr.Zone() == "" && !addr.Is4In6() && addr.IsGlobalUnicast() && addr.String() == ip
+}
+
+func HasOutboundIP(ips []InterfaceIP, ip string) bool {
+	return slices.ContainsFunc(ips, func(binding InterfaceIP) bool { return binding.IP == ip })
+}
+
 func ValidateNodeOutbound(n Node) error {
+	if n.OutboundMode != "ip" && n.OutboundIP != "" {
+		return fmt.Errorf("仅指定出口 IP 模式可以填写出口 IP")
+	}
 	switch n.OutboundMode {
 	case "", "inherit", "system":
 		if n.OutboundInterface != "" {
@@ -43,6 +66,10 @@ func ValidateNodeOutbound(n Node) error {
 			return fmt.Errorf("仅 SOCKS5 出口模式可以选择出口节点")
 		}
 		return ValidateOutboundInterface(n.OutboundInterface)
+	case "ip":
+		if !ValidOutboundIP(n.OutboundIP) || n.OutboundInterface != "" || n.OutboundNodeID != "" {
+			return fmt.Errorf("请选择一个有效的本机出口 IP，不能同时指定网卡或 SOCKS5 节点")
+		}
 	case "socks5":
 		if n.OutboundInterface != "" {
 			return fmt.Errorf("仅指定网卡模式可以填写出口网卡")
@@ -109,7 +136,7 @@ func DomainBlocked(blocked []string, host string) bool {
 
 func EffectiveOutboundInterface(n Node, serverDefault string) string {
 	switch n.OutboundMode {
-	case "system":
+	case "system", "ip":
 		return ""
 	case "interface":
 		return n.OutboundInterface

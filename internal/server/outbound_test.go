@@ -133,3 +133,105 @@ func TestServerOutboundCreation(t *testing.T) {
 		t.Fatal(code, out)
 	}
 }
+
+func TestNodeOutboundIPReportAndApply(t *testing.T) {
+	p := newTestMui(t)
+	id, auth := p.enroll("multi-ip")
+	p.newAgent(auth)
+	ips := []shared.InterfaceIP{
+		{Interface: "eth0", IP: "192.0.2.15"}, {Interface: "eth0", IP: "192.0.2.89"},
+		{Interface: "eth0", IP: "fe80::1"}, {Interface: "eth0", IP: "192.0.2.15"}, {Interface: "bad/name", IP: "192.0.2.16"},
+	}
+	report := func(version string, list []shared.InterfaceIP) shared.Server {
+		t.Helper()
+		code, out, _ := p.do("POST", "/agent/report", map[string]any{"agentVersion": version, "outboundIpSupport": true, "outboundIps": list, "multiUserStats": true, "nodeFirewallPolicies": true}, auth)
+		if code != 200 {
+			t.Fatal(code, out)
+		}
+		s, err := p.store.Server(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	n := map[string]any{"serverId": id, "name": "ip", "protocol": "ss", "method": "aes-256-gcm", "password": "test-password", "port": 50001, "enabled": true, "direct": true, "outboundMode": "ip", "outboundIp": ips[0].IP}
+	if s := report("0.6.44", ips); s.OutboundIPSupport || len(s.OutboundIPs) > 0 {
+		t.Fatal("accepted old agent")
+	}
+	if code, out, _ := p.do("POST", "/api/nodes", n, nil); code != 400 {
+		t.Fatal(code, out)
+	}
+	s := report(shared.OutboundIPMinAgent, ips)
+	if !s.OutboundIPSupport || len(s.OutboundIPs) != 2 || s.OutboundIPs[1] != ips[1] {
+		t.Fatalf("unexpected list %+v", s.OutboundIPs)
+	}
+	n["outboundIp"] = "192.0.2.100"
+	if code, out, _ := p.do("POST", "/api/nodes", n, nil); code != 400 {
+		t.Fatal(code, out)
+	}
+	n["outboundIp"] = ips[0].IP
+	code, out, _ := p.do("POST", "/api/nodes", n, nil)
+	if code != 201 {
+		t.Fatal(code, out)
+	}
+	nodeID := out["id"].(string)
+	report("0.6.44", ips)
+	if code, out, _ := p.do("GET", "/agent/job", nil, auth); code != 204 {
+		t.Fatalf("old Agent received IP job: %d %v", code, out)
+	}
+	report(shared.OutboundIPMinAgent, ips)
+	p.applyAll(auth)
+	state, err := p.app.desired(id)
+	if err != nil || len(state.Nodes) != 1 || state.Nodes[0].Node.OutboundIP != ips[0].IP {
+		t.Fatal(err, state.Nodes)
+	}
+	n["outboundIp"] = ips[1].IP
+	if code, out, _ := p.do("PATCH", "/api/nodes/"+nodeID, n, nil); code != 200 {
+		t.Fatal(code, out)
+	}
+	updated, err := p.store.Node(nodeID)
+	if err != nil || updated.OutboundIP != ips[1].IP || p.app.nodeFingerprint(s, updated, "", "") == p.app.nodeFingerprint(s, state.Nodes[0].Node, "", "") {
+		t.Fatal("IP change not reflected in deployment")
+	}
+	p.applyAll(auth)
+	report(shared.OutboundIPMinAgent, ips[:1])
+	if code, out, _ := p.do("PATCH", "/api/nodes/"+nodeID, n, nil); code != 400 {
+		t.Fatal(code, out)
+	}
+	n["enabled"] = false
+	if code, out, _ := p.do("PATCH", "/api/nodes/"+nodeID, n, nil); code != 200 {
+		t.Fatal(code, out)
+	}
+}
+
+func TestOutboundIPMigrationAndCancel(t *testing.T) {
+	p := newTestMui(t)
+	source, auth := setupMigrateOnlineServer(t, p, "source", "192.0.2.10", "", func(s *shared.Server) {
+		s.AgentVersion = shared.OutboundIPMinAgent
+		s.OutboundIPSupport = true
+		s.OutboundIPs = []shared.InterfaceIP{{Interface: "eth0", IP: "192.0.2.15"}}
+	})
+	target, targetAuth := setupMigrateOnlineServer(t, p, "target", "192.0.2.20", "", nil)
+	id := createMigrateTestNode(t, p, map[string]any{"serverId": source, "name": "bound", "protocol": "ss", "port": 51001, "outboundMode": "ip", "outboundIp": "192.0.2.15"})
+	p.applyAll(auth)
+	path := "/api/nodes/" + id + "/migrate"
+	if code, out, _ := p.do("POST", path, map[string]any{"targetServerId": target}, nil); code != 200 {
+		t.Fatal(code, out)
+	}
+	moved, err := p.store.Node(id)
+	if err != nil || moved.OutboundMode != "inherit" || moved.OutboundIP != "" {
+		t.Fatal(err, moved)
+	}
+	old, err := p.app.desired(source)
+	if err != nil || len(old.Nodes) != 1 || old.Nodes[0].Node.OutboundIP != "192.0.2.15" {
+		t.Fatal("source binding lost during migration", err)
+	}
+	p.applyNext(targetAuth, "failed")
+	if code, out, _ := p.do("POST", path+"/cancel", nil, nil); code != 200 {
+		t.Fatal(code, out)
+	}
+	restored, err := p.store.Node(id)
+	if err != nil || restored.OutboundMode != "ip" || restored.OutboundIP != "192.0.2.15" {
+		t.Fatal(err, restored)
+	}
+}

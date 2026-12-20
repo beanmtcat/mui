@@ -417,7 +417,7 @@ export default function ServerDialog({ initial }: { initial: ServerForm }) {
                     </div>
                   </div>
                 </section>
-                {!external && <Advanced title="高级网络：公网 IP 同步、出口网卡" open={!!initial.autoSyncPublicIp || !!initial.outboundInterface}>
+                {!external && <Advanced title="高级网络：公网 IP 同步、出口网卡与 IP" open={!!initial.autoSyncPublicIp || !!initial.outboundInterface}>
                   <div className="formGrid">
                     {serverForm.managementMode !== "external" && <div className="serverToggleRow serverFormWide">
                       <label className="check">
@@ -427,6 +427,11 @@ export default function ServerDialog({ initial }: { initial: ServerForm }) {
                       <HelpTip label="自动同步公网 IP" text="本机网卡上的公网 IPv4 可填入空白地址；开启自动同步后，地址变化也会更新已有 IPv4。NAT 后面板观察到的出口 IPv4 用于检测和防火墙来源，不会填入空白的 IPv4；仅当现有 IPv4 等于上次检测值时才随新观察值更新。若已做端口映射但 IPv4 仍为空，请手工填写。Agent 每 5 分钟经 IPv4 探测面板，不访问第三方查 IP 服务；面板域名须有可直连的 A 记录。探测失败会保留上次观察值；使用 SOCKS5 时清除观察值，避免把代理出口当作本机地址。" />
                     </div>}
                     {serverForm.managementMode === "online" && <div className="serverFormWide">
+                      {!!selectedFormServer?.outboundIps?.length && <Field label="本机网卡地址" help="由 Agent 上报，可在节点的高级设置中指定出口 IP。">
+                        <div className="mono" style={{ maxHeight: 160, overflow: "auto" }}>
+                          {selectedFormServer.outboundIps.map((entry) => <div key={entry.interface + "/" + entry.ip}>{entry.interface} · {entry.ip}</div>)}
+                        </div>
+                      </Field>}
                       <Field label="节点默认出口网卡" help="仅控制这台服务器上 sing-box 节点的出口，节点可单独覆盖。修改后会重新应用配置并重启 sing-box；指定网卡不存在或未启用时，保留原配置并报错。">
                         <input maxLength={15} placeholder="留空使用系统路由，例如 ppp0" value={serverForm.outboundInterface || ""} onChange={(e) => setServerForm({ ...serverForm, outboundInterface: e.target.value })} />
                       </Field>

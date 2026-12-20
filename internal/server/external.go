@@ -11,6 +11,7 @@ import (
 // details that can be published to a subscription; never imply an Agent apply.
 func prepareExternalNode(n *shared.Node) {
 	n.SingleUser = true
+	n.OutboundIP = ""
 	n.CertificateID = ""
 	n.OutboundMode, n.OutboundInterface, n.OutboundNodeID = "system", "", ""
 	n.BlockedDomains = nil

@@ -24,6 +24,7 @@ type nodeMigrateRequest struct {
 	Listen            *string `json:"listen,omitempty"`
 	PublishAddress    *string `json:"publishAddress,omitempty"`
 	OutboundMode      *string `json:"outboundMode,omitempty"`
+	OutboundIP        *string `json:"outboundIp,omitempty"`
 	OutboundInterface *string `json:"outboundInterface,omitempty"`
 	CertificateID     *string `json:"certificateId,omitempty"`
 	TLSName           *string `json:"tlsName,omitempty"`
@@ -38,6 +39,7 @@ type nodeMigrateSuggestedFields struct {
 	Listen            string `json:"listen"`
 	PublishAddress    string `json:"publishAddress"`
 	OutboundMode      string `json:"outboundMode"`
+	OutboundIP        string `json:"outboundIp,omitempty"`
 	OutboundInterface string `json:"outboundInterface"`
 	CertificateID     string `json:"certificateId,omitempty"`
 	TLSName           string `json:"tlsName,omitempty"`
@@ -157,6 +159,7 @@ func restoreMigratingNodeForSource(n shared.Node, sourceServerID string) shared.
 		copyNode.PublishAddress = snap.PublishAddress
 		copyNode.OutboundMode = snap.OutboundMode
 		copyNode.OutboundInterface = snap.OutboundInterface
+		copyNode.OutboundIP = snap.OutboundIP
 		copyNode.CertificateID = snap.CertificateID
 		copyNode.TLSName = snap.TLSName
 	}
@@ -538,10 +541,19 @@ func (a *App) planNodeMigration(
 		candidate.PublishAddress = ""
 	}
 
-	// OutboundMode / OutboundInterface: reset interface binding to inherit unless explicitly overridden.
-	if req.OutboundMode != nil || req.OutboundInterface != nil {
+	// Source addresses and devices belong to the original host.
+	if req.OutboundMode != nil || req.OutboundInterface != nil || req.OutboundIP != nil {
 		if req.OutboundMode != nil {
 			candidate.OutboundMode = strings.TrimSpace(*req.OutboundMode)
+		}
+		if candidate.OutboundMode != "interface" {
+			candidate.OutboundInterface = ""
+		}
+		if candidate.OutboundMode != "ip" {
+			candidate.OutboundIP = ""
+		}
+		if req.OutboundIP != nil {
+			candidate.OutboundIP = strings.TrimSpace(*req.OutboundIP)
 		}
 		if req.OutboundInterface != nil {
 			candidate.OutboundInterface = strings.TrimSpace(*req.OutboundInterface)
@@ -549,13 +561,17 @@ func (a *App) planNodeMigration(
 		if candidate.OutboundMode != "socks5" {
 			candidate.OutboundNodeID = ""
 		}
-	} else if node.OutboundMode == "interface" || strings.TrimSpace(node.OutboundInterface) != "" {
+	} else if node.OutboundMode == "ip" || node.OutboundMode == "interface" || strings.TrimSpace(node.OutboundInterface) != "" {
 		oldBinding := strings.TrimSpace(node.OutboundInterface)
+		if node.OutboundMode == "ip" {
+			oldBinding = node.OutboundIP
+		}
 		if oldBinding == "" {
 			oldBinding = "指定出口网卡"
 		}
 		addWarning(fmt.Sprintf("出口绑定（%s）已重置为继承目标服务器默认出口", oldBinding))
 		candidate.OutboundMode = "inherit"
+		candidate.OutboundIP = ""
 		candidate.OutboundInterface = ""
 	}
 
@@ -710,6 +726,11 @@ func (a *App) planNodeMigration(
 		if len(candidate.BlockedDomains) > 0 && target.AgentVersion != "" && !target.NodeDomainBlock {
 			addBlocker("目标服务器 Agent 版本不支持域名拦截（需 0.6.24 及以上）")
 		}
+		if candidate.OutboundMode == "ip" {
+			if err := checkNodeOutboundIP(target, candidate); err != nil {
+				addBlocker(err.Error())
+			}
+		}
 		if candidate.OutboundMode == "socks5" {
 			if candidate.Enabled && target.AgentVersion != "" && !target.NodeSOCKSOutbound {
 				addBlocker("目标服务器 Agent 版本不支持 SOCKS5 出口（需 0.6.26 及以上）")
@@ -862,6 +883,7 @@ func (a *App) planNodeMigration(
 		PublishAddress:    candidate.PublishAddress,
 		OutboundMode:      candidate.OutboundMode,
 		OutboundInterface: candidate.OutboundInterface,
+		OutboundIP:        candidate.OutboundIP,
 		CertificateID:     suggestedCertID,
 		TLSName:           suggestedTLSName,
 	}
@@ -887,6 +909,7 @@ func (a *App) planNodeMigration(
 		PublishAddress:              node.PublishAddress,
 		OutboundMode:                node.OutboundMode,
 		OutboundInterface:           node.OutboundInterface,
+		OutboundIP:                  node.OutboundIP,
 		CertificateID:               node.CertificateID,
 		TLSName:                     node.TLSName,
 		ClearedNodeInternalRouteIDs: clearedRouteIDs,
@@ -922,6 +945,10 @@ func parseMigrateQuery(r *http.Request) nodeMigrateRequest {
 	if q.Has("outboundMode") {
 		v := q.Get("outboundMode")
 		req.OutboundMode = &v
+	}
+	if q.Has("outboundIp") {
+		v := q.Get("outboundIp")
+		req.OutboundIP = &v
 	}
 	if q.Has("outboundInterface") {
 		v := q.Get("outboundInterface")
