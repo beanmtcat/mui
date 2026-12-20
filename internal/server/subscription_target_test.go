@@ -197,13 +197,13 @@ func TestAutoSubscriptionAndMihomoProfile(t *testing.T) {
 	p.applyNext(agent, "success")
 	nodeID := node["id"].(string)
 
-	if code, out, _ := p.do("POST", "/api/subscriptions", map[string]any{"name": "bad", "format": "sing-box", "surgeTemplateId": "default-x", "nodeIds": []string{nodeID}}, nil); code != 400 {
-		t.Fatalf("a Surge template on a sing-box subscription: %d %v", code, out)
+	if code, out, _ := p.do("POST", "/api/subscriptions", map[string]any{"name": "bad", "format": "sing-box", "surgeTemplateId": "default-x", "nodeIds": []string{nodeID}}, nil); code != 400 || !strings.Contains(fmt.Sprint(out), "Surge 模板不存在") {
+		t.Fatalf("a missing Surge template: %d %v", code, out)
 	}
 	if code, out, _ := p.do("POST", "/api/subscriptions", map[string]any{"name": "bad", "format": "sing-box", "mihomoTemplateId": "missing", "nodeIds": []string{nodeID}}, nil); code != 400 || !strings.Contains(fmt.Sprint(out), "Mihomo 模板不存在") {
 		t.Fatalf("a missing Mihomo template: %d %v", code, out)
 	}
-	code, created, _ := p.do("POST", "/api/subscriptions", map[string]any{"name": "auto", "format": "auto", "nodeIds": []string{nodeID}}, nil)
+	code, created, _ := p.do("POST", "/api/subscriptions", map[string]any{"name": "auto", "nodeIds": []string{nodeID}}, nil)
 	if code != 201 || created["format"] != "auto" {
 		t.Fatalf("auto subscription: %d %v", code, created)
 	}

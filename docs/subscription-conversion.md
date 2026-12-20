@@ -109,11 +109,8 @@ P2 一次加入表中全部 target（2026-12-19 已定）。
 
 ### 3.3 成员校验的变化
 
-现在 `validateSubscriptionNode` 会因格式不兼容拒绝保存。多格式之后：
-
-- 订阅的 `Format` 改名为语义上的“默认格式”，新增取值 `auto`（按 UA 识别）。
-- 保存时只对**默认格式**做硬校验（保持现状）；其他格式的不兼容改为后台提示，不阻止保存。
-- `auto` 订阅保存时不做硬校验，只提示“以下节点在 X、Y 客户端中不可用”。
+- 管理面板新建订阅默认按客户端自动识别。API 创建时省略 `format` 会保存为 `auto`，编辑时省略则保留原值，兼容已有链接。旧版 API 调用仍可显式传入受支持的格式。
+- 保存时检查直连权限、节点和链路是否存在。不同协议可混选，表单按客户端提示不兼容的成员。预览和下载按实际输出格式过滤。
 
 ## 4. URL 与参数设计
 
@@ -159,7 +156,7 @@ UA 映射（P3 实现，规则与访问日志的客户端识别共用一张表�
 - 节点与模板中的代理组或内置策略（`DIRECT`、`REJECT`、`REJECT-DROP`、`PASS`、`COMPATIBLE`）重名、或与前面的节点重名时，不放入配置并给出原因；没有可用节点、模板不合法时返回 503 并说明原因。
 - 存储：新表 `mui_mihomo_templates`，结构与 `mui_surge_templates` 相同，订阅新增 `mihomoTemplateId` 字段；Surge 模板表和数据不动。
 - Stash **不复用** Mihomo 模板：默认模板会用到 Mihomo 专有能力（如 `GEOIP` 数据库自动下载、AnyTLS 节点），Stash 的能力表也与 Mihomo 不同，复用会得到 Stash 无法加载的配置。Stash 本期继续用节点列表（可在 Stash 配置中通过 `proxy-providers` 引用），以后如有需要再单独做 Stash 模板。
-- 订阅可选模板：Surge 模板用于默认格式为 Surge 或“自动识别”的订阅；Mihomo 模板对所有订阅可选，因为任何订阅都能通过 `?target=mihomo&profile=1` 输出 Mihomo 完整配置。
+- 每条订阅均可独立选择 Surge 和 Mihomo 模板。模板只用于相应客户端的完整配置链接。
 
 ## 5. 后端模块划分
 
@@ -217,15 +214,15 @@ type Renderer interface {
 
 ## 6. 管理前端改动
 
-1. **订阅表单**：“格式”改为“默认格式”，增加“自动识别（按客户端）”选项；不兼容提示改成按客户端分组的警告。
-2. **“查看链接”弹窗**改为按客户端分页签：Surge / Mihomo（Clash Verge、FlClash、Stash）/ sing-box / Shadowrocket / Quantumult X / v2rayN。每页包含：
+1. 订阅列表和表单不显示格式字段，表单按客户端分组显示兼容性警告。
+2. “查看链接”默认打开“自动识别”页签。旧订阅使用 `?target=auto` 生成自动识别链接，原客户端页签仍提供原链接。各客户端页签提供以下功能。
    - 链接（带 `target`）、复制按钮、`MaskedValue` 遮罩（沿用现有组件）；
    - 二维码（复用 `components/QRCode.tsx`，默认折叠，点击才显示，防止截屏泄露）；
    - 一键导入链接（`surge:///install-config?url=`、`clash://install-config?url=`、`sing-box://import-remote-profile?url=`、`shadowrocket://add/sub://…`、`quantumult-x:///add-resource?remote-resource=…`；各 scheme 以客户端文档为准，实测后再加）；
    - 该客户端会跳过的节点及原因（调用预览接口，带 `?target=`）；
    - 已有的 Surge 导入帮助移到 Surge 页签。
 3. **预览**：用格式下拉框选择节点列表、Surge 或 Mihomo 完整配置。`GET /api/subscriptions/{id}/preview?target=mihomo&profile=1` 和下载共用模板与筛选逻辑。无可用节点时，下载返回 503，后台预览返回 200、`count=0`、空正文、`problem` 和 `excluded`。链接页用 `summary=1` 只取检查结果。预览不记下载日志。旧版订阅只保存令牌哈希时，Surge 完整配置预览省略 `#!MANAGED-CONFIG` 行，并通过 `notice` 提示。原链接下载仍包含自动更新地址。Surge 模板只展开一次，节点名或密码里的占位符按原文保留。
-   - 自动识别表单用 `POST /api/subscriptions/compatibility` 传入 `nodeIds` 和 `routeIds`，按客户端显示协议和名称兼容性提示。检查不读取密码，实际生效状态、凭据和完整配置重名以保存后的预览为准。
+   - 订阅表单用 `POST /api/subscriptions/compatibility` 传入 `nodeIds` 和 `routeIds`，按客户端显示协议和名称兼容性提示。检查不读取密码，实际生效状态、凭据和完整配置重名以保存后的预览为准。
 4. **访问记录**：显示 target 列。
 5. 第 3 阶段：“Surge 模板”页泛化为“配置模板”，按类型（Surge / Mihomo / sing-box）管理。
 
@@ -281,7 +278,7 @@ type Renderer interface {
 ## 11. 待拍板的问题
 
 1. ~~是否同意先做方向 (a)，(b) 只作可选的 P4，并且第一版只做粘贴导入、不拉 URL？~~ **已定（2026-12-19）**：同意，按此方向推进。
-2. ~~是否新增默认格式“自动识别”？~~ **已定（2026-12-19）**：做。新增默认格式“自动识别”（`auto`），按 UA 输出对应格式，复用 `client_agent.go` 的识别规则，识别不出时回退到 `uri`；已有订阅格式不变，只在新建、编辑时多一个选项；带 `?target=` 时以 target 为准。
+2. ~~是否新增默认格式“自动识别”？~~ **已定（2026-12-19）**：做。新增默认格式“自动识别”（`auto`），按 UA 输出对应格式，复用 `client_agent.go` 的识别规则，识别不出时回退到 `uri`；已有订阅链接保留原格式，新建订阅默认自动识别；带 `?target=` 时以 target 为准。
 3. ~~首批支持哪些客户端？~~ **已定（2026-12-19）**：一次全加，P2 同时做 Mihomo、URI 列表（Shadowrocket）、Quantumult X、Loon、Stash；矩阵中“待实测”的组合一律先按不支持处理，跳过并给出中文原因，代码留好开关，实测后再打开。
 4. ~~`subscription-userinfo` 用累计流量还是按周期？~~ **已定（2026-12-19）**：用订阅累计流量，`total=0`，不加配额字段，不改数据库；有到期日时带 `expire`。
 5. ~~是否要做 Mihomo 完整配置模板？~~ **已定（2026-12-19）**：做，`?target=mihomo&profile=1` 输出完整配置，模式与 Surge 模板一致（内置默认 + 可编辑的自定义模板，订阅可选模板），模板管理页泛化为管理 Surge 和 Mihomo，已有 Surge 模板数据和行为不变；Stash 不复用（见 §4.1）。sing-box 完整配置暂不做；“待实测”的能力开关本期一个都不打开。

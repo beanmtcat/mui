@@ -99,22 +99,11 @@ export function countryFlag(country: string) {
   if (!/^[A-Z]{2}$/.test(code)) return "";
   return String.fromCodePoint(...Array.from(code, (letter) => 0x1f1e6 + letter.charCodeAt(0) - 65));
 }
-export function subscriptionNodeIssue(format: string | undefined, node: Node): string {
-  if (format === "v2rayn" && node.protocol !== "ss" && node.protocol !== "anytls" && node.protocol !== "socks5") return "v2rayN 订阅不支持 Snell / ShadowTLS";
-  if (node.protocol === "ss") {
-    if (format === "surge" && node.method === "2022-blake3-chacha20-poly1305") return "Surge 不支持 2022-blake3-chacha20-poly1305，请使用 AES 方式";
-  }
-  if (format === "surge" && node.protocol === "snell" && !node.shadowTlsHost && !node.singleUser) return "托管 Snell 节点的 Surge 订阅需要 ShadowTLS";
-  return "";
-}
-export function subscriptionNodeEligible(format: string | undefined, node: Node) {
-  return !subscriptionNodeIssue(format, node);
-}
-export function subscriptionDirectNodeIssue(format: string | undefined, node: Node): string {
+export function subscriptionDirectNodeIssue(node: Node): string {
   if (node.deleting) return "节点正在删除";
   if (!node.direct) return "未开启允许直连，请先编辑节点并保存";
   if (!node.enabled) return "节点已停用";
-  return subscriptionNodeIssue(format, node);
+  return "";
 }
 export function sharedSubscriptionPassword(node: Node) {
   return !!node.singleUser || node.protocol === "ss" && !node.method.startsWith("2022-blake3-");

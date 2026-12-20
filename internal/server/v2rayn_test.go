@@ -76,29 +76,54 @@ func TestV2rayNSubscriptionDownloadAndPreview(t *testing.T) {
 	}
 }
 
-func TestV2rayNRejectsSnellMembers(t *testing.T) {
+func TestLegacySubscriptionFiltersMixedMembersAtDownload(t *testing.T) {
 	l := newRouteLab(t)
-	node, err := l.p.store.Node(l.nodeID)
-	if err != nil {
-		t.Fatal(err)
+	code, ss, _ := l.p.do("POST", "/api/nodes", map[string]any{
+		"serverId": l.exit, "name": "Direct SS", "protocol": "ss", "method": "aes-256-gcm", "port": 50011, "direct": true,
+	}, nil)
+	if code != 201 {
+		t.Fatalf("SS: %d %v", code, ss)
 	}
-	node.Protocol, node.Method, node.ShadowTLSHost = "snell", "", "tls.example.com"
-	node.Direct = true
-	if err := l.p.store.PutNodeWithShadowTLS(node, "snell-password", "shadowtls-password"); err != nil {
-		t.Fatal(err)
+	code, snell, _ := l.p.do("POST", "/api/nodes", map[string]any{
+		"serverId": l.exit, "name": "Direct Snell", "protocol": "snell", "port": 50012, "shadowTlsHost": "tls.example.com", "direct": true,
+	}, nil)
+	if code != 201 {
+		t.Fatalf("Snell: %d %v", code, snell)
 	}
-	code, route := l.route(map[string]any{"name": "Snell route", "entryServerId": l.entry, "nodeId": l.nodeID, "enabled": true})
+	code, route := l.route(map[string]any{"name": "Snell route", "entryServerId": l.entry, "nodeId": snell["id"], "enabled": true})
 	if code != 201 {
 		t.Fatalf("route: %d %v", code, route)
 	}
-	for _, members := range []map[string]any{
-		{"nodeIds": []string{node.ID}}, {"routeIds": []string{route["id"].(string)}},
-	} {
-		members["name"], members["format"] = "unsupported", "v2rayn"
-		code, body, _ := l.p.do("POST", "/api/subscriptions", members, nil)
-		if code != 400 || !strings.Contains(body["error"].(string), "Snell") {
-			t.Fatalf("unsupported member accepted: %d %v", code, body)
-		}
+	input := map[string]any{"name": "mixed", "format": "v2rayn", "enabled": true, "nodeIds": []any{ss["id"], snell["id"]}}
+	code, sub, _ := l.p.do("POST", "/api/subscriptions", input, nil)
+	if code != 201 {
+		t.Fatalf("create: %d %v", code, sub)
+	}
+	template := "[Proxy]\n{{PROXIES}}\n[Proxy Group]\nMixed = select, {{PROXY_NAMES}}\n[Rule]\nFINAL,Mixed\n"
+	code, tpl, _ := l.p.do("POST", "/api/surge-templates", map[string]any{"name": "Mixed", "template": template}, nil)
+	if code != 201 {
+		t.Fatalf("template: %d %v", code, tpl)
+	}
+	delete(input, "format")
+	input["routeIds"] = []any{route["id"]}
+	input["surgeTemplateId"] = tpl["id"]
+	api := "/api/subscriptions/" + sub["id"].(string)
+	if code, out, _ := l.p.do("PATCH", api, input, nil); code != 200 || out["format"] != "v2rayn" {
+		t.Fatalf("edit legacy subscription: %d %v", code, out)
+	}
+	l.applyAll()
+	path := strings.TrimPrefix(sub["url"].(string), l.p.app.PublicURL)
+	plain := subscriptionGetUA(l.p, path, "Surge iOS/3348")
+	body, err := base64.StdEncoding.DecodeString(plain.Body.String())
+	if plain.Code != 200 || err != nil || !strings.HasPrefix(string(body), "ss://") || strings.Contains(string(body), "\n") {
+		t.Fatalf("legacy URL should contain only SS: %d %s", plain.Code, plain.Body)
+	}
+	if code, preview, _ := l.p.do("GET", api+"/preview", nil, nil); code != 200 || preview["content"] != plain.Body.String() || len(preview["excluded"].([]any)) != 2 {
+		t.Fatalf("preview should skip Snell node and route: %d %v", code, preview)
+	}
+	profile := subscriptionGetUA(l.p, path+"?target=auto&profile=1", "Surge iOS/3348")
+	if profile.Code != 200 || !strings.Contains(profile.Body.String(), "Mixed = select, Direct SS, Direct Snell, Snell route") {
+		t.Fatalf("auto link should use Surge template and all members: %d %s", profile.Code, profile.Body)
 	}
 	if err := validateSubscriptionNode("v2rayn", shared.Node{Protocol: "anytls"}); err != nil {
 		t.Fatalf("AnyTLS must be supported: %v", err)

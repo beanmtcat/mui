@@ -104,14 +104,7 @@ func (s *Store) ProfileTemplateContent(kind profileTemplateKind, id string) (str
 }
 
 func (s *Store) checkSurgeTemplateTx(tx *sql.Tx, sub shared.Subscription) error {
-	// Surge templates belong to Surge and automatic subscriptions. Any
-	// subscription can serve ?target=mihomo&profile=1, so any may pick a
-	// Mihomo template.
-	if sub.Format != "surge" && sub.Format != "auto" {
-		if sub.SurgeTemplateID != "" {
-			return surgeTemplateValidationError{"只有 Surge 或自动识别订阅可以选择 Surge 完整配置模板"}
-		}
-	} else if err := s.checkProfileTemplateTx(tx, surgeTemplateKind, sub.SurgeTemplateID); err != nil {
+	if err := s.checkProfileTemplateTx(tx, surgeTemplateKind, sub.SurgeTemplateID); err != nil {
 		return err
 	}
 	if sub.MihomoTemplateID != "" {
@@ -178,7 +171,10 @@ func (s *Store) UpdateSubscription(id string, in shared.Subscription) (previous,
 	updated = previous
 	updated.Name = in.Name
 	updated.CustomerID = in.CustomerID
-	updated.Format = in.Format
+	// Omitting format on edit keeps previously issued bare URLs working.
+	if in.Format != "" {
+		updated.Format = in.Format
+	}
 	updated.SurgeTemplateID = in.SurgeTemplateID
 	updated.MihomoTemplateID = in.MihomoTemplateID
 	updated.NodeIDs = in.NodeIDs

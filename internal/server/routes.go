@@ -266,23 +266,6 @@ func (a *App) saveRoute(w http.ResponseWriter, r *http.Request, in shared.Route,
 		errorJSON(w, 409, err.Error())
 		return
 	}
-	if old != nil && old.NodeID != in.NodeID {
-		// Subscriptions that use the route move their login to the new node.
-		subs, err := a.Store.Subscriptions()
-		if err != nil {
-			errorJSON(w, 500, err.Error())
-			return
-		}
-		for _, sub := range subs {
-			if !slices.Contains(sub.RouteIDs, in.ID) {
-				continue
-			}
-			if err := validateSubscriptionNode(sub.Format, world.nodes[in.NodeID]); err != nil {
-				errorJSON(w, 400, "链路被订阅“"+sub.Name+"”使用："+err.Error())
-				return
-			}
-		}
-	}
 	// Validate only this route's part of the prospective plan. An unrelated
 	// broken route must not block edits or new routes elsewhere.
 	prospective := world

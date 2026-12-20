@@ -36,10 +36,17 @@ func TestSubscriptionEditAcceptsPendingDirectSnellNode(t *testing.T) {
 	if code, body := p.fetch(path); code != 503 {
 		t.Fatalf("unapplied credentials exposed: %d %s", code, body)
 	}
-	// Choosing a pending node must still enforce the client's protocol support.
+	// The legacy target skips Snell even while a supported client is waiting for apply.
 	code, out, _ = p.do("POST", "/api/subscriptions", map[string]any{"name": "unsupported", "format": "v2rayn", "nodeIds": []string{nodeID}, "enabled": true}, nil)
-	if code != 400 || !strings.Contains(out["error"].(string), "Snell") {
-		t.Fatalf("incompatible client accepted: %d %v", code, out)
+	if code != 201 {
+		t.Fatalf("pending member rejected: %d %v", code, out)
+	}
+	legacy := strings.TrimPrefix(out["url"].(string), p.app.PublicURL)
+	if code, body := p.fetch(legacy); code != 503 || !strings.Contains(body, "不支持 Snell") {
+		t.Fatalf("incompatible target should skip Snell: %d %s", code, body)
+	}
+	if code, body := p.fetch(legacy + "?target=surge"); code != 503 || !strings.Contains(body, "正在生效") {
+		t.Fatalf("compatible target should wait for apply: %d %s", code, body)
 	}
 	p.applyAll(auth)
 	if code, body := p.fetch(path); code != 200 || !strings.Contains(body, "version=5") || !strings.Contains(body, "shadow-tls-version=3") {

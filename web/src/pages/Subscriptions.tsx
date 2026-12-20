@@ -8,7 +8,7 @@ import { PreviewSummary, useSubscriptionPreview } from "../components/Subscripti
 import SubscriptionLinks, { SUBSCRIPTION_CLIENTS } from "../components/SubscriptionLinks";
 
 export default function Subscriptions() {
-  const { subs, surgeTemplates, surgeTemplatesStatus, customers, issued, setIssued, act, goTo, setConfirmation, setTrafficSub, openSubscription, pendingNodes, pendingSummary, sharedSubNodes, onlySharedSubNodes, restartNotice, subNodeIds, matches, protect } = useApp();
+  const { subs, customers, issued, setIssued, act, goTo, setConfirmation, setTrafficSub, openSubscription, pendingNodes, pendingSummary, sharedSubNodes, onlySharedSubNodes, restartNotice, subNodeIds, matches, protect } = useApp();
   const [subQuery, setSubQuery] = useUrlParam("q"), [sortValue, setSort] = useUrlParam("sort");
   const sort = parseSort(sortValue, setSort);
   const [selection, setSelection] = useState<{ id: string; format: string; revision: number } | null>(null);
@@ -21,7 +21,7 @@ export default function Subscriptions() {
   }, [selection]);
   const customerName = (id?: string) => customers.find((c) => c.id === id)?.name || "";
   const visibleSubs = useMemo(() => sortRows(subs.filter((sub) => matches(subQuery, sub.name, customerName(sub.customerId))), sort, {
-    name: (x) => x.name, customer: (x) => customerName(x.customerId), format: (x) => x.format,
+    name: (x) => x.name, customer: (x) => customerName(x.customerId),
     traffic: (x) => (x.uplink || 0) + (x.downlink || 0), expires: (x) => x.expiresAt ? new Date(x.expiresAt).getTime() : Number.MAX_SAFE_INTEGER,
   }), [subs, customers, subQuery, sort.key, sort.descending, matches]);
   return protect(
@@ -48,7 +48,6 @@ export default function Subscriptions() {
                   <tr>
                     <SortHeader sort={sort} id="name" label="名称" />
                     <SortHeader sort={sort} id="customer" label="客户" />
-                    <SortHeader sort={sort} id="format" label="格式" />
                     <th>内容</th>
                     <SortHeader sort={sort} id="traffic" label="已用流量" />
                     <th>状态</th>
@@ -63,10 +62,6 @@ export default function Subscriptions() {
                         <strong>{s.name}</strong>
                       </td>
                       <td>{s.customerId && customers.some((c) => c.id === s.customerId) ? <button type="button" className="textButton rowLink" onClick={() => goTo("customers", "", { q: customers.find((c) => c.id === s.customerId)?.name || "" })}>{customers.find((c) => c.id === s.customerId)?.name}</button> : "未关联"}</td>
-                      <td>
-                        <span className="chip">{s.format === "v2rayn" ? "v2rayN" : s.format === "auto" ? "自动识别" : s.format}</span>
-                        {(s.format === "surge" || s.format === "auto") && <small>{surgeTemplates.find((item) => item.id === (s.surgeTemplateId || "default"))?.name || (surgeTemplatesStatus === "loading" ? "模板加载中…" : surgeTemplatesStatus === "error" ? "模板加载失败" : "模板已删除")}</small>}
-                      </td>
                       <td>{s.routeIds?.length || 0} 条链路<small>{s.nodeIds?.length || 0} 个直连节点</small></td>
                       <td className="mono">
                         {onlySharedSubNodes(s) ? <span className="hint">无法按订阅统计</span> : <button className="textButton mono" onClick={() => { setTrafficSub(s); }}>
@@ -85,7 +80,7 @@ export default function Subscriptions() {
                       </td>
                       <td>
                         <div className="actions">
-                          <button onClick={() => setSelection((prev) => ({ id: s.id, format: prev?.id === s.id ? prev.format : s.format, revision: (prev?.revision || 0) + 1 }))}>预览</button>
+                          <button onClick={() => setSelection((prev) => ({ id: s.id, format: prev?.id === s.id ? prev.format : "auto", revision: (prev?.revision || 0) + 1 }))}>预览</button>
                           <button
                             onClick={() => { setSelection(null); openSubscription(s); }}
                           >
@@ -166,7 +161,7 @@ export default function Subscriptions() {
                 <div className="actions">
                   <strong>订阅预览 · {selected.name}</strong>
                   <select aria-label="预览格式" value={selection.format} onChange={(e) => setSelection({ ...selection, format: e.target.value })}>
-                    {selected.format === "auto" && <option value="auto">自动识别（当前浏览器）</option>}
+                    <option value="auto">自动识别（当前浏览器）</option>
                     {SUBSCRIPTION_CLIENTS.map((c) => <option key={c.id} value={c.target}>{c.label} · 节点列表</option>)}
                     {SUBSCRIPTION_CLIENTS.filter((c) => c.profile).map((c) => <option key={c.id} value={c.target + "/profile"}>{c.label} · 完整配置</option>)}
                   </select>

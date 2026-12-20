@@ -17,9 +17,9 @@ type Kind = {
 const KINDS: Kind[] = [
   {
     id: "surge", label: "Surge", api: "/api/surge-templates",
-    hint: "Surge 或自动识别订阅可选择一份模板，完整配置链接会随模板更新。",
+    hint: "每条订阅都可选择一份 Surge 模板，完整配置链接会随模板更新。",
     help: "{{PROXIES}} 放节点行，{{PROXY_NAMES}} 放节点名；[Rule] 段须以 FINAL 结尾。#!MANAGED-CONFIG 由面板添加。保存后，使用该模板的订阅在下次更新时生效。",
-    uses: (sub, id) => (sub.format === "surge" || sub.format === "auto") && (sub.surgeTemplateId || "default") === id,
+    uses: (sub, id) => (sub.surgeTemplateId || "default") === id,
   },
   {
     id: "mihomo", label: "Mihomo", api: "/api/mihomo-templates",

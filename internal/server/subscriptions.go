@@ -86,6 +86,9 @@ func (a *App) subscriptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in := raw.Subscription
+	if in.Format == "" {
+		in.Format = "auto"
+	}
 	if in.SurgeTemplateID == "default" {
 		in.SurgeTemplateID = ""
 	}
@@ -98,10 +101,6 @@ func (a *App) subscriptions(w http.ResponseWriter, r *http.Request) {
 	}
 	if !a.validCustomer(in.CustomerID) {
 		errorJSON(w, 400, "客户不存在")
-		return
-	}
-	if in.Format != "surge" && in.Format != "auto" && in.SurgeTemplateID != "" {
-		errorJSON(w, 400, "只有 Surge 或自动识别订阅可以选择 Surge 完整配置模板")
 		return
 	}
 	if err := a.checkSubscriptionMembers(in); err != nil {
@@ -229,16 +228,12 @@ func (a *App) subscriptionByID(w http.ResponseWriter, r *http.Request) {
 	if in.MihomoTemplateID == "default" {
 		in.MihomoTemplateID = ""
 	}
-	if strings.TrimSpace(in.Name) == "" || !validSubscriptionFormat(in.Format) {
+	if strings.TrimSpace(in.Name) == "" || (in.Format != "" && !validSubscriptionFormat(in.Format)) {
 		errorJSON(w, 400, "名称或格式无效")
 		return
 	}
 	if !a.validCustomer(in.CustomerID) {
 		errorJSON(w, 400, "客户不存在")
-		return
-	}
-	if in.Format != "surge" && in.Format != "auto" && in.SurgeTemplateID != "" {
-		errorJSON(w, 400, "只有 Surge 或自动识别订阅可以选择 Surge 完整配置模板")
 		return
 	}
 	if err := a.checkSubscriptionMembers(in); err != nil {
@@ -259,7 +254,7 @@ func (a *App) subscriptionByID(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 500, err.Error())
 		return
 	}
-	// A profile template only affects the downloaded Surge text. Neither
+	// Profile templates only affect downloaded configurations. Neither
 	// template-only edits nor unmodified saves should restart sing-box or
 	// reapply node credentials on exit servers.
 	withoutTemplate := previous
@@ -282,7 +277,7 @@ func (a *App) subscriptionByID(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, &updated)
 }
 
-// checkSubscriptionMembers validates a subscription's direct nodes and routes.
+// Validate membership here. Client-specific filtering happens in subscriptionItems.
 func (a *App) checkSubscriptionMembers(sub shared.Subscription) error {
 	for _, id := range sub.NodeIDs {
 		n, err := a.Store.Node(id)
@@ -291,9 +286,6 @@ func (a *App) checkSubscriptionMembers(sub shared.Subscription) error {
 		}
 		if !n.Direct {
 			return errors.New("节点“" + n.Name + "”未开启直连，只能通过链路订阅")
-		}
-		if err := validateSubscriptionNode(sub.Format, n); err != nil {
-			return err
 		}
 	}
 	routes, err := a.Store.Routes()
@@ -305,12 +297,8 @@ func (a *App) checkSubscriptionMembers(sub shared.Subscription) error {
 		if i < 0 {
 			return errors.New("链路不存在: " + id)
 		}
-		n, err := a.Store.Node(routes[i].NodeID)
-		if err != nil {
+		if _, err := a.Store.Node(routes[i].NodeID); err != nil {
 			return errors.New("链路“" + routes[i].Name + "”的落地节点不存在")
-		}
-		if err := validateSubscriptionNode(sub.Format, n); err != nil {
-			return errors.New("链路“" + routes[i].Name + "”：" + err.Error())
 		}
 	}
 	return nil
@@ -738,9 +726,6 @@ func (c *livenessCache) subscriptionPending(sub shared.Subscription) (pendingNod
 		if !n.Enabled || n.Deleting {
 			continue
 		}
-		if validateSubscriptionNode(sub.Format, n) != nil {
-			continue
-		}
 		live, err := c.nodeLive(n, server, sub.ID)
 		if err != nil {
 			return nil, nil, err
@@ -765,9 +750,6 @@ func (c *livenessCache) subscriptionPending(sub shared.Subscription) (pendingNod
 			continue
 		}
 		if !rt.Enabled || !n.Enabled || n.Deleting {
-			continue
-		}
-		if validateSubscriptionNode(sub.Format, n) != nil {
 			continue
 		}
 		live, err := c.routeLive(rt, sub.ID)

@@ -456,22 +456,10 @@ func (a *App) nodeByID(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 500, err.Error())
 		return
 	}
-	routes, err := a.Store.Routes()
-	if err != nil {
-		errorJSON(w, 500, err.Error())
-		return
-	}
 	for _, sub := range subs {
-		direct := slices.Contains(sub.NodeIDs, n.ID)
-		if direct && !n.Direct {
+		if !n.Direct && slices.Contains(sub.NodeIDs, n.ID) {
 			errorJSON(w, 409, "节点被订阅“"+sub.Name+"”直连使用，不能关闭直连")
 			return
-		}
-		if direct || slices.Contains(subscriptionNodeIDs(sub, routes), n.ID) {
-			if err := validateSubscriptionNode(sub.Format, n); err != nil {
-				errorJSON(w, 400, "节点被订阅“"+sub.Name+"”使用："+err.Error())
-				return
-			}
 		}
 	}
 	if !shared.ExternalManaged(server) {

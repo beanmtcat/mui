@@ -658,7 +658,7 @@ export function useAppState() {
   const openRoute = useCallback((r?: Route) => openModal({ kind: "route", form: r ? { ...r, hops: r.hops.map((h) => ({ ...h, serverIds: [...h.serverIds] })) } : { ...emptyRoute } }), [openModal]);
   const openSubscription = useCallback((s?: Subscription) => {
     setIssued(null);
-    openModal({ kind: "subscription", form: s ? { ...s } : { name: "", format: "sing-box", nodeIds: [], routeIds: [], enabled: true } });
+    openModal({ kind: "subscription", form: s ? { ...s } : { name: "", format: "auto", nodeIds: [], routeIds: [], enabled: true } });
   }, [openModal]);
   const showInstall = useCallback((guide: InstallGuide, serverNameText: string, method: "online" | "offline", arch: string, isReenroll = false) => {
     setInstallMethod(method);
@@ -712,9 +712,8 @@ export function useAppState() {
     servers, nodes, subs, customers, routes, forwards, certificates, templates, surgeTemplates, mihomoTemplates,
   }), [servers, nodes, subs, customers, routes, forwards, certificates, templates, surgeTemplates, mihomoTemplates]);
 
-  const surgeImportHelp = useCallback((value: string, profileURL?: string) => {
+  const surgeImportHelp = useCallback((value: string, profile: string) => {
     const line = `MUI = select, policy-path=${value}, update-interval=3600`;
-    const profile = profileURL || `${value}?profile=1`;
     return <div className="surgeImportHelp">
       <p className="hint">没有现成配置：在 Surge 中选“从 URL 安装配置”，粘贴下面的完整配置链接。它按该订阅选择的 Surge 模板（左侧“配置模板”）生成；默认模板包含节点选择、自动测速、故障转移和常用分流。Surge 每 12 小时自动更新；在 Surge 里手动修改会在更新时被覆盖。</p>
       <MaskedValue value={profile}><button className="ghost" type="button" onClick={() => void copy(profile)}>复制完整配置链接</button></MaskedValue>
